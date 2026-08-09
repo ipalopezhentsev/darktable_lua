@@ -4,7 +4,7 @@
 
 1. `auto_retouch/auto_retouch.lua` exports selected images as full-resolution JPEGs to a temp folder (`%TEMP%/darktable_autoretouch_<timestamp>/`)
 2. Lua reads each image's XMP sidecar to extract flip/crop transform params, writes `transform_params.txt`
-3. Lua calls `auto_retouch/detect_dust.py` via `conda run -n autocrop` with file paths as arguments
+3. Lua calls `auto_retouch/detect_dust.py` via the repo's uv venv interpreter (`dt_utils.python_command`) with file paths as arguments
 4. Python detects bright dust spots using local background subtraction (OpenCV), generates darktable retouch module binary data (brush masks, group mask, retouch params, blendop params), writes `dust_results.txt`
 5. Python applies inverse coordinate transforms (undo crop, undo flip, undo ashift when the
  "rotate and perspective" module is active) so mask coords are in darktable's raw image space.
@@ -17,7 +17,7 @@
 The `tests` folder holds a saved baseline of 'reasonably good detection' plus checks that run
 against it. **Two obligations, not one** — running the suite is necessary but not sufficient:
 
-1. **RUN it after any change to `detect_dust.py`.** `conda run -n autocrop python
+1. **RUN it after any change to `detect_dust.py`.** `uv run python
    tests/run_quality_tests.py` — confirm no large regression vs the baseline. Also run the
    focused tests: `tests/test_source_invariants.py`, `tests/test_ashift_transform.py`.
 

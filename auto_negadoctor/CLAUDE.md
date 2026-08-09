@@ -73,7 +73,8 @@
    blew out when darktable applied the params to its true-linear working data.)
 3. Lua writes `exif_params.txt` (`stem|exposure=…|aperture=…|iso=…` per
    frame, locale-safe floats) for cross-frame exposure compensation.
-4. Lua calls `auto_negadoctor.py` via `conda run -n autocrop`. Python does
+4. Lua calls `auto_negadoctor.py` via the repo's uv venv interpreter
+   (`dt_utils.python_command`). Python does
    the WHOLE analysis in one pass — no darktable round-trip. **The per-frame
    analytical stages run FRAME-PARALLEL** (`_map_frames`): vignette
    accumulation, stage A (film-base search), stage B1 (crop/percentiles/wb),

@@ -3,7 +3,7 @@
 ### Data Flow
 
 1. `auto_crop/auto_crop.lua` exports selected images as downscaled JPEGs to a temp folder (`%TEMP%/darktable_autocrop_<timestamp>/`)
-2. Lua calls `auto_crop/auto_crop.py` via `conda run -n autocrop` with file paths as arguments
+2. Lua calls `auto_crop/auto_crop.py` via the repo's uv venv interpreter (`dt_utils.python_command`) with file paths as arguments
 3. Python detects margins using brightness profile analysis (OpenCV), writes results to `crop_results.txt` in a simple line format (`OK|filename|L=x|T=x|R=x|B=x`)
 4. Lua parses results, modifies each source image's XMP sidecar to inject a crop history entry with the detected parameters, and updates `change_timestamp`/`history_current_hash` to force preview regeneration
 5. Lua calls `image:apply_sidecar(xmp_path)` to reload the modified XMP into darktable

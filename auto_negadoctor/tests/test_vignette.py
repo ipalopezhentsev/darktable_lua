@@ -14,7 +14,7 @@ TIFF exports:
     no correction was applied and the inverted corners came out too bright. The
     fix anchors the cut at the envelope peak; this test pins that behaviour.
 
-Run: conda run -n autocrop python auto_negadoctor/tests/test_vignette.py
+Run: uv run python auto_negadoctor/tests/test_vignette.py
 Exit code 0 = all pass.
 """
 

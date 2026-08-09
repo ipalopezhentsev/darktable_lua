@@ -3,7 +3,7 @@
 Covers the param-nudging guarantees that keep the AI variant physical and
 clip-safe, plus the graceful-degradation contract of categorize_scene.
 
-Run: conda run -n autocrop python auto_negadoctor/tests/test_scene_tuner.py
+Run: uv run python auto_negadoctor/tests/test_scene_tuner.py
 Exit code 0 = all pass.
 """
 

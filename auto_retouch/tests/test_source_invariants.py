@@ -6,7 +6,7 @@ protects healing tuning passes 16 & 22) honest, since that guard is the only thi
 stroke healing sources (the committed baseline has no strokes to diff against).
 
 Run:
-    conda run -n autocrop python auto_retouch/tests/test_source_invariants.py
+    uv run python auto_retouch/tests/test_source_invariants.py
 """
 
 import sys

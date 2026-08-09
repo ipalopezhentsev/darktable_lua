@@ -1,6 +1,9 @@
 __pycache__/
 *.pyc
 
+# uv-managed environment — rebuild with `uv sync` (uv.lock IS committed).
+.venv/
+
 # Heavy analysis exports (32-bit float TIFFs, ~1.2GB at 2000px). NOT committed -
 # regenerate locally from darktable; see auto_negadoctor/tests/fixtures/rolls/README.md.
 # Each annotated roll keeps its TIFFs alongside its committed annotations.

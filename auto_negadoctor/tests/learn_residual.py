@@ -16,7 +16,7 @@ training rolls only (no leak); the predicted residual is CLIPPED to the training
 residual range (bounded output); the model falls back to analytical (zero) where it
 has no signal.
 
-Run:  conda run -n autocrop python auto_negadoctor/tests/learn_residual.py
+Run:  uv run python auto_negadoctor/tests/learn_residual.py
       [--data residual_dataset.json]
 """
 
@@ -31,7 +31,7 @@ try:
     from sklearn.linear_model import Ridge
     from sklearn.preprocessing import StandardScaler
 except Exception as e:                                 # pragma: no cover
-    print(f"scikit-learn required ({e}); it is in environment.yml.")
+    print(f"scikit-learn required ({e}); it is in pyproject.toml — run `uv sync`.")
     raise
 
 TESTS_DIR = Path(__file__).resolve().parent

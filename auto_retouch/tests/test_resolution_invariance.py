@@ -14,7 +14,7 @@ Because it checks SCALING (not absolute values), threshold tuning doesn't break
 it — only a constant that fails to scale with resolution does. Fixture-free, so
 it always runs.
 
-Run: conda run -n autocrop python auto_retouch/tests/test_resolution_invariance.py
+Run: uv run python auto_retouch/tests/test_resolution_invariance.py
 """
 import os
 import sys

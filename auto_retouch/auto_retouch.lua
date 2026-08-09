@@ -889,7 +889,8 @@ local function export_and_detect(images, debug_ui_mode, sensor_dust_mode, debug_
   local sensor_dust_flag = sensor_dust_mode and " --sensor-dust" or ""
   local ml_model_path = script_dir .. "dust_ml_model.pkl"
   local ml_flag = df.check_if_file_exists(ml_model_path) and (' --ml-model "' .. ml_model_path .. '"') or ""
-  local command = string.format('conda run --no-capture-output -n autocrop python -u "%s"%s%s%s%s',
+  local command = string.format('%s -u "%s"%s%s%s%s',
+                                 dtu.python_command(script_dir),
                                  python_script, debug_flag, sensor_dust_flag, ml_flag, file_args)
 
   -- In debug UI mode, launch Python detached so darktable isn't blocked while the
@@ -897,7 +898,7 @@ local function export_and_detect(images, debug_ui_mode, sensor_dust_mode, debug_
   -- results + close_choices after the UI closes, so it falls through to the
   -- foreground pipe path below).
   if debug_ui_mode and not debug_blocking then
-    dt.print(_("Running detection in background (conda env + detection can take ~30s)..."))
+    dt.print(_("Running detection in background (detection can take ~30s)..."))
     if dt.configuration.running_os == "windows" then
       local bat_file = export_dir .. "/run_debug.bat"
       local f = io.open(bat_file, "w")
@@ -926,7 +927,7 @@ local function export_and_detect(images, debug_ui_mode, sensor_dust_mode, debug_
   end
 
   local log_handle = io.open(log_file, "w")
-  local pipe = io.popen(command .. " 2>&1")
+  local pipe = io.popen(dtu.shell_command(command .. " 2>&1"))
   if not pipe then
     if log_handle then log_handle:close() end
     dt.print(_("Failed to launch Python process"))
@@ -1002,12 +1003,12 @@ local function apply_retouch_from_folder()
   -- echoes CHOSEN_DIR|<path>; --apply writes dust_results.txt into that folder on
   -- close. Foreground/blocking so we can read the results back.
   local command = string.format(
-    'conda run --no-capture-output -n autocrop python -u "%s" --choose-dir --apply',
-    debug_ui_script)
+    '%s -u "%s" --choose-dir --apply',
+    dtu.python_command(script_dir), debug_ui_script)
   dt.print(_("Pick the ground-truth folder, review in the debug UI, then CLOSE it to apply..."))
 
   local chosen_dir = nil
-  local pipe = io.popen(command .. " 2>&1")
+  local pipe = io.popen(dtu.shell_command(command .. " 2>&1"))
   if not pipe then
     dt.print(_("Failed to launch debug UI"))
     return
@@ -1169,11 +1170,11 @@ local function export_import_and_edit()
     return
   end
   local command = string.format(
-    'conda run --no-capture-output -n autocrop python -u "%s" "%s" --import-gt --apply',
-    debug_ui_script, export_dir)
+    '%s -u "%s" "%s" --import-gt --apply',
+    dtu.python_command(script_dir), debug_ui_script, export_dir)
   dt.print(_("Review/edit the imported retouch in the debug UI, then CLOSE it to apply..."))
 
-  local pipe = io.popen(command .. " 2>&1")
+  local pipe = io.popen(dtu.shell_command(command .. " 2>&1"))
   if not pipe then
     dt.print(_("Failed to launch debug UI"))
     return

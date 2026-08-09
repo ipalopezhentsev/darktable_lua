@@ -7,7 +7,7 @@ debug UI — the baseline is ground truth, don't bake in unreviewed output.
 Writes only the {stem}_debug_nega.json files (no preview JPEGs) into
 baseline_session/<roll_id>/, replacing whatever was there.
 
-Run: conda run -n autocrop python auto_negadoctor/tests/generate_baseline.py
+Run: uv run python auto_negadoctor/tests/generate_baseline.py
 """
 
 import os

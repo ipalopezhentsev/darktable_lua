@@ -20,7 +20,7 @@ TUNING ORDER: tune `crop` and `vignette` FIRST, then `inversion`. RECORD-ONLY: t
 runner never edits auto_negadoctor.py; the user adopts fitted values by hand.
 
 Run (evaluate the current algorithm, no search):
-  conda run -n autocrop python auto_negadoctor/tests/run_calibration.py \
+  uv run python auto_negadoctor/tests/run_calibration.py \
       --config .../configs/inversion_default.json --method none
 Run a fit:           ... --method coordinate_descent
 Review a session:    ... --review <session_dir> [roll_id]

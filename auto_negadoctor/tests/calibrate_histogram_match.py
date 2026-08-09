@@ -21,7 +21,7 @@ PARTIAL (some frames have wb only), so the GT picture of a wb-only frame is the
 production tone with the user's wb -- never production replaced by defaults.
 Dmin/D_max/offset/soft_clip stay = production (they are not annotated).
 
-Run: conda run -n autocrop python auto_negadoctor/tests/calibrate_histogram_match.py
+Run: uv run python auto_negadoctor/tests/calibrate_histogram_match.py
 """
 
 import os

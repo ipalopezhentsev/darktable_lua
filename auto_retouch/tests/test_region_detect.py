@@ -13,7 +13,7 @@ why the tool is useful; those are the user's to keep or mark FP.)
 Needs one fixture JPG (gitignored / regenerable); SKIPS cleanly when none is
 present. Runs one full-frame detect (~25s), so it is a SLOW guard.
 
-Run: conda run -n autocrop python tests/test_region_detect.py
+Run: uv run python tests/test_region_detect.py
 """
 import glob
 import os

@@ -5,7 +5,7 @@ apply/restore (globals must be left untouched), and the session writer's schema.
 The vignette exercises use an INLINE radial envelope + a fake evaluator, so they
 need NO committed fixture and NO TIFFs.
 
-Run: conda run -n autocrop python auto_negadoctor/tests/test_calibration_runner.py
+Run: uv run python auto_negadoctor/tests/test_calibration_runner.py
 Exit 0 = all pass.
 """
 

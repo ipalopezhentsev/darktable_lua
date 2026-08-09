@@ -15,7 +15,7 @@ an orange colour roll), writes them as float TIFFs, and asserts:
   - "off" refuses to fall back (the B&W roll errors), "on" forces B&W;
   - make_params(bw=True) stamps film_stock 0.
 
-Run: conda run -n autocrop python auto_negadoctor/tests/test_bw.py
+Run: uv run python auto_negadoctor/tests/test_bw.py
 """
 
 import os

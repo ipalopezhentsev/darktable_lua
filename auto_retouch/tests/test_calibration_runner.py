@@ -5,7 +5,7 @@ apply/restore, the dust/stroke SCORE helpers (the "test for the test" — a non-
 checker gets its own check), and an end-to-end recorded `dust` session driven by an
 INLINE fake evaluator (no real detection). Run:
 
-    conda run -n autocrop python auto_retouch/tests/test_calibration_runner.py
+    uv run python auto_retouch/tests/test_calibration_runner.py
 """
 import json
 import os

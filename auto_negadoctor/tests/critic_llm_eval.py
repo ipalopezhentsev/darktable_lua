@@ -12,7 +12,7 @@ median histogram EMD-to-GT against the oracle (GT-derived signs) and analytical.
 Needs Ollama. Model via --model (default moondream). The interpreter + oracle are
 imported from calibrate_ai_critic so the metric matches exactly.
 
-Run: conda run -n autocrop python auto_negadoctor/tests/critic_llm_eval.py \
+Run: uv run python auto_negadoctor/tests/critic_llm_eval.py \
         --model moondream --rolls 2506-1
 """
 import argparse

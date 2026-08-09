@@ -19,7 +19,7 @@ like check_ai_variant, and the shared render/EMD helpers from run_quality_tests
 so the metric matches the spec-04 gate. NOT a CI gate (needs each roll's local
 TIFFs).
 
-Run: conda run -n autocrop python auto_negadoctor/tests/calibrate_ai_histogram.py
+Run: uv run python auto_negadoctor/tests/calibrate_ai_histogram.py
 """
 
 import os

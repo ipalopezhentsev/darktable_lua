@@ -4,7 +4,7 @@ the boosted detection into the frame's detected set (`_merge_boost_spots`).
 Fixture-free, no images; builds a bare DustDebugUI via __new__ so only the two
 methods under test run (they touch no other UI state).
 
-Run: conda run -n autocrop python tests/test_boost_region.py
+Run: uv run python tests/test_boost_region.py
 """
 import importlib.util
 import os

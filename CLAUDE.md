@@ -35,7 +35,11 @@ When writing Lua scripts, follow rules in @docs/lua_rules.md
 
 - darktable 4.x+ (API 7.0.0+)
 - `lib/dtutils`, `lib/dtutils.file`, `lib/dtutils.system`, `lib/dtutils.log`, `lib/dtutils.debug` (darktable utility libs, not in this repo)
-- Python 3.11 via conda `autocrop` environment
+- Python 3.13 via the uv-managed `.venv` at the repo root (`uv sync`; see
+  `pyproject.toml`). Run scripts with `uv run python <script>`; the Lua side
+  resolves `.venv`'s interpreter via `common/dt_utils.lua`'s `python_command`.
+  The 3.13 pin is deliberate (Tcl/Tk 8.6 — the calibration UI's HTML report pane
+  needs it); see `docs/python_rules.md` before bumping it.
 
 ## General TODO
 

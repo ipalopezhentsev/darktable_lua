@@ -32,24 +32,29 @@ Enable the scripts in darktable:
 
 ### 2. Set Up Python Environment
 
-You must have **conda** (Anaconda or Miniconda) installed and available in path.
+You must have **[uv](https://docs.astral.sh/uv/)** installed and available in path.
 
-#### Create the conda environment:
+#### Create the environment:
 
 Navigate to the plugin directory and run:
 
 ```bash
-conda env create -f environment.yml
+uv sync
 ```
 
-This creates a conda environment named `autocrop` with all required dependencies.
+This reads `pyproject.toml` + `uv.lock`, downloads Python 3.13 if you don't have
+it, and creates `.venv/` at the repo root with all required dependencies.
 
 #### Verify the environment:
 
 ```bash
-conda activate autocrop
-python --version
+uv run python --version
 ```
+
+The Lua plugins call `.venv`'s interpreter **directly** (resolved by
+`common/dt_utils.lua`'s `python_command`), so darktable does not need uv on its
+own PATH once `.venv` exists — but if `.venv` is missing, the plugins fall back
+to `uv run`, which does.
 
 ### 3. Test the Setup
 
@@ -65,7 +70,7 @@ python --version
 - `auto_retouch/auto_retouch.lua` - AutoRetouch darktable Lua plugin
 - `auto_retouch/detect_dust.py` - Dust detection Python script
 - `auto_retouch/dust_detection_spec.md` - Dust detection algorithm specification
-- `environment.yml` - Shared conda environment specification
+- `pyproject.toml` / `uv.lock` - Shared Python environment specification (uv)
 - `CLAUDE.md` - Developer documentation
 
 ## Usage
@@ -81,34 +86,39 @@ python --version
 
 Edit `process_images.py` to add your custom image processing logic. The script receives the export directory path as an argument.
 
-## Conda Environment
+## Python Environment
 
-The `autocrop` environment includes:
-- Python 3.11
+The `.venv` environment includes:
+- Python 3.13
 - Pillow (image processing)
-- NumPy (numerical operations)
+- NumPy / SciPy (numerical operations)
 - OpenCV (computer vision)
+- scikit-learn / scikit-image (ML postfilter + image analysis)
+- cma (calibration optimizer)
+- markdown, tkinterweb (calibration report viewer)
 
-To add more dependencies:
+> **Why Python 3.13 and not 3.14:** 3.14 is the first CPython to bundle Tcl/Tk 9,
+> and `tkinterweb`'s Tkhtml widget — the calibration UI's HTML report pane — is a
+> C extension built only for Tcl/Tk 8.6. No Tk 9 build exists upstream, and Tk has
+> no other HTML widget that renders tables. Nothing in this project needs 3.14, so
+> the pin buys a working report pane for free. (The pane degrades to a monospace
+> text view rather than crashing if Tkhtml is ever unavailable.)
+
+To add a dependency (updates `pyproject.toml`, `uv.lock` and `.venv` together):
 
 ```bash
-conda activate autocrop
-conda install package-name
-```
-
-Then update `environment.yml`:
-
-```bash
-conda env export --name autocrop --from-history > environment.yml
+uv add package-name
 ```
 
 ## Updating
 
-### Update the conda environment:
+### Update the Python environment:
 
 ```bash
-conda env update -f environment.yml --prune
+uv sync
 ```
+
+To pull in newer versions of the pinned dependencies, `uv lock --upgrade` first.
 
 ### Reload Lua script in darktable:
 
@@ -119,9 +129,12 @@ Or restart darktable.
 
 ## Troubleshooting
 
-### "conda: command not found"
+### "uv: command not found"
 
-Ensure conda is in your system PATH. On Windows, you may need to run from **Anaconda Prompt** or add conda to PATH.
+Ensure uv is in your system PATH (`winget install astral-sh.uv` on Windows, or
+see the [uv install docs](https://docs.astral.sh/uv/getting-started/installation/)).
+This only matters for `uv sync` / `uv run` — once `.venv` exists the plugins call
+its interpreter by path.
 
 ### "Python script not found"
 
@@ -131,11 +144,11 @@ Ensure Python scripts are in the same directory as their Lua plugins:
 %LOCALAPPDATA%\darktable\lua\ilya\auto_retouch\
 ```
 
-### "Environment autocrop not found"
+### "Python script not found" / plugin can't start Python
 
-Create the environment:
+The `.venv` is missing. Create it from the repo root:
 ```bash
-conda env create -f environment.yml
+uv sync
 ```
 
 ### Script not appearing in darktable

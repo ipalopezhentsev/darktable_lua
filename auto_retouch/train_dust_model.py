@@ -12,7 +12,7 @@ Training data comes directly from per-image {stem}_debug_spots.json files
   Negative (label=0): accepted spots marked as false positives in annotations
 
 Usage:
-    conda run -n autocrop python auto_retouch/train_dust_model.py \\
+    uv run python auto_retouch/train_dust_model.py \\
         "C:\\path\\to\\annotation_session" \\
         --output auto_retouch/dust_ml_model.pkl
 

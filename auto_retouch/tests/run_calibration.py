@@ -22,7 +22,7 @@ constants to `fitted_params.json` + a drop-in `fitted_preset.json`; adopt by han
 (`RETOUCH_PRESET=<preset>`), exactly like negadoctor.
 
 Run (evaluate current detector, no search; needs roll images present):
-  conda run -n autocrop python auto_retouch/tests/run_calibration.py \
+  uv run python auto_retouch/tests/run_calibration.py \
       --config .../calibrations/configs/dust_default.json --method none
 Fit:        ... --method coordinate_descent   (slow — detection per frame per trial)
 Review:     ... --review <session_dir> [roll_id]

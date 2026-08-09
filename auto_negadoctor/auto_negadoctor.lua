@@ -947,7 +947,8 @@ local function export_and_detect(images, debug_ui_mode, ai_tune, annotate_apply)
   local debug_flag = (debug_ui_mode or annotate_apply) and " --debug-ui" or ""
   local annotate_flag = annotate_apply and " --annotate-apply" or ""
   local ai_flag = ai_tune and " --ai-tune" or ""
-  local command = string.format('conda run --no-capture-output -n autocrop python -u "%s"%s%s%s%s',
+  local command = string.format('%s -u "%s"%s%s%s%s',
+                                 dtu.python_command(script_dir),
                                  python_script, debug_flag, annotate_flag, ai_flag, file_args)
 
   -- Debug-only (no apply): launch Python detached so darktable isn't blocked
@@ -983,7 +984,7 @@ local function export_and_detect(images, debug_ui_mode, ai_tune, annotate_apply)
 
   -- Foreground run with PROGRESS streaming
   local log_handle = io.open(log_file, "w")
-  local pipe = io.popen(command .. " 2>&1")
+  local pipe = io.popen(dtu.shell_command(command .. " 2>&1"))
   if not pipe then
     if log_handle then log_handle:close() end
     dt.print(_("Failed to launch Python process"))
@@ -1174,12 +1175,12 @@ local function export_apply_from_folder()
   -- applied_results.txt into that folder on close. Foreground/blocking so we
   -- can read the results back.
   local command = string.format(
-    'conda run --no-capture-output -n autocrop python -u "%s" --choose-dir --apply',
-    debug_ui_script)
+    '%s -u "%s" --choose-dir --apply',
+    dtu.python_command(script_dir), debug_ui_script)
   dt.print(_("Pick the ground-truth folder, review in the debug UI, then CLOSE it to apply..."))
 
   local chosen_dir = nil
-  local pipe = io.popen(command .. " 2>&1")
+  local pipe = io.popen(dtu.shell_command(command .. " 2>&1"))
   if not pipe then
     dt.print(_("Failed to launch debug UI"))
     return

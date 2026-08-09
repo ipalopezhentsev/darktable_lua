@@ -62,3 +62,19 @@ Always strip extension and sanitize before export:
 local base_name = image.filename:match("(.+)%..+$") or image.filename
 local safe_name = df.sanitize_filename(base_name)
 ```
+
+### Windows `cmd /c` mangles a command that STARTS with a quote
+`io.popen` / `os.execute` run through `cmd /c` on Windows. Unless the line holds
+exactly two quotes, cmd strips the **leading** quote and the **last** quote on the
+line (see `cmd /?`). Our Python command starts with the quoted interpreter path
+and quotes every argument, so it arrives mangled and dies with *"The system cannot
+find the path specified"* — the export succeeds, then Python never starts.
+
+Wrap the whole line in ONE more quote pair, via the shared helper:
+```lua
+local pipe = io.popen(dtu.shell_command(command .. " 2>&1"))
+```
+Do NOT wrap in the other two cases — a leading quote is fine in a POSIX shell and
+inside a `.bat` file (batch does not apply the strip rule). `dsys.external_command`
+needs no wrapping either: on Windows it already routes through a generated batch
+file for exactly this reason.

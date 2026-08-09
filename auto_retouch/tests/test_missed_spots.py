@@ -2,7 +2,7 @@
 conversion used by the apply-from-folder flow (debug_ui apply_mode and the live
 preview both go through these). Fixture-free, no Tk, no images — always runs.
 
-Run: conda run -n autocrop python tests/test_missed_spots.py
+Run: uv run python tests/test_missed_spots.py
 """
 import os
 import sys

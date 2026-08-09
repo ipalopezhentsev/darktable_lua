@@ -13,7 +13,7 @@ NOT a CI gate (needs local TIFFs + a running Ollama; the LLM is slow). It:
   4. reports the AI-variant vs analytical GT-delta so you can see whether the
      current lookup table actually moves params toward the user's picks.
 
-Run: conda run -n autocrop python auto_negadoctor/tests/calibrate_scene_tuning.py
+Run: uv run python auto_negadoctor/tests/calibrate_scene_tuning.py
 """
 
 import os

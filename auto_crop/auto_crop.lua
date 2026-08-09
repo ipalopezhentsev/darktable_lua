@@ -323,7 +323,8 @@ local function export_and_detect(images, debug_ui_mode, debug_blocking)
 
   local vis_flag = debug_ui_mode and "" or " --no-vis"
   local debug_flag = debug_ui_mode and " --debug-ui" or ""
-  local command = string.format('conda run -n autocrop python "%s"%s%s%s',
+  local command = string.format('%s -u "%s"%s%s%s',
+                                 dtu.python_command(script_dir),
                                  python_script, debug_flag, vis_flag, file_args)
 
   -- In debug UI mode, launch Python detached so darktable isn't blocked while the

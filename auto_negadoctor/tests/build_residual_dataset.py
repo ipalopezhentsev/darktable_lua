@@ -20,7 +20,7 @@ For each annotated frame it records:
 Output: `residual_dataset.json` next to this file — {created, git_commit, rolls,
 target_names, feature_names, rows:[{roll, stem, features{}, targets{}}]}.
 
-Run:  conda run -n autocrop python auto_negadoctor/tests/build_residual_dataset.py
+Run:  uv run python auto_negadoctor/tests/build_residual_dataset.py
       [--rolls 2506-1 2510-11-1 ...] [--out path.json]
 """
 

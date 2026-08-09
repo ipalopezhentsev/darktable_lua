@@ -6,7 +6,7 @@ NegadoctorDebugUI on it, exercises navigation /
 selection / corrections / view toggles programmatically, then closes the
 window (auto-saving annotations + debug_report.txt) and asserts the outputs.
 
-Usage: conda run -n autocrop python auto_negadoctor/tests/smoke_debug_ui.py
+Usage: uv run python auto_negadoctor/tests/smoke_debug_ui.py
        (or pass an existing session dir as the only argument)
 """
 

@@ -33,7 +33,16 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 import markdown
-from tkinterweb import HtmlFrame
+
+# tkinterweb renders the report as real HTML via Tkhtml, a C extension built per
+# Tcl/Tk MAJOR version. Upstream ships a Tcl/Tk 8.6 binary only — none for Tk 9
+# (what Python 3.14+ bundles), which is why `pyproject.toml` pins Python to 3.13.
+# Import defensively anyway so a toolkit gap can never take the whole calibration
+# UI down — `_MarkdownView` then falls back to a monospace text view (see below).
+try:
+    from tkinterweb import HtmlFrame
+except Exception:                       # noqa: BLE001 — any import failure -> fallback
+    HtmlFrame = None
 
 # The fit methods the runner understands + which per-method hyperparameters (stored
 # flat under `fit`) each exposes: (name, type, runner-default-for-the-tooltip). Grid's
@@ -203,13 +212,58 @@ class _Scrollable(ttk.Frame):
 class _MarkdownView(ttk.Frame):
     """Renders the calibration report.md as HTML in a tkinterweb HtmlFrame (real
     headings / tables / code blocks / links, its own scrollbar). `python-markdown`
-    does md->HTML; a small CSS styles it. Font sizes scale with the screen DPI."""
+    does md->HTML; a small CSS styles it. Font sizes scale with the screen DPI.
+
+    FALLBACK (safety net — not the normal path on the pinned 3.13): if Tkhtml is
+    unavailable for the running Tcl/Tk, this degrades to a MONOSPACE text view of
+    the raw markdown — headings emphasized with text tags, and the report's pipe
+    tables stay aligned because the font is fixed-width. Less pretty, fully
+    readable, and the UI keeps working."""
 
     def __init__(self, master):
         super().__init__(master)
-        self.html = HtmlFrame(self, messages_enabled=False, vertical_scrollbar=True)
-        self.html.pack(fill="both", expand=True)
         self._css = self._build_css(_screen_dpi(self) / 96.0)
+        self.html = None
+        if HtmlFrame is not None:
+            try:
+                self.html = HtmlFrame(self, messages_enabled=False,
+                                      vertical_scrollbar=True)
+            except Exception:           # noqa: BLE001 — e.g. TclError/OSError: no Tkhtml
+                self.html = None
+        if self.html is not None:
+            self.html.pack(fill="both", expand=True)
+        else:
+            self.text = self._build_text_fallback(_screen_dpi(self) / 96.0)
+
+    def _build_text_fallback(self, s):
+        """A read-only monospace ScrolledText with heading tags (the no-Tkhtml view)."""
+        px = lambda v: max(6, round(v * s))     # noqa: E731 — DPI-scaled pt
+        txt = scrolledtext.ScrolledText(
+            self, wrap="none", font=("Consolas", px(10)),
+            background="#ffffff", foreground="#222222", borderwidth=0)
+        txt.pack(fill="both", expand=True)
+        txt.tag_configure("h1", font=("Segoe UI", px(16), "bold"), foreground="#12325a",
+                          spacing1=px(8), spacing3=px(4))
+        txt.tag_configure("h2", font=("Segoe UI", px(13), "bold"), foreground="#1a3d6d",
+                          spacing1=px(6), spacing3=px(3))
+        txt.tag_configure("h3", font=("Segoe UI", px(11), "bold"), foreground="#26456e",
+                          spacing1=px(4))
+        txt.configure(state="disabled")
+        return txt
+
+    def _render_text(self, md):
+        """Insert raw markdown, tagging `#`/`##`/`###` lines (heading markers stripped)."""
+        self.text.configure(state="normal")
+        self.text.delete("1.0", "end")
+        for line in (md or "").splitlines():
+            stripped = line.lstrip("#")
+            level = len(line) - len(stripped)
+            if 1 <= level <= 3 and stripped.startswith(" "):
+                self.text.insert("end", stripped.strip() + "\n", f"h{level}")
+            else:
+                self.text.insert("end", line + "\n")
+        self.text.configure(state="disabled")
+        self.text.yview_moveto(0.0)
 
     @staticmethod
     def _build_css(s):
@@ -233,6 +287,9 @@ class _MarkdownView(ttk.Frame):
         """
 
     def render(self, md):
+        if self.html is None:
+            self._render_text(md)
+            return
         body = markdown.markdown(
             md or "", extensions=["tables", "fenced_code", "sane_lists"])
         self.html.load_html(

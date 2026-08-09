@@ -11,7 +11,7 @@ Two checks, both anchored to darktable's exact geometry (no approximation):
   2. export -> raw -> export must round-trip to the same pixel (inverse is self-consistent).
 
 Run:
-    conda run -n autocrop python auto_retouch/tests/test_ashift_transform.py
+    uv run python auto_retouch/tests/test_ashift_transform.py
 """
 
 import sys

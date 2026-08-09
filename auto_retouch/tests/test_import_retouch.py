@@ -6,7 +6,7 @@ entries, plus a SENSOR-dust instance that must be EXCLUDED), then decode it back
 and assert positions / radii / sources / kinds survive across flip + crop (+
 ashift) — i.e. the importer is a faithful inverse of the exporter.
 
-Run: conda run -n autocrop python tests/test_import_retouch.py
+Run: uv run python tests/test_import_retouch.py
 """
 import os
 import sys

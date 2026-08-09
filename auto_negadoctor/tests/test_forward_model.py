@@ -1,6 +1,6 @@
 """Unit tests for nega_model.py (pure math, no images).
 
-Run: conda run -n autocrop python auto_negadoctor/tests/test_forward_model.py
+Run: uv run python auto_negadoctor/tests/test_forward_model.py
 Exit code 0 = all pass.
 """
 

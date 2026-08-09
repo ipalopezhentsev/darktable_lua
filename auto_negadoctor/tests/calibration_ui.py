@@ -5,7 +5,7 @@ feature-agnostic manager (common/calibration/calib_ui.py) this feature's
 `CalibrationAdapter` + the path to run_calibration.py, which the manager spawns per
 queued job. It never runs a calibration itself — the console runner stays the engine.
 
-  conda run -n autocrop python auto_negadoctor/tests/calibration_ui.py
+  uv run python auto_negadoctor/tests/calibration_ui.py
 """
 import sys
 from pathlib import Path

@@ -19,7 +19,7 @@ This is the OPTIMISTIC ceiling: the oracle knows GT and accepts a step only if i
 reduces EMD. The LLM path will do worse; if even the ceiling is low, abandon.
 
 Fully OFFLINE (no Ollama, no scene labels) -- needs each roll's local TIFFs.
-Run: conda run -n autocrop python auto_negadoctor/tests/calibrate_ai_critic.py
+Run: uv run python auto_negadoctor/tests/calibrate_ai_critic.py
 """
 import os
 import statistics

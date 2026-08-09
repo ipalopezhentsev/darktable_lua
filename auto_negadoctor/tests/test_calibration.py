@@ -11,7 +11,7 @@ profile, patch choices vs the user's picker clicks).
 
 Skips (exit 0 with a message) when fixtures are absent.
 
-Run: conda run -n autocrop python auto_negadoctor/tests/test_calibration.py
+Run: uv run python auto_negadoctor/tests/test_calibration.py
 Flags: --verbose  per-frame table always (default: only on WARN/FAIL rows)
 """
 

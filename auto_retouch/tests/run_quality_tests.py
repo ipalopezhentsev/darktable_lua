@@ -10,13 +10,13 @@ temp debug session so you can open it in debug_ui.py for visual inspection:
   - Matched spots: shown as plain green circles (no annotation)
 
 Usage:
-    conda run -n autocrop python auto_retouch/tests/run_quality_tests.py
-    conda run -n autocrop python auto_retouch/tests/run_quality_tests.py --image DSC_0025
-    conda run -n autocrop python auto_retouch/tests/run_quality_tests.py --open-ui
+    uv run python auto_retouch/tests/run_quality_tests.py
+    uv run python auto_retouch/tests/run_quality_tests.py --image DSC_0025
+    uv run python auto_retouch/tests/run_quality_tests.py --open-ui
 
     # Use an annotation session as baseline (filters out user-confirmed FPs):
-    conda run -n autocrop python auto_retouch/tests/run_quality_tests.py SESSION_DIR
-    conda run -n autocrop python auto_retouch/tests/run_quality_tests.py SESSION_DIR --open-ui
+    uv run python auto_retouch/tests/run_quality_tests.py SESSION_DIR
+    uv run python auto_retouch/tests/run_quality_tests.py SESSION_DIR --open-ui
 """
 
 import sys
@@ -692,7 +692,7 @@ def main():
                   times_by_stem=times_by_stem, wall_time_s=wall_time)
 
     debug_ui_script = AUTO_RETOUCH_DIR / "debug_ui.py"
-    open_cmd = f"conda run -n autocrop python \"{debug_ui_script}\" \"{session_dir}\""
+    open_cmd = f"uv run python \"{debug_ui_script}\" \"{session_dir}\""
     print(f"\nDiff session: {session_dir}")
     print(f"Review visually: {open_cmd}")
 

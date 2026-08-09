@@ -6,7 +6,7 @@ and writes the results to tests/baseline_session/ using the exact same format
 as a regular debug session — so debug_ui.py can open it directly.
 
 Run:
-    conda run -n autocrop python auto_retouch/tests/generate_baseline.py
+    uv run python auto_retouch/tests/generate_baseline.py
 
 After running, commit the contents of auto_retouch/tests/baseline_session/.
 """
