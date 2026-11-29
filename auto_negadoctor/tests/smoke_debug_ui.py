@@ -20,9 +20,9 @@ import tempfile
 import time
 import traceback
 from pathlib import Path
-from types import SimpleNamespace
 
-import tkinter as tk
+from PySide6 import QtCore
+from PySide6.QtCore import Qt
 
 TESTS_DIR = Path(os.path.dirname(os.path.abspath(__file__)))
 FEATURE_DIR = TESTS_DIR.parent
@@ -57,16 +57,38 @@ def build_session():
     return session
 
 
-def ev(x=0, y=0, state=0, delta=0, num=0):
-    return SimpleNamespace(x=x, y=y, state=state, delta=delta, num=num)
+def ev(x=0, y=0, shift=False, ctrl=False, delta=0, width=0, height=0):
+    from common.debug_ui_base import CanvasEvent
+    return CanvasEvent(x=x, y=y, shift=shift, ctrl=ctrl, delta=delta,
+                       width=width, height=height)
+
+
+class FakeKey:
+    """Minimal QKeyEvent stand-in for driving _dispatch_key directly."""
+
+    def __init__(self, ch, ctrl=False):
+        self._vk = ord(ch.upper())
+        self._ctrl = ctrl
+
+    def modifiers(self):
+        return Qt.ControlModifier if self._ctrl else Qt.NoModifier
+
+    def nativeVirtualKey(self):
+        return self._vk
+
+    def key(self):
+        return self._vk
 
 
 def main():
     session = Path(sys.argv[1]) if len(sys.argv) > 1 else build_session()
     cleanup = len(sys.argv) <= 1
 
-    root = tk.Tk()
-    app = dbg.NegadoctorDebugUI(root, str(session))
+    from common.debug_ui_base import ensure_app
+    qapp = ensure_app()
+    app = dbg.NegadoctorDebugUI(str(session))
+    app.show()
+    exit_code = [0]
     # Exercise the annotate+apply flow: on close the UI pops the finish dialog
     # (auto-confirmed here, apply on by default) and must write both
     # close_choices.txt and applied_results.txt (verified in verify_outputs).
@@ -114,8 +136,8 @@ def main():
         def relocate():
             app._select_patch("highlights")
             ccx, ccy = to_canvas(img["width"] // 2, img["height"] // 2)
-            app._on_left_press(ev(ccx, ccy, state=0x4))
-            app._on_left_release(ev(ccx, ccy, state=0x4))
+            app._on_left_press(ev(ccx, ccy, ctrl=True))
+            app._on_left_release(ev(ccx, ccy, ctrl=True))
             assert "highlights" in app.annotations[stem]["patch_corrections"], \
                 "no highlights correction recorded"
         step("ctrl_click_relocate", relocate)
@@ -128,7 +150,7 @@ def main():
             after = app.annotations[stem]["patch_corrections"]["highlights"]
             assert after[2] == before[2] + 4 and after[3] == before[3] + 4, \
                 f"scroll resize wrong: {before} -> {after}"
-            app._on_mousewheel(ev(100, 100, delta=-120, state=0x1))  # Shift
+            app._on_mousewheel(ev(100, 100, delta=-120, shift=True))  # Shift
             after2 = app.annotations[stem]["patch_corrections"]["highlights"]
             assert after2[2] == after[2] - 10, f"shift resize wrong: {after2}"
         step("scroll_resize", resize)
@@ -205,7 +227,7 @@ def main():
             ov = app.annotations[stem]["print_overrides"].get("gamma")
             assert ov is not None and abs(ov - (applied + 0.05)) < 1e-9, \
                 f"gamma step wrong: {ov} vs applied {applied}"
-            app._on_mousewheel(ev(100, 100, delta=120, state=0x1))   # big step
+            app._on_mousewheel(ev(100, 100, delta=120, shift=True))   # big step
             ov2 = app.annotations[stem]["print_overrides"]["gamma"]
             assert abs(ov2 - (ov + 0.25)) < 1e-9, f"gamma big step wrong: {ov2}"
             params = app._corrected_params(img)
@@ -258,7 +280,7 @@ def main():
             app._select_patch("exposure")
             app._inline_slider_name = "exposure"
             # slider drag (coarse): override = display value mapped EV -> linear
-            app._on_inline_slider("0.5")
+            app._on_inline_slider(0.5)
             ov = app.annotations[stem]["print_overrides"].get("exposure")
             assert ov is not None and abs(ov - 2.0 ** 0.5) < 1e-6, \
                 f"slider drag override wrong: {ov}"
@@ -270,7 +292,7 @@ def main():
             fine = app._effective_print_value("exposure")
             assert abs((fine - before) - dbg.PRINT_STEP["exposure"][0]) < 1e-6, \
                 f"fine wheel step wrong: {before}->{fine}"
-            app._on_inline_slider_wheel(ev(delta=120, state=0x1))
+            app._on_inline_slider_wheel(ev(delta=120, shift=True))
             coarse = app._effective_print_value("exposure")
             assert abs((coarse - fine) - dbg.PRINT_STEP["exposure"][1]) < 1e-6, \
                 f"coarse wheel step wrong: {fine}->{coarse}"
@@ -317,10 +339,9 @@ def main():
         # wheel) so the render matches darktable's numbers exactly.
         def wb_sliders():
             name = "wb_shadows"
-            # A USER drag fires the Scale's -command directly (Tk does not route
-            # it through _fill_wb_sliders), so simulate it by invoking the
-            # callback — NOT via .set(), which is a programmatic sync the new
-            # echo-counter guard deliberately ignores (see below + _fill_wb_sliders).
+            # A USER drag fires the slider's callback directly, so simulate it by
+            # invoking the callback — NOT via .set(), which is a programmatic sync
+            # that must never register as an edit (see below + _fill_wb_sliders).
             app._on_wb_slider(name, 0, 0.94)
             app._on_wb_slider(name, 1, 0.88)
             app._on_wb_slider(name, 2, 0.73)
@@ -339,12 +360,11 @@ def main():
             hi = app.annotations[stem]["wb_overrides"]["highlights"]
             assert hi[0] == 2.0 and hi[1] == 0.25, f"wb not clamped: {hi}"
             # programmatic .set() during sync must NOT register as a user edit
-            # (regression guard for the async tk.Scale echo that used to plant a
+            # (regression guard for the old async tk.Scale echo that planted a
             # spurious override = the displayed wb rounded to the 0.001 step).
             del app.annotations[stem]["wb_overrides"]["shadows"]
             app._sync_wb_sliders()
-            root.update_idletasks()          # let any deferred Scale echo fire
-            root.update()
+            qapp.processEvents()             # let any deferred echo fire
             assert "shadows" not in app.annotations[stem]["wb_overrides"], \
                 "_sync_wb_sliders must not create an override via the callback"
             # re-establish a real shadows override (the persisted-output check
@@ -359,7 +379,7 @@ def main():
         def wheel_resize():
             wheel = app.wheels["wb_shadows"]
             wb_before = list(wheel._marker_wb)
-            app._resize_wheels(SimpleNamespace(width=420, height=900))
+            app._resize_wheels(ev(width=420, height=900))
             assert wheel.size > 150, f"wheel did not grow: {wheel.size}"
             exp = wheel._wb_pos(wb_before)     # where the marker should now sit
             assert abs(wheel._marker_pos[0] - exp[0]) < 1.0 and \
@@ -372,12 +392,12 @@ def main():
         def compare_toggle():
             app._toggle_compare()
             assert app.compare_default
-            assert app.compare_btn.cget("text") == "Default", \
+            assert app.compare_btn.text() == "Default", \
                 "compare button must show the CURRENT state (Default)"
             app._apply_live_render()
             assert not app._live_rendered, "compare mode must show default"
             app._toggle_compare()
-            assert app.compare_btn.cget("text") == "Corrected", \
+            assert app.compare_btn.text() == "Corrected", \
                 "compare button must show the CURRENT state (Corrected)"
             app._apply_live_render()
             assert app._live_rendered, "corrected render did not return"
@@ -619,35 +639,35 @@ def main():
             app._apply_review_source()
             app._update_review_btn()
             assert abs(img["params"]["gamma"] - base["gamma"]) < 1e-9
-            assert app.review_btn.cget("text") == "Src: FITTED"
+            assert app.review_btn.text() == "Src: FITTED"
             app._toggle_review_source()                       # fitted -> GT
             assert app.review_source == "gt"
             assert abs(img["params"]["gamma"] - gt["gamma"]) < 1e-9, \
                 "R did not swap in the GT params"
-            assert app.review_btn.cget("text") == "Src: GT"
+            assert app.review_btn.text() == "Src: GT"
             # Preset dropdown is DISABLED on a non-live (unmovable) source.
-            assert str(app.preset_combo.cget("state")) == "disabled", \
+            assert not app.preset_combo.isEnabled(), \
                 "preset combo must be disabled when viewing GT"
             app._toggle_review_source()                       # GT -> live
             assert app.review_source == "live"
             assert abs(img["params"]["gamma"] - live["gamma"]) < 1e-9, \
                 "R did not swap in the live params"
-            assert app.review_btn.cget("text") == "Src: live"
+            assert app.review_btn.text() == "Src: live"
             # ...and re-enabled when 'live' (the only preset-driven source) shows.
-            assert str(app.preset_combo.cget("state")) == "readonly", \
+            assert app.preset_combo.isEnabled(), \
                 "preset combo must be enabled when viewing live"
             app._toggle_review_source()                       # live -> fitted (wrap)
             assert app.review_source == "fitted"
-            assert str(app.preset_combo.cget("state")) == "disabled", \
+            assert not app.preset_combo.isEnabled(), \
                 "preset combo must be disabled when viewing fitted"
             assert abs(img["params"]["gamma"] - base["gamma"]) < 1e-9, \
                 "R did not wrap back to fitted"
-            assert app.review_btn.cget("text") == "Src: FITTED"
+            assert app.review_btn.text() == "Src: FITTED"
             img.pop("review", None)
             img.pop("review_kind", None)
             app.review_mode = False
             app._update_preset_combo_state()   # back to readonly (not reviewing)
-            assert str(app.preset_combo.cget("state")) == "readonly"
+            assert app.preset_combo.isEnabled()
         step("review_toggle", review_toggle)
 
         # Live wb feedback for the corrected patch
@@ -748,8 +768,8 @@ def main():
         # Ctrl+C must COPY (not clear) regardless of keyboard layout. The
         # physical-key dispatcher fires by key POSITION (keycode), so a non-Latin
         # layout — where <Control-c>'s keysym never matches — must still copy and
-        # NOT fall through to the plain-c "clear correction". Drive _on_physical_key
-        # directly with Ctrl held (state bit 0x4) on the C/V key codes.
+        # NOT fall through to the plain-c "clear correction". Drive _dispatch_key
+        # directly with Ctrl held on the C/V key codes.
         def ctrl_layout_independent():
             if sys.platform != "win32":
                 return
@@ -762,12 +782,12 @@ def main():
             app._select_patch("gamma")
             app.annotations[stem]["print_overrides"]["gamma"] = 4.2
             app.params_clipboard = None
-            app._on_physical_key(SimpleNamespace(state=0x4, keycode=ord("C")))
+            app._dispatch_key(FakeKey("C", ctrl=True))
             assert app.params_clipboard is not None, "Ctrl+C did not copy"
             assert "gamma" in app.annotations[stem]["print_overrides"], \
                 "Ctrl+C fell through to clear correction (the layout bug)"
             # plain C (no Ctrl) still clears the selected correction
-            app._on_physical_key(SimpleNamespace(state=0x0, keycode=ord("C")))
+            app._dispatch_key(FakeKey("C"))
             assert "gamma" not in app.annotations[stem]["print_overrides"], \
                 "plain C no longer clears the correction"
             app.annotations[stem]["print_overrides"].clear()
@@ -780,15 +800,13 @@ def main():
         # chrome height is reserved live, not hardcoded). Drive a resize and
         # assert both wheels + chrome fit inside the pane.
         def wheel_resize():
-            app.root.update_idletasks()
-            app._resize_wheels(SimpleNamespace(width=app.scaled(360),
-                                               height=app.scaled(560)))
+            qapp.processEvents()
+            app._resize_wheels(ev(width=app.scaled(360), height=app.scaled(560)))
+            qapp.processEvents()
             sizes = [w.size for w in app.wheels.values()]
             assert all(s >= dbg.ColorWheel.MIN_SIZE for s in sizes), sizes
             # entries fit: 2 wheels + measured chrome stay within the pane
-            new_chrome = (app._wheel_wrap.winfo_reqheight()
-                          - sum(w.canvas.winfo_reqheight()
-                                for w in app.wheels.values()))
+            new_chrome = app._footer_chrome_h()
             assert sum(sizes) + new_chrome <= app.scaled(560) + 2, \
                 f"wheels+chrome overflow: {sizes} + {new_chrome} > {app.scaled(560)}"
         step("wheel_resize", wheel_resize)
@@ -796,13 +814,13 @@ def main():
         # Pane reflow: on a wide window the height-fit image leaves horizontal
         # slack; reflow must hand it to the item panel (not leave pillarbox).
         def pane_reflow():
-            app.root.geometry("2200x760")
-            app.root.update_idletasks()
+            app.root.resize(2200, 760)
+            qapp.processEvents()
             app._reflow_panes()
-            app.root.update_idletasks()
-            iw = app.item_pane.winfo_width()
+            qapp.processEvents()
+            iw = app.paned.sizes()[2]
             item_min = app.scaled(app.ITEM_PANEL_WIDTH)
-            item_max = int(app.paned.winfo_width() * app.REFLOW_ITEM_MAX_FRAC)
+            item_max = int(sum(app.paned.sizes()) * app.REFLOW_ITEM_MAX_FRAC)
             assert item_min - 2 <= iw <= item_max + 2, \
                 f"item pane width {iw} outside [{item_min}, {item_max}]"
         step("pane_reflow", pane_reflow)
@@ -815,8 +833,8 @@ def main():
         def clear():
             app._select_patch("film_base")
             ccx, ccy = to_canvas(img["width"] // 3, img["height"] // 3)
-            app._on_left_press(ev(ccx, ccy, state=0x4))
-            app._on_left_release(ev(ccx, ccy, state=0x4))
+            app._on_left_press(ev(ccx, ccy, ctrl=True))
+            app._on_left_release(ev(ccx, ccy, ctrl=True))
             assert "film_base" in app.annotations[stem]["patch_corrections"]
             app._clear_correction()
             assert "film_base" not in app.annotations[stem]["patch_corrections"]
@@ -883,10 +901,9 @@ def main():
             app._apply_stream_thumb(i, thumbs[0])
             assert app.lb_photos[i] is not None, "_apply_stream_thumb set no bitmap"
             assert len(app.images) == n0 + 1 and len(app.lb_rows) == n0 + 1 \
-                and len(app.lb_img_labels) == n0 + 1, "add_image did not add a row"
+                and app.lb_list.count() == n0 + 1, "add_image did not add a row"
             app.images.pop()
-            app.lb_rows.pop().destroy()
-            app.lb_img_labels.pop()
+            app.lb_list.takeItem(app.lb_list.row(app.lb_rows.pop()))
             app.lb_photos.pop()
         step("run_mode_initial", run_mode_initial)
 
@@ -896,7 +913,7 @@ def main():
             app._show_canvas_message("Analyzing roll…")
             items = app.canvas.find_withtag("analyzing_msg")
             assert len(items) >= 4, "overlay missing (backdrop + label + bar + pct)"
-            cw = app.canvas.winfo_width()
+            cw = app.canvas.width()
             texts = [i for i in items if app.canvas.type(i) == "text"]
             assert texts, "overlay has no text item"
             tx = app.canvas.coords(texts[0])[0]
@@ -920,7 +937,7 @@ def main():
         # to swap the img_dicts, then restore the pristine "(as exported)"
         # session. Exercises frame_session_dict reuse + the cache invalidation.
         def preset_reanalyze():
-            assert "default" in app.preset_combo["values"], \
+            assert "default" in [app.preset_combo.itemText(k) for k in range(app.preset_combo.count())], \
                 "preset dropdown missing the bundled 'default'"
             # A plain export ("(as exported)") IS the preset that produced it
             # (start_preset, else $NEGA_PRESET/"default"); the cache is seeded
@@ -980,7 +997,7 @@ def main():
             import auto_negadoctor as _an
             pname = next((p for p in ("default_better_crop_and_inversion",
                                       "default_calib_on_two")
-                          if p in app.preset_combo["values"]), None)
+                          if p in [app.preset_combo.itemText(k) for k in range(app.preset_combo.count())]), None)
             if pname is None:
                 return
             cur = app.current_idx
@@ -1075,14 +1092,16 @@ def main():
             print("SMOKE FAILURES:")
             for f in failures:
                 print(f)
-            sys.exit(1)
-        if cleanup:
-            shutil.rmtree(session, ignore_errors=True)
-        print("SMOKE OK")
-        sys.exit(0)
+            exit_code[0] = 1
+        else:
+            if cleanup:
+                shutil.rmtree(session, ignore_errors=True)
+            print("SMOKE OK")
+        qapp.exit(exit_code[0])
 
-    root.after(2500, actions)
-    root.mainloop()
+    QtCore.QTimer.singleShot(2500, actions)
+    qapp.exec()
+    sys.exit(exit_code[0])
 
 
 if __name__ == "__main__":

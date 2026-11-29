@@ -3,14 +3,12 @@ name = "darktable-auto-plugins"
 version = "0.1.0"
 description = "Python analysis backends for the darktable auto_crop / auto_retouch / auto_negadoctor Lua plugins"
 readme = "README.md"
-# Pinned to 3.13 deliberately: 3.14 is the first CPython to bundle Tcl/Tk 9, and
-# no PREBUILT Tkhtml binary for Tcl/Tk 9 is published (tkinterweb the wrapper does
-# support Tcl 9 since 4.5 — it is the compiled widget that is missing; checked
-# 2026-08-09 against tkinterweb-tkhtml 2.1.1, whose wheels are all Tcl/Tk 8).
-# Without it the calibration UI's HTML report pane degrades to monospace text.
-# RECHECK when tkinterweb-tkhtml releases past 2.1.1 — see docs/python_rules.md
-# for the one-liner that tests a release for a -TclTk9 binary.
-requires-python = ">=3.13,<3.14"
+# Python 3.14 (bumped from 3.13 on 2026-11-29, after the PySide6 port removed the
+# Tk-9 blocker): analysis output verified byte-identical vs 3.13 (negadoctor params
+# + dust spots) and all tests/smokes green. 3.15 is still a release candidate and
+# then needs a PRE-RELEASE scikit-image (no stable cp315 wheels yet) — move to it
+# once both are final (see docs/python_rules.md).
+requires-python = ">=3.14,<3.15"
 dependencies = [
     "pillow",
     "numpy",
@@ -20,7 +18,7 @@ dependencies = [
     "scikit-image",
     "cma",
     "markdown",
-    "tkinterweb",
+    "pyside6>=6.12.0",
 ]
 
 # Not an installable package — this repo is a collection of scripts (auto_*/*.py,

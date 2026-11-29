@@ -396,7 +396,8 @@ AI_InPlace / Annotate_Apply six-action set collapsed into ONE unified
 continuous-edit action (+ a kept AI variant). The "debug vs apply vs keep-temp" and
 "analytical vs AI-apply" choices are now the close dialog + the active variant.
 Surviving actions: **AutoNegadoctor**, **AutoNegadoctor_AI**,
-**AutoNegadoctor_Apply_From_Folder**, **AutoNegadoctor_Remove**.
+**AutoNegadoctor_Apply_From_Folder**, **AutoNegadoctor_Remove**, plus
+**AutoNegadoctor_Calibration** (opens the calibration manager).
 
 NOTE (2026-06-22): for the debug-UI actions, `main()` no longer runs `process_roll`
 — it launches `debug_ui.py --run` and the **UI runs the analysis itself behind a
@@ -433,7 +434,7 @@ is unchanged; only the launch point moved.
 - **AutoNegadoctor_Apply_From_Folder** (`export_apply_from_folder`) — apply
   SAVED annotations from a user-picked ground-truth folder (NO export/analyze).
   Launches `debug_ui.py --choose-dir --apply` foreground: the base
-  (`common/debug_ui_base.py`) pops a native `filedialog.askdirectory()` and echoes
+  (`common/debug_ui_base.py`) pops a native `QFileDialog.getExistingDirectory()` and echoes
   `CHOSEN_DIR|<path>` to stdout; the UI loads the folder's existing
   `*_debug_nega.json` + `*_annotations.json` (no `--run`), the user reviews, and on
   close the finish dialog fires (apply checked by default; **delete-temp greyed
@@ -454,6 +455,44 @@ is unchanged; only the launch point moved.
   counts. NOTE: this also removes a manually-set crop or lens distortion/TCA
   correction (no reliable signal distinguishes ours from the user's), so it's
   destructive of those — re-apply afterwards if needed.
+- **AutoNegadoctor_Calibration** (`open_calibration_ui`, 2026-11-29) — launches
+  `tests/calibration_ui.py` (the Qt calibration manager) DETACHED + hidden via
+  `dt_utils.launch_detached` (bat+vbs on Windows), log in
+  `%TEMP%/darktable_autonegadoctor_calibration_ui/`. No selection needed;
+  darktable is not blocked.
+
+**Export reuse (continuous edit, 2026-11-29).** Re-running the main action on
+the SAME selection right after a kept session no longer re-exports: every fresh
+export writes `export_fingerprints.txt` (`stem|<fnv64>` of the frame's pipeline
+= `dt_utils.pipeline_signature` over the XMP — the effective history entry per
+module instance below history_end, minus negadoctor/crop/lens when they get
+disabled for the clean export, plus masks_history — salted with
+`EXPORT_SETTINGS_SIG` = width/format/ICC + a version to bump when the export
+recipe changes) and indexes `source raw path -> export dir` in
+`%TEMP%/darktable_autonegadoctor_index.txt` (`dt_utils.record_export`). `dt_utils.find_reusable_export` reuses that
+dir only when ALL selected frames map to the same dir, the dir holds EXACTLY that
+set (a roll-wide analysis over another set would differ), every TIFF still exists
+and every fingerprint matches the CURRENT XMP. Applying our own edits doesn't
+change the fingerprint (negadoctor/crop/lens are excluded), so apply → re-run
+reuses; touching any other module (exposure, WB, retouch, …) or deleting the temp
+folder forces a fresh export. On reuse, stale `close_choices.txt` /
+`applied_results.txt` are deleted first and `applied_state.txt` is rebuilt
+read-only (`collect_applied_state`); the UI still RE-ANALYZES (picks up algorithm
+changes; it's the export that was slow). Verified against the user's two sessions
+of the same roll: 35/37 TIFFs bit-identical, the rest ≤0.002 — the re-export was
+pure waste. auto_retouch's unified action uses the same shared helpers (see
+its CLAUDE.md). The reason a run did NOT reuse is logged (`Fresh export: …`).
+
+**Close is off the GUI thread (2026-11-29).** `write_apply_results` re-derives
+every frame's corrected params (a corrected crop re-runs the print tune on the
+full negative) — ~20 s sequential on 37 frames, which froze the window with no
+feedback. It now runs on the base's close worker behind the progress overlay
+("Applying your edits (n/N frames)…") and fans the frames out over
+`an._proc_workers` threads named with `nm._POOL_PREFIX` (per-pixel render runs
+inline): ~6 s, byte-identical `applied_results.txt` (verified on a real 37-frame
+session). Worker threads must not use the single-slot GUI `_neg_lin` cache:
+`_private_neg_loader()` installs a per-thread loader (`_neg_tls`) that `_neg_lin`
+honors, and the base's `close_work_context()` hook wraps the report the same way.
 
 ### AI scene tuning (spec 03 — `scene_tuner.py`)
 
@@ -554,7 +593,7 @@ there; the gate is a relative algo-vs-GT match, same transform both sides).
 **MONITOR COLOR MANAGEMENT (also 2026-06-21):** with values now matching the
 sRGB export to <0.3/255, a residual "debug UI looks MORE saturated than
 darktable" remained — it was the DISPLAY, not the pixels. darktable color-manages
-its darkroom view to the monitor ICC profile; Tkinter blits raw sRGB bytes, which
+its darkroom view to the monitor ICC profile; a raw blit of sRGB bytes would
 OVER-saturate on a wide-gamut panel (the user's monitor is Display P3). The base
 UI (`common/debug_ui_base.py`) now transforms the displayed bitmap sRGB→monitor
 profile at blit time (`_color_manage` in `_redraw` + thumbnails;
@@ -652,8 +691,9 @@ where the source frame has one, else the auto value; `_paste_params` applies the
 onto another frame as `print_overrides`/`wb_overrides` (so they flow through the
 same live re-render + `applied_results`). The film base/Dmin (exposure-compensated
 per frame — that's the global film-base override) and crop (geometry) are NOT
-copied. The Ctrl combos beat the plain `<c>`/`<v>` bindings in Tk's
-most-specific-wins dispatch, so Ctrl+C never also clears a correction. Smoke step
+copied. The base key dispatcher (`_dispatch_key`) routes Ctrl+<letter> through
+its own physical-key map and never falls through to the plain-letter binding, so
+Ctrl+C never also clears a correction. Smoke step
 `copy_paste_params` asserts the annotated-not-auto copy and the cross-frame paste.
 Any correction/override **live re-renders the inversion**
 (debounced): corrected film base re-derives Dmin/D_max, corrected
@@ -783,13 +823,13 @@ gained optional `build_menus`/`build_toolbar` hooks (no-op for crop/dust) and an
   `_analyzing` branch of `_on_canvas_configure`) **also lives in the base now**
   (moved out of this file 2026-06-23) so the **dust UI reuses it** for its on-demand
   detection — it was always meant to be shared.
-- **Preset dropdown:** a `ttk.Combobox` lists the bundled tuning presets
+- **Preset dropdown:** a readonly `QComboBox` lists the bundled tuning presets
   (`presets/*.json`, via `_preset_names`) plus `(as exported)`. Selecting one
   **re-runs the WHOLE analysis** under that preset's `Tuning` on a **background
   thread** (window already up, so async via a queue — `_start_reanalysis`/
   `_reanalysis_worker`/`_poll_reanalysis`/`_finish_reanalysis`, progress shown by
-  the same centered canvas overlay as first start; Tcl isn't thread-safe so the
-  worker touches no widgets), swaps every frame's img_dict in place, and refreshes renders/
+  the same centered canvas overlay as first start; Qt widgets are GUI-thread
+  only so the worker touches no widgets), swaps every frame's img_dict in place, and refreshes renders/
   thumbnails. `frame_session_dict` in `auto_negadoctor.py` (extracted from
   `write_debug_sessions`) builds the per-frame session dict in memory so the swap
   reuses the exact write/load shape. User annotations (keyed by stem) carry over

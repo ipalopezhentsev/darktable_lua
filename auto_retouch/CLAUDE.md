@@ -182,9 +182,8 @@ not line-searched) and its per-kind EVALUATORS + roll discovery
   False`). The edit actions (Rejected→Missed, Mark/Clear FP, Remove missed, Draw
   thread, Clear selection) live on an **`Annotate` menu cascade**
   (`build_feature_menus`); the formerly-stateful `Remove missed` button's
-  enable/disable is driven through a tiny `_MenuEntryState` proxy bound to
-  `self.remove_missed_btn`, so the ~12 existing `remove_missed_btn.config(state=…)`
-  call sites are unchanged. The **FP/Missed count label** moved to the toolbar.
+  enable/disable is driven through `self.remove_missed_btn`, which IS that
+  menu's `QAction` (`remove_missed_btn.setEnabled(…)`). The **FP/Missed count label** moved to the toolbar.
   The marker legend + full mouse/key reference are NOT in the left panel — they're
   **non-modal popups** on the **Help menu** (`_show_legend` / `_show_shortcuts`,
   both now SHARED in `common/debug_ui_base.py`, driven by each UI's
@@ -272,7 +271,25 @@ opens the debug UI **BLOCKING**; on close the shared finish dialog (see root
 CLAUDE.md / `common/debug_ui_base.py` — two checkboxes: apply annotations back /
 delete temp folder) decides what happens, and Lua reads `close_choices.txt` after
 the UI exits. Surviving actions: **AutoRetouch** (film), **AutoRetouch_SensorDust**,
-**AutoRetouch_Apply_From_Folder**.
+**AutoRetouch_Apply_From_Folder**, plus **AutoRetouch_Calibration** (2026-11-29:
+launches `tests/calibration_ui.py`, the Qt calibration manager, DETACHED + hidden
+via `dt_utils.launch_detached`; no selection needed, darktable not blocked).
+
+**Export reuse (2026-11-29, same shared helpers as auto_negadoctor).** Re-running
+**AutoRetouch** on the same selection after a kept session reuses its clean
+export (full-res export is the slow part): `reuse_frames` fingerprints each XMP's
+pipeline WITHOUT retouch (all retouch is disabled for the clean export) and
+WITHOUT mask shapes (`pipeline_signature(..., {masks=false})` — retouch forms
+share the cumulative masks snapshots, so they'd change on every apply; gap:
+reshaping another module's drawn mask isn't noticed), salted with the JPEG
+quality; index `%TEMP%/darktable_autoretouch_index.txt`. Reuse requires the
+exact same frame set, every JPEG present, every fingerprint matching. On reuse:
+`write_frame_manifests` (split out of `export_frames`) refreshes
+transform_params/source_paths, and the previous `*_debug_spots.json`,
+`close_choices.txt`, `dust_results.txt`, `import_changed.txt`,
+`import_baseline.json` are deleted so the UI re-detects (current algorithm) and
+captures THIS run's import baseline ("apply only changed frames" depends on it);
+annotations are re-seeded from the XMP as on a fresh run.
 
 Film dust:
 - **AutoRetouch** (`export_import_and_edit`) — the unified film-dust action (the
@@ -334,7 +351,7 @@ Film dust:
 - **AutoRetouch_Apply_From_Folder** (`apply_retouch_from_folder`) - apply SAVED
   annotations from a user-picked ground-truth folder (NO export/detect). Launches
   `debug_ui.py --choose-dir --apply` foreground: the base pops a native
-  `filedialog.askdirectory()` + echoes `CHOSEN_DIR|<path>`; `DustDebugUI.apply_mode`
+  `QFileDialog.getExistingDirectory()` + echoes `CHOSEN_DIR|<path>`; `DustDebugUI.apply_mode`
   loads the folder's `*_debug_spots.json` + `*_annotations.json`, the user reviews,
   and on close `_write_apply_results` writes `dust_results.txt` from the **FINAL
   spot set** per frame = detected − `false_positives` + `missed_dust` +

@@ -29,6 +29,7 @@ Interaction (same idiom as the crop UI: select, then Ctrl+Click / scroll):
 
 import sys
 import os
+import contextlib
 import copy
 import json
 import math
@@ -37,16 +38,18 @@ import threading
 import time
 from pathlib import Path
 
-import tkinter as tk
-from tkinter import messagebox
-
 import numpy as np
-from PIL import Image, ImageTk
+from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).parent.parent))   # repo root -> common
 sys.path.insert(0, str(Path(__file__).parent))           # feature dir
 
-from common.debug_ui_base import DebugUIBase, image_to_canvas, canvas_to_image
+from common.debug_ui_base import (
+    DebugUIBase, image_to_canvas, canvas_to_image, OverlayCanvas, FloatSlider,
+    ToolbarRow, Var, label, widget_config, watch_resize, pil_to_qimage)
+
+from PySide6 import QtWidgets
+from PySide6.QtCore import Qt
 import nega_model as nm
 
 
@@ -97,7 +100,7 @@ PRINT_DISPLAY = {
     "soft_clip": {"factor": 100.0, "suffix": "%",   "sign": False, "ev": False},
     "exposure":  {"factor": 1.0,   "suffix": " EV", "sign": True,  "ev": True},
 }
-# tk.Scale step (in DISPLAY units) for each print slider.
+# Slider step (in DISPLAY units) for each print slider.
 PRINT_SLIDER_RES = {"D_max": 0.01, "offset": 0.05, "black": 0.05, "gamma": 0.01,
                     "soft_clip": 0.1, "exposure": 0.01}
 
@@ -244,7 +247,6 @@ class ColorWheel:
     # Ctrl-drag multiplies cursor movement by this, so the same hand motion
     # makes a much smaller wb change (fine manual precision near neutral).
     FINE_FACTOR = 0.18
-    _CTRL_MASK = 0x0004              # tk event.state bit for the Ctrl key
 
     def __init__(self, parent, kind, on_change, size=260, bg="#484848"):
         self.kind = kind                  # "low" or "high"
@@ -262,14 +264,12 @@ class ColorWheel:
         self._anchor_cursor = None        # cursor pos when the drag was anchored
         self._anchor_marker = None        # marker pos when the drag was anchored
         self._anchor_fine = False         # fine state the anchor was taken under
-        self.canvas = tk.Canvas(parent, bg=bg, highlightthickness=0,
-                                cursor="crosshair")
-        self.canvas.bind("<ButtonPress-1>", self._on_press)
-        self.canvas.bind("<B1-Motion>", self._on_drag)
+        self.size = None
+        self.canvas = OverlayCanvas(parent, bg=bg)
+        self.canvas.set_cursor("crosshair")
+        self.canvas.handlers["press1"] = self._on_press
+        self.canvas.handlers["drag1"] = self._on_drag
         self._apply_size(size)
-
-    def pack(self, **kw):
-        self.canvas.pack(**kw)
 
     def resize(self, size):
         """Re-render the disk at a new square pixel size."""
@@ -282,9 +282,13 @@ class ColorWheel:
         self.size = size
         self._cx = self._cy = (size - 1) / 2.0
         self._maxr = size / 2.0 - 1.0
-        self.canvas.config(width=size, height=size)
+        self.canvas.setFixedSize(size, size)
         self.canvas.delete("disk")
-        self._photo = ImageTk.PhotoImage(_render_wheel_disk(size))
+        # Render the disk at the screen's physical resolution (crisp on hi-DPI).
+        dpr = self.canvas.devicePixelRatioF() or 1.0
+        disk = pil_to_qimage(_render_wheel_disk(max(1, int(round(size * dpr)))))
+        disk.setDevicePixelRatio(dpr)
+        self._photo = disk
         self.canvas.create_image(0, 0, anchor="nw", image=self._photo,
                                  tags="disk")
         self.canvas.tag_lower("disk")
@@ -363,7 +367,7 @@ class ColorWheel:
         self.on_change(wb)
 
     def _is_fine(self, event):
-        return bool(event.state & self._CTRL_MASK)
+        return bool(event.ctrl)
 
     def _anchor(self, event):
         # Pin the cursor→marker mapping to the current positions: from here the
@@ -437,24 +441,24 @@ class NegadoctorDebugUI(DebugUIBase):
     # Session / annotation lifecycle
     # ------------------------------------------------------------------
 
-    def __init__(self, root, session_dir):
-        super().__init__(root, session_dir)
+    def __init__(self, session_dir):
+        super().__init__(session_dir)
         # Run mode (Lua launches --run): the full UI is already built and shown
         # (empty); analyze the roll on a background thread and stream each frame
         # into the view as it finalizes, with the toolbar progress bar — the same
         # in-window feel as switching a preset, no separate modal popup.
-        if self.run_mode and root.winfo_exists():
-            self.root.after(150, self._start_initial_analysis)
+        if self.run_mode and self.alive:
+            self.after(150, self._start_initial_analysis)
         # Calibration review. If the session opened EMPTY (meta-only), build the
         # first roll IN-WINDOW now (same path as a roll switch) so the window
         # appears immediately instead of blocking before launch; prefetch of the
         # other rolls chains on automatically once it lands. If frames were already
         # loaded (legacy pre-built session), just seed the cache + prefetch.
-        if getattr(self, "review_mode", False) and root.winfo_exists():
+        if getattr(self, "review_mode", False) and self.alive:
             if not self.images:
-                self.root.after(150, self._start_review_first_roll)
+                self.after(150, self._start_review_first_roll)
             elif len(getattr(self, "_review_rolls", []) or []) > 1:
-                self.root.after(1500, self._seed_roll_cache)
+                self.after(1500, self._seed_roll_cache)
 
     def load_session(self, session_dir):
         import auto_negadoctor
@@ -565,11 +569,11 @@ class NegadoctorDebugUI(DebugUIBase):
         self._reanalyzing = True
         self._init_wall_t0 = time.perf_counter()
         if hasattr(self, "preset_combo"):
-            self.preset_combo.config(state="disabled")
+            self.preset_combo.setEnabled(False)
         self._show_canvas_message("Analyzing roll…")
         self._init_q = queue.Queue()
         threading.Thread(target=self._initial_analysis_worker, daemon=True).start()
-        self.root.after(80, self._poll_initial_analysis)
+        self.after(80, self._poll_initial_analysis)
 
     def _initial_analysis_worker(self):
         import auto_negadoctor as an
@@ -633,7 +637,7 @@ class NegadoctorDebugUI(DebugUIBase):
                     return
         except queue.Empty:
             pass
-        self.root.after(80, self._poll_initial_analysis)
+        self.after(80, self._poll_initial_analysis)
 
     def _add_analyzed_frame(self, session_dict, thumb=None):
         """A frame finalized: show it (and load the first one into the canvas).
@@ -664,14 +668,12 @@ class NegadoctorDebugUI(DebugUIBase):
     def _finish_initial_analysis(self, images=None, constants=None, error=None):
         self._reanalyzing = False
         if hasattr(self, "preset_combo"):
-            self.preset_combo.config(state="readonly")
+            self.preset_combo.setEnabled(True)
         if error is not None or images is None:
             self._clear_canvas_message()
             msg = (error if error is not None
                    else "no frames could be analyzed (source negatives missing?)")
-            messagebox.showerror("Analysis failed",
-                                 f"Could not analyze the roll:\n{msg}",
-                                 parent=self.root)
+            QtWidgets.QMessageBox.critical(self.root, "Analysis failed", f"Could not analyze the roll:\n{msg}")
             return
         # Swap to the canonical session dicts (picks up the AI variant + the
         # constants), keeping the existing rows/order (same stems, same order).
@@ -905,6 +907,11 @@ class NegadoctorDebugUI(DebugUIBase):
         sampling and live re-renders stay consistent with the pipeline analysis.
         The cache key includes the vignette toggle + the review source so a
         toggle reloads."""
+        # A worker thread (close-time apply/report) installs its OWN loader so it
+        # never touches the single-slot cache the GUI thread owns.
+        loader = getattr(self._neg_tls, "loader", None)
+        if loader is not None:
+            return loader(img_dict)
         vig = img_dict.get("vignette") if getattr(self, "vignette_on", True) else None
         key = (img_dict["stem"], bool(getattr(self, "vignette_on", True)),
                getattr(self, "review_source", None))
@@ -921,6 +928,45 @@ class NegadoctorDebugUI(DebugUIBase):
         self._neg_cache_key = key
         self._neg_cache = lin
         return lin
+
+    # per-thread override for _neg_lin (see _private_neg_loader)
+    _neg_tls = threading.local()
+
+    @contextlib.contextmanager
+    def _private_neg_loader(self):
+        """Within this block, _neg_lin on the CURRENT thread loads negatives
+        independently (one-frame memo per thread, same vignette choice as the
+        view) instead of using the GUI thread's cache — so close-time work can
+        run on worker threads, in parallel, without racing the GUI."""
+        import auto_negadoctor
+        vig_on = bool(getattr(self, "vignette_on", True))
+        memo = {}
+
+        def load(img_dict):
+            stem = img_dict["stem"]
+            if stem not in memo:
+                memo.clear()
+                lin = None
+                path = img_dict.get("negative_path")
+                if path and Path(path).exists():
+                    try:
+                        lin = auto_negadoctor.load_frame(
+                            path, img_dict.get("vignette") if vig_on else None)[1]
+                    except Exception:
+                        lin = None
+                memo[stem] = lin
+            return memo[stem]
+
+        prev = getattr(self._neg_tls, "loader", None)
+        self._neg_tls.loader = load
+        try:
+            yield
+        finally:
+            self._neg_tls.loader = prev
+
+    def close_work_context(self):
+        """Base hook: the close worker thread must not use the GUI's cache."""
+        return self._private_neg_loader()
 
     def _invert_pil(self, lin, params):
         """sRGB PIL inversion of a linear negative for the given params
@@ -1223,14 +1269,37 @@ class NegadoctorDebugUI(DebugUIBase):
 
         The fallback base is the ACTIVE variant (`_variant_params`), so when the
         AI variant is on screen (key A) its params are what gets applied — this
-        is what the kept 'AI' action relies on (the old AI_InPlace)."""
+        is what the kept 'AI' action relies on (the old AI_InPlace).
+
+        Frames are re-derived IN PARALLEL (a corrected crop re-runs the print
+        tune on the full negative), each worker with its own negative loader;
+        progress goes to the close overlay."""
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        import auto_negadoctor as an
+        todo = [img for img in self.images if img.get("params")]
+
+        def one(img):
+            with self._private_neg_loader():
+                return (self._corrected_params(img) or self._variant_params(img)
+                        or img["params"])
+
+        finals = {}
+        total = len(todo)
+        self.close_progress(0, total, f"Applying your edits (0/{total} frames)…")
+        # nega_model's _POOL_PREFIX makes the per-pixel render run inline inside
+        # these threads (frame-level parallelism, no nested pools).
+        with ThreadPoolExecutor(max_workers=an._proc_workers(max(1, total)),
+                                thread_name_prefix=nm._POOL_PREFIX) as ex:
+            futs = {ex.submit(one, img): img["stem"] for img in todo}
+            for k, fut in enumerate(as_completed(futs), 1):
+                finals[futs[fut]] = fut.result()
+                self.close_progress(k, total,
+                                    f"Applying your edits ({k}/{total} frames)…")
+
         lines = []
-        for img in self.images:
+        for img in todo:
             stem = img["stem"]
-            params = img.get("params")
-            if not params:
-                continue
-            final = self._corrected_params(img) or self._variant_params(img) or params
+            final = finals[stem]
             try:
                 params_hex = nm.encode_negadoctor_params(final)
             except Exception as e:   # pragma: no cover - defensive
@@ -1262,10 +1331,10 @@ class NegadoctorDebugUI(DebugUIBase):
         events."""
         if self._live_job is not None:
             try:
-                self.root.after_cancel(self._live_job)
+                self.after_cancel(self._live_job)
             except Exception:
                 pass
-        self._live_job = self.root.after(delay_ms, self._apply_live_render)
+        self._live_job = self.after(delay_ms, self._apply_live_render)
 
     def _apply_live_render(self):
         self._live_job = None
@@ -1441,9 +1510,8 @@ class NegadoctorDebugUI(DebugUIBase):
             self._apply_review_source()
             # roll_var always exists in review (the dropdown WIDGET is only built
             # for >1 roll), so install/switch code can set it without a guard.
-            self.roll_var = tk.StringVar(
-                value=(self._review_current_roll
-                       or (self._review_rolls[0] if self._review_rolls else "")))
+            self.roll_var = Var(self._review_current_roll
+                                or (self._review_rolls[0] if self._review_rolls else ""))
         self._live_job = None
         self._wheel_settle_job = None  # debounced heavy bookkeeping after a wheel drag
         self._print_settle_job = None  # debounced heavy bookkeeping after a print-slider drag
@@ -1523,7 +1591,7 @@ class NegadoctorDebugUI(DebugUIBase):
         # status text (base status_label) is hidden; its detail is in the bottom
         # "Selected" panel, and the marker legend + shortcut reference live on
         # the Help menu.
-        self.status_label.pack_forget()
+        self.status_label.hide()
 
     # Marker legend, shown from Help → Marker legend… (was the always-on block
     # in the lower-left panel) — rendered with the same coloured symbols via
@@ -1598,136 +1666,100 @@ class NegadoctorDebugUI(DebugUIBase):
     # ------------------------------------------------------------------
 
     def extend_view_menu(self, view):
-        # Toggle settings are CHECKBUTTONS named for the thing itself — the
+        # Toggle settings are CHECKABLE items named for the thing itself — the
         # checkmark shows the CURRENT state (checked = the alternate/on state),
         # not the action. The matching V/X/A/N/B/T/L keys and toolbar buttons
         # drive the SAME state; each _update_*_btn re-sets the menu var from the
         # real state, so the checkmark always matches (even when a toggle no-ops).
-        self._mv_negative = tk.BooleanVar(value=self.view_negative)
-        view.add_checkbutton(label="Negative (raw, uninverted) view",
-                             accelerator="V", variable=self._mv_negative,
-                             command=self._toggle_view)
-        self._mv_default = tk.BooleanVar(value=self.compare_default)
-        view.add_checkbutton(label="Algorithm default render (vs corrected)",
-                             accelerator="X", variable=self._mv_default,
-                             command=self._toggle_compare)
-        view.add_separator()
-        self._mv_variant_ai = tk.BooleanVar(value=(self.variant == "ai"))
-        view.add_checkbutton(label="AI (LLM) scene-tuned variant",
-                             accelerator="A", variable=self._mv_variant_ai,
-                             command=self._toggle_variant)
-        self._mv_vignette = tk.BooleanVar(value=self.vignette_on)
-        view.add_checkbutton(label="Vignette correction", accelerator="N",
-                             variable=self._mv_vignette,
-                             command=self._toggle_vignette)
-        view.add_separator()
-        # Three-state views are RADIOBUTTON submenus — the bullet shows the
-        # current state. The keys (M cycles the crop view, R cycles the review
-        # source) still work; each radiobutton jumps straight to one state.
-        self._mv_mask = tk.IntVar(value=self.mask_view)
-        mask_menu = tk.Menu(view, tearoff=0)
+        self._mv_negative = Var(self.view_negative)
+        self.menu_check(view, "Negative (raw, uninverted) view", self._mv_negative,
+                        self._toggle_view, "V")
+        self._mv_default = Var(self.compare_default)
+        self.menu_check(view, "Algorithm default render (vs corrected)",
+                        self._mv_default, self._toggle_compare, "X")
+        view.addSeparator()
+        self._mv_variant_ai = Var(self.variant == "ai")
+        self.menu_check(view, "AI (LLM) scene-tuned variant", self._mv_variant_ai,
+                        self._toggle_variant, "A")
+        self._mv_vignette = Var(self.vignette_on)
+        self.menu_check(view, "Vignette correction", self._mv_vignette,
+                        self._toggle_vignette, "N")
+        view.addSeparator()
+        # Three-state views are RADIO submenus — the bullet shows the current
+        # state. The keys (M cycles the crop view, R cycles the review source)
+        # still work; each radio item jumps straight to one state.
+        self._mv_mask = Var(self.mask_view)
+        mask_menu = self.menu_cascade(view, "Analysis-crop view  (M cycles)")
         for val, lbl in MASK_BTN_LABELS.items():
-            mask_menu.add_radiobutton(label=lbl, value=val,
-                                      variable=self._mv_mask,
-                                      command=lambda v=val: self._set_mask_view(v))
-        view.add_cascade(label="Analysis-crop view  (M cycles)", menu=mask_menu)
+            self.menu_radio(mask_menu, lbl, self._mv_mask, val,
+                            command=lambda v=val: self._set_mask_view(v))
         # The review-source switcher is meaningful only in a calibration-review
         # session (run_calibration.py --review); omit it entirely otherwise.
         if getattr(self, "review_mode", False):
-            self._mv_review = tk.StringVar(value=self.review_source)
-            rev_menu = tk.Menu(view, tearoff=0)
+            self._mv_review = Var(self.review_source)
+            rev_menu = self.menu_cascade(view, "Calibration review source  (R cycles)")
             rev_labels = {"fitted": "Fitted (this session)",
                           "gt": "Ground truth (annotation)", "live": "Live (preset)"}
             for src in self.REVIEW_CYCLE:
-                rev_menu.add_radiobutton(
-                    label=rev_labels.get(src, src), value=src,
-                    variable=self._mv_review,
-                    command=lambda s=src: self._set_review_source(s))
-            view.add_cascade(label="Calibration review source  (R cycles)",
-                             menu=rev_menu)
-        view.add_separator()
-        self._mv_local_base = tk.BooleanVar(value=self.show_local_base)
-        view.add_checkbutton(label="Local film-base box",
-                             variable=self._mv_local_base,
-                             command=self._toggle_local_base)
-        self._mv_histogram = tk.BooleanVar(value=self.show_histogram)
-        view.add_checkbutton(label="RGB histogram", accelerator="T",
-                             variable=self._mv_histogram,
-                             command=self._toggle_histogram)
-        self._mv_clipping = tk.BooleanVar(value=self.show_clipping)
-        view.add_checkbutton(label="Clip overlay", accelerator="L",
-                             variable=self._mv_clipping,
-                             command=self._toggle_clipping)
+                self.menu_radio(rev_menu, rev_labels.get(src, src), self._mv_review,
+                                src, command=lambda s=src: self._set_review_source(s))
+        view.addSeparator()
+        self._mv_local_base = Var(self.show_local_base)
+        self.menu_check(view, "Local film-base box", self._mv_local_base,
+                        self._toggle_local_base)
+        self._mv_histogram = Var(self.show_histogram)
+        self.menu_check(view, "RGB histogram", self._mv_histogram,
+                        self._toggle_histogram, "T")
+        self._mv_clipping = Var(self.show_clipping)
+        self.menu_check(view, "Clip overlay", self._mv_clipping,
+                        self._toggle_clipping, "L")
 
     def build_feature_menus(self, menubar):
-        sel = tk.Menu(menubar, tearoff=0)
-        sel.add_command(label="Film base patch", accelerator="1",
-                        command=lambda: self._select_patch("film_base"))
-        sel.add_command(label="Highlights patch", accelerator="3",
-                        command=lambda: self._select_patch("highlights"))
-        sel.add_separator()
-        sel.add_command(label="D max (dynamic range)", accelerator="0",
-                        command=lambda: self._select_patch("D_max"))
-        sel.add_command(label="Scan exposure bias", accelerator="9",
-                        command=lambda: self._select_patch("offset"))
-        sel.add_command(label="Paper black", accelerator="4",
-                        command=lambda: self._select_patch("black"))
-        sel.add_command(label="Paper grade (gamma)", accelerator="5",
-                        command=lambda: self._select_patch("gamma"))
-        sel.add_command(label="Paper gloss (soft clip)", accelerator="6",
-                        command=lambda: self._select_patch("soft_clip"))
-        sel.add_command(label="Print exposure", accelerator="7",
-                        command=lambda: self._select_patch("exposure"))
-        sel.add_separator()
-        sel.add_command(label="Crop (true content)", accelerator="8",
-                        command=lambda: self._select_patch(CROP_NAME))
-        sel.add_separator()
-        sel.add_command(label="Clear correction for selection", accelerator="C",
-                        command=self._clear_correction)
-        sel.add_command(label="Clear selection", command=self._clear_selection)
-        menubar.add_cascade(label="Select", menu=sel)
+        cmd = self.menu_command
+        sel = self.menu_cascade(menubar, "Select")
+        cmd(sel, "Film base patch", lambda: self._select_patch("film_base"), "1")
+        cmd(sel, "Highlights patch", lambda: self._select_patch("highlights"), "3")
+        sel.addSeparator()
+        cmd(sel, "D max (dynamic range)", lambda: self._select_patch("D_max"), "0")
+        cmd(sel, "Scan exposure bias", lambda: self._select_patch("offset"), "9")
+        cmd(sel, "Paper black", lambda: self._select_patch("black"), "4")
+        cmd(sel, "Paper grade (gamma)", lambda: self._select_patch("gamma"), "5")
+        cmd(sel, "Paper gloss (soft clip)", lambda: self._select_patch("soft_clip"), "6")
+        cmd(sel, "Print exposure", lambda: self._select_patch("exposure"), "7")
+        sel.addSeparator()
+        cmd(sel, "Crop (true content)", lambda: self._select_patch(CROP_NAME), "8")
+        sel.addSeparator()
+        cmd(sel, "Clear correction for selection", self._clear_correction, "C")
+        cmd(sel, "Clear selection", self._clear_selection)
 
-        adj = tk.Menu(menubar, tearoff=0)
-        adj.add_command(label="Brighter (black ↑, hold highlights)",
-                        accelerator="]", command=lambda: self._brighten(False))
-        adj.add_command(label="Darker (black ↓, hold highlights)",
-                        accelerator="[", command=lambda: self._brighten(True))
-        adj.add_separator()
-        adj.add_command(label="Set global film base from this frame",
-                        command=self._set_global_base_from_current)
-        adj.add_command(label="Clear global film-base override",
-                        command=self._clear_global_base_override)
-        adj.add_separator()
+        adj = self.menu_cascade(menubar, "Adjust")
+        cmd(adj, "Brighter (black ↑, hold highlights)", lambda: self._brighten(False), "]")
+        cmd(adj, "Darker (black ↓, hold highlights)", lambda: self._brighten(True), "[")
+        adj.addSeparator()
+        cmd(adj, "Set global film base from this frame", self._set_global_base_from_current)
+        cmd(adj, "Clear global film-base override", self._clear_global_base_override)
+        adj.addSeparator()
         # Film type override (colour vs black & white). Only meaningful when the
         # UI runs the analysis itself (run mode) — a change re-runs it. Auto = "no
         # orange film base found => black & white".
         if self.run_mode:
-            self._bw_mode_var = tk.StringVar(value=getattr(self, "bw_mode", "auto"))
-            film = tk.Menu(adj, tearoff=0)
-            for label, mode in (("Auto (detect)", "auto"),
-                                ("Black & white", "on"), ("Colour", "off")):
-                film.add_radiobutton(label=label, value=mode,
-                                     variable=self._bw_mode_var,
-                                     command=lambda m=mode: self._set_bw_mode(m))
-            adj.add_cascade(label="Film type  (re-analyzes)", menu=film)
-            adj.add_separator()
-        adj.add_command(label="Copy params from this frame", accelerator="Ctrl+C",
-                        command=self._copy_params)
-        adj.add_command(label="Paste params onto this frame", accelerator="Ctrl+V",
-                        command=self._paste_params)
-        adj.add_separator()
-        adj.add_command(label="Snapshot current settings", accelerator="S",
-                        command=self._take_snapshot)
-        adj.add_command(label="Restore to snapshot", accelerator="Z",
-                        command=self._restore_snapshot)
-        adj.add_command(label="Compare with snapshot", accelerator="D",
-                        command=self._toggle_snapshot_compare)
-        menubar.add_cascade(label="Adjust", menu=adj)
+            self._bw_mode_var = Var(getattr(self, "bw_mode", "auto"))
+            film = self.menu_cascade(adj, "Film type  (re-analyzes)")
+            for text, mode in (("Auto (detect)", "auto"),
+                               ("Black & white", "on"), ("Colour", "off")):
+                self.menu_radio(film, text, self._bw_mode_var, mode,
+                                command=lambda m=mode: self._set_bw_mode(m))
+            adj.addSeparator()
+        cmd(adj, "Copy params from this frame", self._copy_params, "Ctrl+C")
+        cmd(adj, "Paste params onto this frame", self._paste_params, "Ctrl+V")
+        adj.addSeparator()
+        cmd(adj, "Snapshot current settings", self._take_snapshot, "S")
+        cmd(adj, "Restore to snapshot", self._restore_snapshot, "Z")
+        cmd(adj, "Compare with snapshot", self._toggle_snapshot_compare, "D")
 
     def extend_help_menu(self, helpm):
-        helpm.add_command(label="Marker legend…", command=self._show_legend)
-        helpm.add_command(label="Mouse & keyboard shortcuts…",
-                          command=self._show_shortcuts)
+        self.menu_command(helpm, "Marker legend…", self._show_legend)
+        self.menu_command(helpm, "Mouse & keyboard shortcuts…", self._show_shortcuts)
 
     def build_feature_toolbar(self, parent, row):
         """View-state buttons after the common nav/zoom/fit (base build_toolbar).
@@ -1793,17 +1825,19 @@ class NegadoctorDebugUI(DebugUIBase):
         # Otherwise keep the preset combo right-aligned in the button row as before.
         if (getattr(self, "review_mode", False)
                 and len(getattr(self, "_review_rolls", []) or []) > 1):
-            pr_row = tk.Frame(parent, bg="#3f3f3f")
-            pr_row.pack(side=tk.TOP, fill=tk.X)
-            pr = tk.Frame(pr_row, bg="#3f3f3f")
+            pr_row = ToolbarRow()
+            parent.layout().addWidget(pr_row)
         else:
-            pr = tk.Frame(row, bg="#3f3f3f")
-        pr.pack(side=tk.RIGHT, padx=(8, 4))
+            pr_row = row
+        pr = QtWidgets.QWidget()
+        prl = QtWidgets.QHBoxLayout(pr)
+        prl.setContentsMargins(8, 0, 4, 0)
+        prl.setSpacing(2)
+        pr_row.add_right(pr)
         # Roll dropdown (LEFT of the preset combo) — no-op outside multi-roll review.
         self._build_roll_switcher(pr)
-        tk.Label(pr, text="Preset:", bg="#3f3f3f", fg="#cccccc",
-                 font=("", 8)).pack(side=tk.LEFT, padx=(2, 2))
-        self.preset_var = tk.StringVar(value=self._current_preset_label)
+        prl.addWidget(label("Preset:", fg="#cccccc", font=("", 8)))
+        self.preset_var = Var(self._current_preset_label)
         # In a review session the dropdown chooses which preset the "live" R-source
         # reflects. "(as exported)" maps to the precomputed live (= live_default,
         # the saved/baked base), so it's offered alongside the bundled presets and
@@ -1811,13 +1845,12 @@ class NegadoctorDebugUI(DebugUIBase):
         values = [self._PRESET_AS_EXPORTED] + self._preset_names()
         if self._current_preset_label not in values:   # a start --preset path/name
             values.append(self._current_preset_label)
-        # A long preset name stays readable: the shared helper sizes the entry to
+        # A long preset name stays readable: the shared helper sizes the box to
         # the longest name (capped), widens the drop-down list past that cap, and
-        # adds a full-name hover tooltip.
+        # shows the full name as tooltip.
         self.preset_combo = self.make_readonly_combobox(
-            pr, self.preset_var, values)
-        self.preset_combo.pack(side=tk.LEFT, padx=1, pady=2)
-        self.preset_combo.bind("<<ComboboxSelected>>", self._on_preset_selected)
+            pr, self.preset_var, values, on_select=self._on_preset_selected)
+        prl.addWidget(self.preset_combo)
         # In review mode the dropdown only drives 'live', so grey it out unless
         # 'live' is the source on screen (GT/fitted are unmovable).
         self._update_preset_combo_state()
@@ -1825,10 +1858,9 @@ class NegadoctorDebugUI(DebugUIBase):
         # active preset, and analysis PROGRESS is the centered canvas overlay.
 
         # second row: live view-state status (moved off the image)
-        self.canvas_status = tk.Label(parent, text="", bg="#2c2c2c",
-                                      fg="#cccccc", font=("Courier", 9),
-                                      anchor="w", padx=8, pady=2)
-        self.canvas_status.pack(side=tk.TOP, fill=tk.X)
+        self.canvas_status = label("", fg="#cccccc", font=("Courier", 9), bg="#2c2c2c")
+        self.canvas_status.setContentsMargins(8, 2, 8, 2)
+        parent.layout().addWidget(self.canvas_status)
 
     # ------------------------------------------------------------------
     # Calibration-review roll switcher: rebuild a DIFFERENT roll's
@@ -1843,12 +1875,13 @@ class NegadoctorDebugUI(DebugUIBase):
         if not (getattr(self, "review_mode", False)
                 and len(getattr(self, "_review_rolls", []) or []) > 1):
             return
-        tk.Label(parent, text="Roll:", bg="#3f3f3f", fg="#cccccc",
-                 font=("", 8)).pack(side=tk.LEFT, padx=(2, 2))
+        lay = parent.layout()
+        lay.addWidget(label("Roll:", fg="#cccccc", font=("", 8)))
         self.roll_combo = self.make_readonly_combobox(
-            parent, self.roll_var, list(self._review_rolls))
-        self.roll_combo.pack(side=tk.LEFT, padx=(1, 6), pady=2)
-        self.roll_combo.bind("<<ComboboxSelected>>", self._on_roll_selected)
+            parent, self.roll_var, list(self._review_rolls),
+            on_select=self._on_roll_selected)
+        lay.addWidget(self.roll_combo)
+        lay.addSpacing(6)
         self.attach_tooltip(self.roll_combo,
                             "Switch which roll of this calibration session you "
                             "review; rebuilds its fitted/live/GT analysis in-window")
@@ -1885,9 +1918,9 @@ class NegadoctorDebugUI(DebugUIBase):
         self._roll_build_active = False
         self._roll_wait_target = self._review_current_roll
         if hasattr(self, "preset_combo"):
-            self.preset_combo.config(state="disabled")
+            self.preset_combo.setEnabled(False)
         if hasattr(self, "roll_combo"):
-            self.roll_combo.config(state="disabled")
+            self.roll_combo.setEnabled(False)
         self._show_canvas_message(f"Analyzing roll {self._review_current_roll}…")
         self._kick_prefetch()
 
@@ -1905,8 +1938,7 @@ class NegadoctorDebugUI(DebugUIBase):
         self._kick_prefetch()
 
     def _on_roll_selected(self, event=None):
-        self.roll_combo.selection_clear()
-        self.root.after_idle(lambda: self.canvas.focus_set())
+        self.after_idle(self.canvas.focus_set)
         if not hasattr(self, "_roll_cache"):   # clicked before the prefetch seed
             self._seed_roll_cache()
         if self._roll_wait_target is not None:  # a switch is already in flight
@@ -1927,16 +1959,14 @@ class NegadoctorDebugUI(DebugUIBase):
             return
         if entry is None:                            # known to have no images
             self.roll_var.set(self._review_current_roll)
-            messagebox.showerror("Roll unavailable",
-                                 f"Roll '{roll_id}' has no local source images.",
-                                 parent=self.root)
+            QtWidgets.QMessageBox.critical(self.root, "Roll unavailable", f"Roll '{roll_id}' has no local source images.")
             return
         # Not built yet — wait for the builder (overlay up, combos disabled).
         self._roll_wait_target = roll_id
         self.roll_var.set(roll_id)
         if hasattr(self, "preset_combo"):
-            self.preset_combo.config(state="disabled")
-        self.roll_combo.config(state="disabled")
+            self.preset_combo.setEnabled(False)
+        self.roll_combo.setEnabled(False)
         self._show_canvas_message(f"Analyzing roll {roll_id}…")
         self._kick_prefetch()
 
@@ -1959,7 +1989,7 @@ class NegadoctorDebugUI(DebugUIBase):
         self._roll_build_q = queue.Queue()
         threading.Thread(target=self._roll_build_worker, args=(nxt,),
                          daemon=True).start()
-        self.root.after(150, self._poll_roll_build)
+        self.after(150, self._poll_roll_build)
 
     def _roll_build_worker(self, roll_id):
         def progress(pct):                           # real build progress -> overlay
@@ -1990,7 +2020,7 @@ class NegadoctorDebugUI(DebugUIBase):
         except queue.Empty:
             pass
         if terminal is None:
-            self.root.after(100, self._poll_roll_build)
+            self.after(100, self._poll_roll_build)
             return
         item = terminal
         self._roll_build_active = False
@@ -2006,10 +2036,7 @@ class NegadoctorDebugUI(DebugUIBase):
                 self._clear_canvas_message()
                 self._reenable_roll_combos()
                 self.roll_var.set(self._review_current_roll)
-                messagebox.showerror(
-                    "Roll build failed",
-                    f"Could not build roll '{item[1]}':\n{item[2]}",
-                    parent=self.root)
+                QtWidgets.QMessageBox.critical(self.root, "Roll build failed", f"Could not build roll '{item[1]}':\n{item[2]}")
         # If the user is waiting on a roll that just became ready, show it.
         wt = self._roll_wait_target
         if wt is not None:
@@ -2022,9 +2049,7 @@ class NegadoctorDebugUI(DebugUIBase):
                 self._clear_canvas_message()
                 self._reenable_roll_combos()
                 self.roll_var.set(self._review_current_roll)
-                messagebox.showerror(
-                    "Roll unavailable",
-                    f"Roll '{wt}' has no local source images.", parent=self.root)
+                QtWidgets.QMessageBox.critical(self.root, "Roll unavailable", f"Roll '{wt}' has no local source images.")
         self._kick_prefetch()                        # continue with the rest
 
     def _reenable_roll_combos(self):
@@ -2032,7 +2057,7 @@ class NegadoctorDebugUI(DebugUIBase):
         # roll combo always re-enables.
         self._update_preset_combo_state()
         if hasattr(self, "roll_combo"):
-            self.roll_combo.config(state="readonly")
+            self.roll_combo.setEnabled(True)
 
     def _build_and_load_roll(self, roll_id, progress=None):
         """Build roll `roll_id`'s review into a throwaway dir and load it into
@@ -2123,10 +2148,6 @@ class NegadoctorDebugUI(DebugUIBase):
         """Move focus off the preset combo (back to the canvas) and clear its
         text-selection highlight, so it doesn't sit looking 'selected' and the
         keyboard shortcuts keep working."""
-        try:
-            self.preset_combo.selection_clear()
-        except Exception:
-            pass
         self.canvas.focus_set()
 
     def _seed_preset_cache(self):
@@ -2157,8 +2178,7 @@ class NegadoctorDebugUI(DebugUIBase):
         # canvas/root shortcut keys) AND shows its text with the selection
         # highlight. Drop the highlight now, and hand focus back to the canvas
         # once this event settles.
-        self.preset_combo.selection_clear()
-        self.root.after_idle(self._defocus_preset_combo)
+        self.after_idle(self._defocus_preset_combo)
         if self._reanalyzing:
             return
         if name == self._current_preset_label:
@@ -2310,12 +2330,12 @@ class NegadoctorDebugUI(DebugUIBase):
         as the thumbnail loader). Progress is shown by the centered canvas
         overlay, exactly like the first start (no bar next to the dropdown)."""
         self._reanalyzing = True
-        self.preset_combo.config(state="disabled")
+        self.preset_combo.setEnabled(False)
         self._show_canvas_message(f"Applying preset '{preset_name}'…")
         self._reanalysis_queue = queue.Queue()
         threading.Thread(target=self._reanalysis_worker, args=(preset_name,),
                          daemon=True).start()
-        self.root.after(100, self._poll_reanalysis)
+        self.after(100, self._poll_reanalysis)
 
     def _reanalysis_worker(self, preset_name):
         import auto_negadoctor as an
@@ -2355,17 +2375,14 @@ class NegadoctorDebugUI(DebugUIBase):
                     return
         except queue.Empty:
             pass
-        self.root.after(100, self._poll_reanalysis)
+        self.after(100, self._poll_reanalysis)
 
     def _finish_reanalysis(self, result):
         self._reanalyzing = False
         self._update_preset_combo_state()   # readonly (review: only when live)
         self._clear_canvas_message()
         if result["error"] is not None or not result["images"]:
-            messagebox.showerror(
-                "Preset analysis failed",
-                f"Could not apply preset '{result['preset']}':\n{result['error']}",
-                parent=self.root)
+            QtWidgets.QMessageBox.critical(self.root, "Preset analysis failed", f"Could not apply preset '{result['preset']}':\n{result['error']}")
             self.preset_var.set(self._current_preset_label)
             return
         # Memoize so a later switch back to this preset is instant (see
@@ -2389,82 +2406,80 @@ class NegadoctorDebugUI(DebugUIBase):
     def _refresh_thumbnails(self):
         """Re-render the thumbnail strip from the current img_dicts (the labels
         already exist; just re-run the background loader against self.images)."""
-        if not getattr(self, "lb_img_labels", None):
-            return
-        self._thumb_queue = queue.Queue()
-        self._thumb_thread = threading.Thread(
-            target=self._thumb_loader_thread, daemon=True)
-        self._thumb_thread.start()
-        self.root.after(50, self._poll_thumb_queue)
+        self.load_thumbnails_batched()
 
     def build_item_panel_footer(self, parent):
         """Two color wheels (shadows -> wb_low, highlights -> wb_high) below
         the item table's draggable sash. Each sets the abstract wb directly
         with live preview; the marker starts at the frame's auto-found wb and
         dragging stores a wb_override."""
-        wrap = tk.Frame(parent, bg="#484848")
-        wrap.pack(fill=tk.BOTH, expand=True, padx=6, pady=(2, 4))
+        wrap = QtWidgets.QWidget()
+        wl = QtWidgets.QVBoxLayout(wrap)
+        wl.setContentsMargins(6, 2, 6, 4)
+        wl.setSpacing(1)
+        # Ignored policy: the wheels' fixed sizes must not pin the pane's minimum
+        # height (the splitter could then never shrink it); _resize_wheels fits
+        # them to whatever space the pane gets.
+        wrap.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Ignored)
+        parent.layout().addWidget(wrap, 1)
         self._wheel_wrap = wrap
-        tk.Label(wrap, text="Shadows / Highlights wheels  "
-                 "(drag = set · Ctrl-drag = fine · ● gold = auto wb · "
-                 "R/G/B sliders = exact darktable wb values)",
-                 bg="#484848", fg="#c0c0c0", font=("", 8, "bold"),
-                 wraplength=self.scaled(self.ITEM_PANEL_WIDTH) - 20,
-                 justify=tk.LEFT
-                 ).pack(anchor="w")
+        wl.addWidget(label("Shadows / Highlights wheels  "
+                           "(drag = set · Ctrl-drag = fine · ● gold = auto wb · "
+                           "R/G/B sliders = exact darktable wb values)",
+                           fg="#c0c0c0", font=("", 8, "bold"), wrap=True))
         self.wheels = {}
         self.wheel_readouts = {}
         self.wb_sliders = {}
         for name in WB_NAMES:
             kind = WB_NAME_KIND[name]
-            tk.Label(wrap, text=WB_NAME_LABEL[name], bg="#484848", fg="#cccccc",
-                     font=("", 8)).pack(anchor="w", pady=(2, 0))
+            wl.addWidget(label(WB_NAME_LABEL[name], fg="#cccccc", font=("", 8)))
             wheel = ColorWheel(wrap, kind,
                                on_change=lambda wb, n=name: self._on_wheel_change(n, wb),
-                               size=self.scaled(180))
-            wheel.pack(anchor="center")
+                               size=180)
+            wl.addWidget(wheel.canvas, 0, Qt.AlignHCenter)
             self.wheels[name] = wheel
-            ro = tk.Label(wrap, text="", bg="#484848", fg="#9fd0ff",
-                          font=("Courier", 8))
-            ro.pack(anchor="w")
+            ro = label("", fg="#9fd0ff", font=("Courier", 8))
+            wl.addWidget(ro)
             self.wheel_readouts[name] = ro
             self._build_wb_sliders(wrap, name)
+        wl.addStretch(1)
         # grow the wheels to fill the pane (wider panel / taller pane = finer
         # manual precision), bounded so both wheels stay fully visible
-        parent.bind("<Configure>", self._resize_wheels)
+        watch_resize(parent, self._resize_wheels)
 
     def _build_wb_sliders(self, parent, name):
         """Three per-channel sliders (R/G/B over WB_RANGE) under a wheel. They
         give the full 3-DOF darktable wb (overall magnitude included) that the
         wheel's 2-DOF chroma drag can't express; moving one updates the
         override, the wheel marker (chroma direction) and the live render."""
-        grp = tk.Frame(parent, bg="#484848")
-        grp.pack(anchor="w", fill=tk.X, pady=(0, 2))
+        grp = QtWidgets.QWidget()
+        gl = QtWidgets.QVBoxLayout(grp)
+        gl.setContentsMargins(0, 0, 0, 2)
+        gl.setSpacing(0)
         sliders = []
         for ch in range(3):
-            row = tk.Frame(grp, bg="#484848")
-            row.pack(fill=tk.X)
-            tk.Label(row, text=WB_CH_LABELS[ch], width=1, bg="#484848",
-                     fg=WB_CH_COLORS[ch], font=("Courier", 8, "bold")
-                     ).pack(side=tk.LEFT, padx=(0, 3))
-            # showvalue off (the readout label shows the full live r,g,b triple)
+            row = QtWidgets.QWidget()
+            rl = QtWidgets.QHBoxLayout(row)
+            rl.setContentsMargins(0, 0, 0, 0)
+            rl.setSpacing(3)
+            rl.addWidget(label(WB_CH_LABELS[ch], fg=WB_CH_COLORS[ch],
+                               font=("Courier", 8, "bold")))
+            # no value text (the readout label shows the full live r,g,b triple)
             # keeps the six sliders compact so the wheels stay large
-            s = tk.Scale(row, from_=nm.WB_RANGE[0], to=nm.WB_RANGE[1],
-                         resolution=0.001, orient=tk.HORIZONTAL, showvalue=False,
-                         width=self.scaled(9), sliderlength=self.scaled(16),
-                         bg="#484848", fg="#cccccc", troughcolor="#3a3a3a",
-                         activebackground="#6a6a6a", highlightthickness=0, bd=0,
-                         command=lambda v, n=name, c=ch: self._on_wb_slider(n, c, v))
-            s.pack(side=tk.LEFT, fill=tk.X, expand=True)
+            s = FloatSlider(nm.WB_RANGE[0], nm.WB_RANGE[1], 0.001,
+                            command=lambda v, n=name, c=ch: self._on_wb_slider(n, c, v))
+            s.setFixedHeight(14)
+            rl.addWidget(s, 1)
+            gl.addWidget(row)
             sliders.append(s)
+        parent.layout().addWidget(grp)
         self.wb_sliders[name] = sliders
 
     def _resize_wheels(self, event):
         """Grow the two wheels to fill the footer pane, but always leave room
-        for the chrome (title + per-wheel name/readout/entry rows) so the last
-        darktable-entry box can't be pushed off the bottom. The chrome height
-        is MEASURED live (not a hardcoded guess) so it stays correct under
-        hi-DPI font scaling."""
+        for the chrome (title + per-wheel name/readout/slider rows) so the last
+        slider can't be pushed off the bottom. The chrome height is MEASURED
+        live (not a hardcoded guess)."""
         if getattr(self, "_resizing_wheels", False):
             return                             # guard against re-entry below
         wheels = getattr(self, "wheels", None)
@@ -2475,7 +2490,7 @@ class NegadoctorDebugUI(DebugUIBase):
             wlist = list(wheels.values())
             chrome = self._footer_chrome_h()
             per_h = (event.height - chrome) / 2.0
-            size = int(min(event.width - self.scaled(14), per_h))
+            size = int(min(event.width - 14, per_h))
             size = max(ColorWheel.MIN_SIZE, size)
             size -= size % 2                   # even sizes: less resize churn
             for wheel in wlist:
@@ -2483,39 +2498,24 @@ class NegadoctorDebugUI(DebugUIBase):
         finally:
             self._resizing_wheels = False
 
-    @staticmethod
-    def _pad_total(pady):
-        """Total vertical pixels a pack() pady adds (int, '2', '2 4', (2,4))."""
-        if isinstance(pady, (tuple, list)):
-            vals = [int(v) for v in pady]
-        else:
-            vals = [int(v) for v in str(pady).split()]
-        if not vals:
-            return 0
-        return 2 * vals[0] if len(vals) == 1 else vals[0] + vals[1]
-
     def _footer_chrome_h(self):
-        """Height of the footer chrome (title + per-wheel name/readout/entry
-        rows + their paddings) — everything EXCEPT the two wheel canvases.
-        Measured directly so the reserved space stays correct under hi-DPI font
-        scaling and the entry boxes are never pushed off the bottom."""
+        """Height of the footer chrome (title + per-wheel name/readout/slider
+        rows + spacing) — everything EXCEPT the two wheel canvases."""
         wheel_canvases = {w.canvas for w in self.wheels.values()}
-        wrap = self._wheel_wrap
+        lay = self._wheel_wrap.layout()
         total = 0
-        for child in wrap.winfo_children():
-            if child in wheel_canvases:
+        for i in range(lay.count()):
+            w = lay.itemAt(i).widget()
+            if w is None or w in wheel_canvases:
                 continue
-            info = child.pack_info()
-            total += (child.winfo_reqheight()
-                      + self._pad_total(info.get("pady", 0))
-                      + 2 * int(info.get("ipady", 0)))
-        # margin covers wrap padding + per-child border rounding (the explicit
-        # sum runs a touch under wrap.reqheight); keeps the entries fully visible
-        return total + self.scaled(30)
+            total += w.sizeHint().height() + lay.spacing()
+        m = lay.contentsMargins()
+        # small margin for spacing around the wheels themselves
+        return total + m.top() + m.bottom() + 2 * lay.spacing() + 12
 
     # --- inline print-param slider (appears under the clicked item-table row) -
     #
-    # A single floating tk.Scale is overlaid under the selected print-param row
+    # A single floating slider is overlaid under the selected print-param row
     # in the item table. Clicking a print row (or pressing 4/5/6/7) shows it;
     # selecting anything else (or another frame) hides it. The slider edits in
     # darktable's display units (percent / plain gamma / EV). FINE/COARSE: drag
@@ -2528,35 +2528,33 @@ class NegadoctorDebugUI(DebugUIBase):
     def _ensure_inline_slider(self):
         if getattr(self, "_inline_slider_frame", None) is not None:
             return
-        host = self.item_tree.master
-        f = tk.Frame(host, bg="#2d2d2d", highlightbackground="#7aa7d0",
-                     highlightthickness=1, bd=0)
-        top = tk.Frame(f, bg="#2d2d2d")
-        top.pack(fill=tk.X)
-        self._inline_slider_label = tk.Label(
-            top, text="", bg="#2d2d2d", fg="#cfe3f5", font=("", 8), anchor="w")
-        self._inline_slider_label.pack(side=tk.LEFT, padx=4)
-        self._inline_slider_value = tk.Label(
-            top, text="", bg="#2d2d2d", fg="#9fd0ff", font=("Courier", 8, "bold"),
-            anchor="e")
-        self._inline_slider_value.pack(side=tk.RIGHT, padx=4)
-        sc = tk.Scale(f, orient=tk.HORIZONTAL, showvalue=False, bg="#2d2d2d",
-                      fg="#cccccc", troughcolor="#454545",
-                      activebackground="#7aa7d0", highlightthickness=0, bd=0,
-                      sliderrelief=tk.FLAT, width=11, sliderlength=18,
-                      command=self._on_inline_slider)
-        sc.pack(fill=tk.X, padx=3, pady=(0, 3))
-        for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
-            sc.bind(seq, self._on_inline_slider_wheel)
+        f = QtWidgets.QFrame(self.item_tree)
+        f.setStyleSheet("QFrame#inlineSlider { background-color: #2d2d2d;"
+                        " border: 1px solid #7aa7d0; }")
+        f.setObjectName("inlineSlider")
+        fl = QtWidgets.QVBoxLayout(f)
+        fl.setContentsMargins(3, 1, 3, 3)
+        fl.setSpacing(0)
+        top = QtWidgets.QWidget()
+        tl = QtWidgets.QHBoxLayout(top)
+        tl.setContentsMargins(4, 0, 4, 0)
+        self._inline_slider_label = label("", fg="#cfe3f5", font=("", 8))
+        tl.addWidget(self._inline_slider_label)
+        tl.addStretch(1)
+        self._inline_slider_value = label("", fg="#9fd0ff", font=("Courier", 8, "bold"))
+        tl.addWidget(self._inline_slider_value)
+        fl.addWidget(top)
+        sc = FloatSlider(0.0, 1.0, 0.01, command=self._on_inline_slider,
+                         on_wheel=self._on_inline_slider_wheel)
+        sc.setFixedHeight(16)
+        fl.addWidget(sc)
+        f.hide()
         self._inline_slider = sc
         self._inline_slider_frame = f
         self._inline_slider_name = None
         self._inline_slider_sync = False
-        # The display value last pushed via .set() (quantized to the slider's
-        # resolution). tk.Scale fires -command ASYNC after a programmatic .set(),
-        # past the _inline_slider_sync guard, so _on_inline_slider matches this
-        # to ignore that echo (it would otherwise plant a spurious print_override
-        # = the displayed value). Same class of bug as the wb sliders.
+        # FloatSlider.set() never echoes into the callback (unlike tk.Scale's
+        # async -command); kept for the defensive equality guard below.
         self._inline_slider_synced = None
 
     def _effective_print_value(self, name):
@@ -2585,23 +2583,24 @@ class NegadoctorDebugUI(DebugUIBase):
         self._inline_slider_name = name
         self._inline_slider_sync = True
         try:
-            self._inline_slider.config(from_=lo, to=hi,
-                                       resolution=PRINT_SLIDER_RES[name])
+            self._inline_slider.configure_range(lo, hi, PRINT_SLIDER_RES[name])
             self._inline_slider.set(self._print_to_display(name, float(val)))
             # remember the quantized value the async -command echo will carry
             self._inline_slider_synced = round(float(self._inline_slider.get()), 9)
         finally:
             self._inline_slider_sync = False
-        self._inline_slider_label.config(text=PRINT_LABEL[name])
-        self._inline_slider_value.config(text=self._fmt_print(name, val))
-        self._inline_slider_frame.place(in_=self.item_tree, x=0, y=y + h,
-                                        width=max(self.item_tree.winfo_width(), 1))
-        self._inline_slider_frame.lift()
+        widget_config(self._inline_slider_label, text=PRINT_LABEL[name])
+        widget_config(self._inline_slider_value, text=self._fmt_print(name, val))
+        fr = self._inline_slider_frame
+        fr.setGeometry(0, y + h, max(self.item_tree.width(), 1),
+                       fr.sizeHint().height())
+        fr.show()
+        fr.raise_()
 
     def _hide_inline_slider(self):
         if getattr(self, "_inline_slider_frame", None) is not None:
             self._inline_slider_name = None
-            self._inline_slider_frame.place_forget()
+            self._inline_slider_frame.hide()
 
     def _reposition_inline_slider(self):
         """Show the slider under the selected print row, else hide it."""
@@ -2618,7 +2617,7 @@ class NegadoctorDebugUI(DebugUIBase):
         self.annotations[stem]["print_overrides"][name] = val
         self.selected_patch = name
         if getattr(self, "_inline_slider_value", None) is not None:
-            self._inline_slider_value.config(text=self._fmt_print(name, val))
+            widget_config(self._inline_slider_value, text=self._fmt_print(name, val))
         if name == "offset":
             # sign(offset) drives the shadows-wheel orientation — re-sync so the
             # wheel adapts when the slider crosses zero.
@@ -2628,7 +2627,7 @@ class NegadoctorDebugUI(DebugUIBase):
         return val
 
     def _on_inline_slider(self, v):
-        """tk.Scale drag callback (coarse): override = the slider's display value
+        """Slider drag callback (coarse): override = the slider's display value
         mapped back to the param. Ignored during a programmatic Scale.set."""
         if getattr(self, "_inline_slider_sync", False):
             return
@@ -2646,8 +2645,8 @@ class NegadoctorDebugUI(DebugUIBase):
         name = getattr(self, "_inline_slider_name", None)
         if not name:
             return "break"
-        big = bool(getattr(event, "state", 0) & 0x1)      # Shift -> coarse
-        up = getattr(event, "delta", 0) > 0 or getattr(event, "num", 0) == 4
+        big = bool(event.shift)                           # Shift -> coarse
+        up = event.delta > 0
         step = PRINT_STEP[name][1 if big else 0]
         cur = self._effective_print_value(name)
         if cur is None:
@@ -2664,10 +2663,10 @@ class NegadoctorDebugUI(DebugUIBase):
     def _schedule_print_settle(self):
         if self._print_settle_job is not None:
             try:
-                self.root.after_cancel(self._print_settle_job)
+                self.after_cancel(self._print_settle_job)
             except Exception:
                 pass
-        self._print_settle_job = self.root.after(
+        self._print_settle_job = self.after(
             self.PRINT_SLIDER_SETTLE_DELAY_MS, self._print_settle)
 
     def _print_settle(self):
@@ -2836,7 +2835,7 @@ class NegadoctorDebugUI(DebugUIBase):
         # refresh it live as corrections change (the old bottom-left count
         # label + button column was removed — everything is on the menu bar).
         if getattr(self, "item_list_header", None) is not None:
-            self.item_list_header.config(text=self.item_panel_header_text())
+            widget_config(self.item_list_header, text=self.item_panel_header_text())
 
     # ------------------------------------------------------------------
     # View toggle (inverted preview <-> raw negative)
@@ -2873,7 +2872,7 @@ class NegadoctorDebugUI(DebugUIBase):
     def _update_view_btn(self):
         # CURRENT state: which image is on screen now (not the target).
         label = "Negative" if self.view_negative else "Inverted"
-        self.view_btn.config(text=label,
+        widget_config(self.view_btn, text=label,
                              fg="#ffff88" if self.view_negative else "white")
         self._set_menu_var("_mv_negative", self.view_negative)
 
@@ -3092,18 +3091,16 @@ class NegadoctorDebugUI(DebugUIBase):
             wb = self._effective_wb(img_dict, name)
         ann = self.annotations[img_dict["stem"]]
         tag = "OVR" if WB_NAME_OVR[name] in ann["wb_overrides"] else "auto"
-        self.wheel_readouts[name].config(
+        widget_config(self.wheel_readouts[name], 
             text=f"{tag} ({wb[0]:.4f}, {wb[1]:.4f}, {wb[2]:.4f})",
             fg="#9fff9f" if tag == "OVR" else "#9fd0ff")
 
     # --- per-channel wb sliders (exact 3-DOF darktable wb) ------------------
 
     def _fill_wb_sliders(self, name, wb):
-        """Position a wheel's three R/G/B sliders to a wb. tk.Scale.set() fires the
-        -command (our _on_wb_slider) on the NEXT idle cycle, but that echo carries
-        exactly the value we set here (= round(effective wb, 3)), so _on_wb_slider
-        recognises and ignores it (see there). No synchronous guard is reliable —
-        the callback fires after it would have reset."""
+        """Position a wheel's three R/G/B sliders to a wb. FloatSlider.set() does
+        not fire the callback (no echo); _on_wb_slider's equality guard stays as
+        a defensive check."""
         sliders = getattr(self, "wb_sliders", {}).get(name)
         if not sliders or not wb:
             return
@@ -3124,15 +3121,10 @@ class NegadoctorDebugUI(DebugUIBase):
         slider re-sync are debounced via _wheel_settle."""
         img_dict = self.images[self.current_idx]
         cur = self._effective_wb(img_dict, name)
-        # tk.Scale fires its -command ASYNCHRONOUSLY after a programmatic .set()
-        # (our _fill_wb_sliders sync) — after any synchronous guard would have
-        # reset. Such an echo carries the value we set, which equals this
-        # channel's current effective wb (rounded to the 0.001 slider step), so
-        # treat a callback that doesn't move the channel off its current value as
-        # that echo and ignore it. Otherwise every sync (frame switch, wheel
-        # re-sync, calibration-review fitted/live toggle) would plant a spurious
-        # override = the displayed wb, which in review stayed pinned to the FITTED
-        # wb when the rest of the params flipped to live.
+        # A callback that doesn't move the channel off its current effective wb
+        # (rounded to the 0.001 slider step) is not a real edit — ignore it, so a
+        # sync can never plant a spurious override = the displayed wb (the old
+        # tk.Scale async-echo bug; FloatSlider no longer echoes, kept defensively).
         if round(float(value), 3) == round(float(cur[ch]), 3):
             return
         stem = img_dict["stem"]
@@ -3170,10 +3162,10 @@ class NegadoctorDebugUI(DebugUIBase):
     def _schedule_wheel_settle(self):
         if self._wheel_settle_job is not None:
             try:
-                self.root.after_cancel(self._wheel_settle_job)
+                self.after_cancel(self._wheel_settle_job)
             except Exception:
                 pass
-        self._wheel_settle_job = self.root.after(self.WHEEL_SETTLE_DELAY_MS,
+        self._wheel_settle_job = self.after(self.WHEEL_SETTLE_DELAY_MS,
                                                  self._wheel_settle)
 
     def _wheel_settle(self):
@@ -3338,7 +3330,7 @@ class NegadoctorDebugUI(DebugUIBase):
         self._set_mask_view(self.mask_view + 1)
 
     def _update_mask_btn(self):
-        self.mask_btn.config(text=MASK_BTN_LABELS[self.mask_view],
+        widget_config(self.mask_btn, text=MASK_BTN_LABELS[self.mask_view],
                              fg="#ffff88" if self.mask_view else "white")
         self._set_menu_var("_mv_mask", self.mask_view)
 
@@ -3401,18 +3393,18 @@ class NegadoctorDebugUI(DebugUIBase):
         self._build_clip_meter_panel(parent)
 
     def _build_clip_meter_panel(self, parent):
-        sec = tk.Frame(parent, bg="#484848")
-        sec.pack(side=tk.TOP, fill=tk.X, padx=6, pady=(0, 2))
+        sec = QtWidgets.QWidget()
+        sl = QtWidgets.QVBoxLayout(sec)
+        sl.setContentsMargins(0, 0, 0, 2)
+        sl.setSpacing(2)
+        parent.layout().addWidget(sec)
         self._clip_section = sec
-        self.clip_meter_title = tk.Label(sec, text="Clipping:", bg="#484848",
-                                         fg="white", font=("", 9, "bold"))
-        self.clip_meter_title.pack(anchor="w")
-        self.clip_meter_canvas = tk.Canvas(
-            sec, height=self.scaled(self.CLIP_METER_PANEL_H), bg="#1c1c1c",
-            highlightthickness=1, highlightbackground="#666666")
-        self.clip_meter_canvas.pack(fill=tk.X, pady=(2, 2))
-        self.clip_meter_canvas.bind("<Configure>",
-                                    lambda e: self._draw_clip_meter())
+        self.clip_meter_title = label("Clipping:", font=("", 9, "bold"))
+        sl.addWidget(self.clip_meter_title)
+        self.clip_meter_canvas = OverlayCanvas(bg="#1c1c1c",
+                                               height=self.CLIP_METER_PANEL_H)
+        self.clip_meter_canvas.handlers["resize"] = lambda e: self._draw_clip_meter()
+        sl.addWidget(self.clip_meter_canvas)
 
     def _draw_histogram_extras(self):
         """Base hook (fires on every histogram refresh): redraw the clip meter."""
@@ -3429,11 +3421,11 @@ class NegadoctorDebugUI(DebugUIBase):
             return
         c.delete("all")
         if hasattr(self, "clip_meter_title"):
-            self.clip_meter_title.config(
+            widget_config(self.clip_meter_title, 
                 text="Clipping  (L: ON)" if self.show_clipping else "Clipping  (L)",
                 fg="#ff8888" if self.show_clipping else "white")
         stats = getattr(self, "_clip_stats", None)
-        w = max(c.winfo_width(), 1)
+        w = max(c.width(), 1)
         rh = self.scaled(13)
         pad = self.scaled(4)
         lab_w, pct_w = self.scaled(16), self.scaled(42)
@@ -3492,7 +3484,7 @@ class NegadoctorDebugUI(DebugUIBase):
     def _update_compare_btn(self):
         # CURRENT state: which render is on screen now (not the target).
         label = "Default" if self.compare_default else "Corrected"
-        self.compare_btn.config(text=label,
+        widget_config(self.compare_btn, text=label,
                                 fg="#ffff88" if self.compare_default else "white")
         self._set_menu_var("_mv_default", self.compare_default)
 
@@ -3586,7 +3578,7 @@ class NegadoctorDebugUI(DebugUIBase):
         on = self.compare_snapshot and has
         # CURRENT state: showing the frozen snapshot, or the live render.
         label = "Snapshot" if on else "Live"
-        self.snap_cmp_btn.config(
+        widget_config(self.snap_cmp_btn, 
             text=label,
             fg="#ffff88" if on else ("white" if has else "#888888"))
 
@@ -3640,7 +3632,7 @@ class NegadoctorDebugUI(DebugUIBase):
         has_ai = self._frame_has_ai()
         is_ai = self.variant == "ai" and has_ai
         label = "AI (LLM)" if is_ai else "Analytical"
-        self.variant_btn.config(
+        widget_config(self.variant_btn, 
             text=label,
             fg="#9fff9f" if is_ai else ("white" if has_ai else "#888888"))
         self._set_menu_var("_mv_variant_ai", is_ai)
@@ -3660,7 +3652,7 @@ class NegadoctorDebugUI(DebugUIBase):
         if not hasattr(self, "vignette_btn"):
             return
         on = self.vignette_on
-        self.vignette_btn.config(
+        widget_config(self.vignette_btn, 
             text="Vignette ✓" if on else "Vignette ✗",
             fg="white" if on else "#ffb060")
         self._set_menu_var("_mv_vignette", on)
@@ -3754,21 +3746,18 @@ class NegadoctorDebugUI(DebugUIBase):
             return
         live = (not getattr(self, "review_mode", False)
                 or getattr(self, "review_source", "fitted") == "live")
-        try:
-            self.preset_combo.config(state="readonly" if live else "disabled")
-        except Exception:
-            pass
+        self.preset_combo.setEnabled(bool(live))
 
     def _update_review_btn(self):
         self._set_menu_var("_mv_review", self.review_source)
         if not hasattr(self, "review_btn"):
             return
         if not self.review_mode:
-            self.review_btn.config(text="Source —", fg="#888888")
+            widget_config(self.review_btn, text="Source —", fg="#888888")
             return
         text, fg = self._REVIEW_BTN_STYLE.get(self.review_source,
                                               self._REVIEW_BTN_STYLE["fitted"])
-        self.review_btn.config(text=text, fg=fg)
+        widget_config(self.review_btn, text=text, fg=fg)
 
     # _toggle_histogram is the base's (it flips show_histogram, redraws the
     # left-panel histogram, and calls _update_hist_btn below for the toolbar btn).
@@ -3777,7 +3766,7 @@ class NegadoctorDebugUI(DebugUIBase):
         if not hasattr(self, "hist_btn"):
             return
         on = self.show_histogram
-        self.hist_btn.config(text="Histogram ✓" if on else "Histogram",
+        widget_config(self.hist_btn, text="Histogram ✓" if on else "Histogram",
                              fg="white" if on else "#aaaaaa")
         self._set_menu_var("_mv_histogram", on)
 
@@ -3795,7 +3784,7 @@ class NegadoctorDebugUI(DebugUIBase):
         if not hasattr(self, "clip_btn"):
             return
         on = self.show_clipping
-        self.clip_btn.config(text="Clip ✓" if on else "Clip",
+        widget_config(self.clip_btn, text="Clip ✓" if on else "Clip",
                              fg="#ff6666" if on else "white")
         self._set_menu_var("_mv_clipping", on)
 
@@ -3811,7 +3800,7 @@ class NegadoctorDebugUI(DebugUIBase):
         if not hasattr(self, "local_base_btn"):
             return
         on = self.show_local_base
-        self.local_base_btn.config(text="Local base ✓" if on else "Local base",
+        widget_config(self.local_base_btn, text="Local base ✓" if on else "Local base",
                                    fg=PATCH_COLORS["film_base"] if on else "#aaaaaa")
         self._set_menu_var("_mv_local_base", on)
 
@@ -3927,7 +3916,7 @@ class NegadoctorDebugUI(DebugUIBase):
 
         text = "    ·    ".join(p[0] for p in parts) if parts else "—"
         fg = parts[0][1] if len(parts) == 1 else "#dddddd"
-        self.canvas_status.config(text=text, fg=fg)
+        widget_config(self.canvas_status, text=text, fg=fg)
 
     # ------------------------------------------------------------------
     # Interaction hooks
@@ -4018,17 +4007,12 @@ class NegadoctorDebugUI(DebugUIBase):
         # image — let the canvas zoom normally when one is selected
         if self.selected_patch in WB_NAMES:
             return False
-        if event.num == 4:
-            delta = 1
-        elif event.num == 5:
-            delta = -1
-        else:
-            delta = 1 if event.delta > 0 else -1
+        delta = 1 if event.delta > 0 else -1
 
         if self.selected_patch in PRINT_PARAMS:
             return self._adjust_print_param(self.selected_patch, delta,
-                                            bool(event.state & 0x1))
-        step = 10 if (event.state & 0x1) else 2
+                                            bool(event.shift))
+        step = 10 if event.shift else 2
 
         img_dict = self.images[self.current_idx]
         stem = img_dict["stem"]
@@ -4287,7 +4271,7 @@ class NegadoctorDebugUI(DebugUIBase):
             # drag_start is set, and it skips setting it for consumed presses
             self.drag_start = (event.x, event.y)
             return True
-        if not (event.state & 0x4):
+        if not event.ctrl:
             patch = self._patch_at(event.x, event.y)
             if patch is not None:
                 img_dict = self.images[self.current_idx]

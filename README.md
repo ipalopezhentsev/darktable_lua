@@ -42,7 +42,7 @@ Navigate to the plugin directory and run:
 uv sync
 ```
 
-This reads `pyproject.toml` + `uv.lock`, downloads Python 3.13 if you don't have
+This reads `pyproject.toml` + `uv.lock`, downloads Python 3.14 if you don't have
 it, and creates `.venv/` at the repo root with all required dependencies.
 
 #### Verify the environment:
@@ -89,20 +89,19 @@ Edit `process_images.py` to add your custom image processing logic. The script r
 ## Python Environment
 
 The `.venv` environment includes:
-- Python 3.13
+- Python 3.14
 - Pillow (image processing)
 - NumPy / SciPy (numerical operations)
 - OpenCV (computer vision)
 - scikit-learn / scikit-image (ML postfilter + image analysis)
 - cma (calibration optimizer)
-- markdown, tkinterweb (calibration report viewer)
+- markdown (calibration report → HTML)
+- PySide6 (Qt 6 — every debug UI and the calibration manager)
 
-> **Why Python 3.13 and not 3.14:** 3.14 is the first CPython to bundle Tcl/Tk 9,
-> and `tkinterweb`'s Tkhtml widget — the calibration UI's HTML report pane — is a
-> C extension built only for Tcl/Tk 8.6. No Tk 9 build exists upstream, and Tk has
-> no other HTML widget that renders tables. Nothing in this project needs 3.14, so
-> the pin buys a working report pane for free. (The pane degrades to a monospace
-> text view rather than crashing if Tkhtml is ever unavailable.)
+> **Python 3.14:** the project used to be pinned to 3.13 because the old tkinter
+> calibration UI's HTML pane had no Tcl/Tk 9 build. The UIs are Qt (PySide6) now;
+> 3.14 was verified byte-identical for the analysis. 3.15 waits until it (and a
+> stable scikit-image wheel for it) is final.
 
 To add a dependency (updates `pyproject.toml`, `uv.lock` and `.venv` together):
 

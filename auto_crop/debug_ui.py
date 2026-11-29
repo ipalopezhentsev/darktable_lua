@@ -26,12 +26,11 @@ import os
 import sys
 from pathlib import Path
 
-import tkinter as tk
-
 sys.path.insert(0, str(Path(__file__).parent.parent))   # repo root -> common
 sys.path.insert(0, str(Path(__file__).parent))           # feature dir -> auto_crop
 
-from common.debug_ui_base import DebugUIBase, image_to_canvas, canvas_to_image
+from common.debug_ui_base import (DebugUIBase, image_to_canvas, canvas_to_image,
+                                   label)
 
 
 EDGES = ("left", "top", "right", "bottom")
@@ -184,9 +183,9 @@ class CropDebugUI(DebugUIBase):
 
     def extend_help_menu(self, helpm):
         # _show_legend / _show_shortcuts (both non-modal popups) live in the base.
-        helpm.add_command(label="Marker legend…", command=self._show_legend)
-        helpm.add_command(label="Mouse & keyboard shortcuts…",
-                          command=self._show_shortcuts)
+        self.menu_command(helpm, "Marker legend…", self._show_legend)
+        self.menu_command(helpm, "Mouse & keyboard shortcuts…",
+                          self._show_shortcuts)
 
     _SHORTCUTS_TEXT = (
         "MOUSE\n"
@@ -208,13 +207,11 @@ class CropDebugUI(DebugUIBase):
     )
 
     def build_feature_buttons(self, btn_frame, btn_cfg):
-        self.count_label = tk.Label(btn_frame, text="Corrected edges: 0/4",
-                                    bg="#484848", fg="#c0c0c0", font=("", 9))
-        self.count_label.pack(anchor="e", pady=(0, 4))
+        self.count_label = label("Corrected edges: 0/4", fg="#c0c0c0", font=("", 9))
+        btn_frame.layout().addWidget(self.count_label)
 
-        self.clear_corr_btn = tk.Button(btn_frame, text="Clear Correction  (C)",
-                                        command=self._clear_correction, **btn_cfg)
-        self.clear_corr_btn.pack(fill=tk.X, pady=1)
+        self.clear_corr_btn = self.panel_button(btn_frame, "Clear Correction  (C)",
+                                                self._clear_correction)
 
     def bind_feature_keys(self):
         for key, edge in EDGE_KEYS.items():
@@ -263,7 +260,7 @@ class CropDebugUI(DebugUIBase):
     def _update_count_label(self):
         ann = self.annotations[self.images[self.current_idx]["stem"]]
         n = len(ann["edge_corrections"])
-        self.count_label.config(text=f"Corrected edges: {n}/4")
+        self.count_label.setText(f"Corrected edges: {n}/4")
 
     # ------------------------------------------------------------------
     # Drawing
@@ -380,13 +377,8 @@ class CropDebugUI(DebugUIBase):
         """When an edge is selected, scroll nudges its corrected position."""
         if self.selected_edge is None:
             return False
-        if event.num == 4:
-            delta = 1
-        elif event.num == 5:
-            delta = -1
-        else:
-            delta = 1 if event.delta > 0 else -1
-        step = 10.0 if (event.state & 0x1) else 1.0   # Shift = 10 px
+        delta = 1 if event.delta > 0 else -1
+        step = 10.0 if event.shift else 1.0   # Shift = 10 px
 
         img_dict = self.images[self.current_idx]
         stem = img_dict["stem"]

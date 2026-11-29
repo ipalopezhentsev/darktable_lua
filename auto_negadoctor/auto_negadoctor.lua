@@ -346,6 +346,70 @@ local function restore_xmps(restore_records)
   end
 end
 
+-- ===================================================================
+-- Export reuse (continuous edit): skip the export when a kept temp folder
+-- already holds an IDENTICAL export of exactly this selection
+-- ===================================================================
+
+-- Everything about the export that is not in the XMP. Bump the trailing version
+-- whenever the export recipe changes (format, size, profile) so old exports are
+-- never reused for a different recipe.
+local EXPORT_SETTINGS_SIG = string.format("w=%d|tiff32|icc=%d|v1",
+  EXPORT_MAX_WIDTH, DT_COLORSPACE_LIN_REC2020)
+
+-- source raw path -> export dir of its latest kept analysis export
+local EXPORT_INDEX = (os.getenv("TEMP") or os.getenv("TMP") or "/tmp")
+  .. "/darktable_autonegadoctor_index.txt"
+
+local function source_path_of(image)
+  return image.path .. "/" .. image.filename
+end
+
+local function safe_stem_of(image)
+  local base_name = image.filename:match("(.+)%..+$") or image.filename
+  return df.sanitize_filename(base_name)
+end
+
+-- Fingerprint of what the analysis export of `image` renders right now: the
+-- XMP pipeline (minus negadoctor/crop/lens when they get disabled for the clean
+-- export, exactly as disable_modules_for_clean_export does) + the export recipe.
+-- nil when the XMP can't be read (=> never reuse).
+local function export_fingerprint(image)
+  local xmp_content = read_xmp(image)
+  if not xmp_content then return nil end
+  local excluded = has_enabled_module(xmp_content, "negadoctor") and CLEAN_EXPORT_OPS or {}
+  return dtu.fnv1a64_hex(EXPORT_SETTINGS_SIG .. "\n" ..
+                         dtu.pipeline_signature(xmp_content, excluded))
+end
+
+-- The selection as export-reuse frame records (dt_utils.find_reusable_export).
+local function reuse_frames(images)
+  local frames = {}
+  for i, image in ipairs(images) do
+    frames[i] = { stem = safe_stem_of(image), src = source_path_of(image),
+                  fp = export_fingerprint(image) }
+  end
+  return frames
+end
+
+-- Currently-applied params of frames with an ACTIVE negadoctor (same records
+-- disable_modules_for_clean_export returns), WITHOUT touching the XMPs — used
+-- when an existing export is reused.
+local function collect_applied_state(images)
+  local applied_state = {}
+  for i, image in ipairs(images) do
+    local xmp_content = read_xmp(image)
+    if xmp_content and has_enabled_module(xmp_content, "negadoctor") then
+      applied_state[#applied_state + 1] = {
+        stem = safe_stem_of(image),
+        negadoctor = active_module_params(xmp_content, "negadoctor"),
+        crop = active_module_params(xmp_content, "crop"),
+      }
+    end
+  end
+  return applied_state
+end
+
 -- Pre-flight check over the selection. Returns ok, plus prints warnings.
 -- Aborts (returns false) when any frame has an ACTIVE negadoctor entry (the
 -- analysis export would already be inverted) UNLESS annotate_apply is set: the
@@ -791,92 +855,129 @@ local function export_and_detect(images, debug_ui_mode, ai_tune, annotate_apply)
     return nil, nil, nil
   end
 
-  local temp_dir = os.getenv("TEMP") or os.getenv("TMP") or "/tmp"
-  local export_dir = temp_dir .. "/darktable_autonegadoctor_" .. os.time()
-
-  if not df.mkdir(export_dir) then
-    dt.print(_("Failed to create temp directory: " .. export_dir))
-    return nil, nil, nil
-  end
-
-  dt.print(string.format(_("Exporting %d images to %s (16-bit linear Rec2020 TIFF)"),
-    #images, export_dir))
-
-  -- Temporarily force the export profile to linear Rec2020
-  local saved_icctype = dt.preferences.read("darktable", "plugins/lighttable/export/icctype", "integer")
-  local saved_iccprofile = dt.preferences.read("darktable", "plugins/lighttable/export/iccprofile", "string")
-  dt.preferences.write("darktable", "plugins/lighttable/export/icctype", "integer", DT_COLORSPACE_LIN_REC2020)
-  dt.preferences.write("darktable", "plugins/lighttable/export/iccprofile", "string", "")
-
-  -- 32-bit float TIFF: a 16-bit integer TIFF clamps the pipeline at 1.0 and
-  -- the film base's red channel exceeds 1.0 with current import defaults,
-  -- which would clip the Dmin measurement (found on the first live run)
-  local format = dt.new_format("tiff")
-  format.bpp = 32
-  if format.bpp ~= 32 then
-    dt.print(string.format(
-      _("WARNING: TIFF bpp=32 rejected (got %s) - film base will be clipped at 1.0"),
-      tostring(format.bpp)))
-  end
-  dlog.msg(dlog.info, "export_and_detect", "TIFF export bpp=" .. tostring(format.bpp))
+  -- Fingerprint every frame's CURRENT pipeline (before anything is disabled):
+  -- decides whether a kept export can be reused, and is stored with a fresh one.
+  local frames = reuse_frames(images)
 
   local exported_files = {}
   local filename_to_image = {}
   local source_paths = {}
-
-  -- Continuous edit: on the annotate-apply flow, temporarily disable any active
-  -- negadoctor/crop/lens so already-inverted frames export as the clean negative
-  -- the analysis needs (and capture their applied params for the UI to seed
-  -- from). Restored right after the export (before the early returns below).
-  -- Other modes abort in preflight, so this is a no-op there.
   local restore_records, applied_state = {}, {}
+  local fresh_export = false
+
+  -- Continuous edit: re-running on the same selection right after a kept session
+  -- (nothing upstream of negadoctor changed) reuses that export as-is.
+  local reuse_dir, why_not = nil, nil
   if annotate_apply then
-    restore_records, applied_state = disable_modules_for_clean_export(images)
-  end
-
-  local export_ok, export_err = pcall(function()
-    for i, image in ipairs(images) do
-      local scale = EXPORT_MAX_WIDTH / image.width
-      format.max_width = EXPORT_MAX_WIDTH
-      format.max_height = math.floor(image.height * scale)
-
-      local base_name = image.filename:match("(.+)%..+$") or image.filename
-      local safe_name = df.sanitize_filename(base_name)
-      local filename = export_dir .. "/" .. safe_name .. ".tif"
-
-      dt.print(string.format(_("Exporting (%d/%d): %s"), i, #images, image.filename))
-      local success = format:write_image(image, filename, false)
-
-      if success then
-        table.insert(exported_files, filename)
-        filename_to_image[safe_name] = image
-        -- Record the original source path so the temp folder isn't anonymous:
-        -- image.path is the directory holding the original raw/file.
-        source_paths[safe_name] = image.path .. "/" .. image.filename
-      else
-        dt.print(string.format(_("  Failed to export: %s"), image.filename))
-      end
+    reuse_dir, why_not = dtu.find_reusable_export(EXPORT_INDEX, frames, ".tif")
+    if not reuse_dir then
+      dlog.msg(dlog.info, "export_and_detect", "Fresh export: " .. tostring(why_not))
     end
-  end)
-
-  -- Always restore the export profile preferences
-  dt.preferences.write("darktable", "plugins/lighttable/export/icctype", "integer", saved_icctype)
-  dt.preferences.write("darktable", "plugins/lighttable/export/iccprofile", "string", saved_iccprofile or "")
-
-  -- Always restore the temporarily-disabled modules (continuous edit)
-  restore_xmps(restore_records)
-
-  if not export_ok then
-    dt.print(string.format(_("Export failed: %s"), tostring(export_err)))
-    return nil, nil, nil
   end
+  local export_dir
 
-  dt.print(string.format(_("Export complete: %d of %d images exported"), #exported_files, #images))
+  if reuse_dir then
+    export_dir = reuse_dir
+    for i, image in ipairs(images) do
+      local stem = safe_stem_of(image)
+      table.insert(exported_files, export_dir .. "/" .. stem .. ".tif")
+      filename_to_image[stem] = image
+      source_paths[stem] = source_path_of(image)
+    end
+    applied_state = collect_applied_state(images)
+    -- The previous session's close decision / results must never be re-read as
+    -- this run's (e.g. if the UI crashes before writing new ones).
+    os.remove(export_dir .. "/close_choices.txt")
+    os.remove(export_dir .. "/applied_results.txt")
+    dt.print(string.format(
+      _("Reusing the existing export of these %d frames (pipeline unchanged): %s"),
+      #images, export_dir))
+    dlog.msg(dlog.info, "export_and_detect", "Reusing export dir " .. export_dir)
+  else
+    local temp_dir = os.getenv("TEMP") or os.getenv("TMP") or "/tmp"
+    export_dir = temp_dir .. "/darktable_autonegadoctor_" .. os.time()
 
-  if #exported_files == 0 then
-    dt.print(_("No files exported, aborting"))
-    return nil, nil, nil
-  end
+    if not df.mkdir(export_dir) then
+      dt.print(_("Failed to create temp directory: " .. export_dir))
+      return nil, nil, nil
+    end
+
+    dt.print(string.format(_("Exporting %d images to %s (16-bit linear Rec2020 TIFF)"),
+      #images, export_dir))
+
+    -- Temporarily force the export profile to linear Rec2020
+    local saved_icctype = dt.preferences.read("darktable", "plugins/lighttable/export/icctype", "integer")
+    local saved_iccprofile = dt.preferences.read("darktable", "plugins/lighttable/export/iccprofile", "string")
+    dt.preferences.write("darktable", "plugins/lighttable/export/icctype", "integer", DT_COLORSPACE_LIN_REC2020)
+    dt.preferences.write("darktable", "plugins/lighttable/export/iccprofile", "string", "")
+
+    -- 32-bit float TIFF: a 16-bit integer TIFF clamps the pipeline at 1.0 and
+    -- the film base's red channel exceeds 1.0 with current import defaults,
+    -- which would clip the Dmin measurement (found on the first live run)
+    local format = dt.new_format("tiff")
+    format.bpp = 32
+    if format.bpp ~= 32 then
+      dt.print(string.format(
+        _("WARNING: TIFF bpp=32 rejected (got %s) - film base will be clipped at 1.0"),
+        tostring(format.bpp)))
+    end
+    dlog.msg(dlog.info, "export_and_detect", "TIFF export bpp=" .. tostring(format.bpp))
+
+    -- Continuous edit: on the annotate-apply flow, temporarily disable any active
+    -- negadoctor/crop/lens so already-inverted frames export as the clean negative
+    -- the analysis needs (and capture their applied params for the UI to seed
+    -- from). Restored right after the export (before the early returns below).
+    -- Other modes abort in preflight, so this is a no-op there.
+    if annotate_apply then
+      restore_records, applied_state = disable_modules_for_clean_export(images)
+    end
+
+    local export_ok, export_err = pcall(function()
+      for i, image in ipairs(images) do
+        local scale = EXPORT_MAX_WIDTH / image.width
+        format.max_width = EXPORT_MAX_WIDTH
+        format.max_height = math.floor(image.height * scale)
+
+        local base_name = image.filename:match("(.+)%..+$") or image.filename
+        local safe_name = df.sanitize_filename(base_name)
+        local filename = export_dir .. "/" .. safe_name .. ".tif"
+
+        dt.print(string.format(_("Exporting (%d/%d): %s"), i, #images, image.filename))
+        local success = format:write_image(image, filename, false)
+
+        if success then
+          table.insert(exported_files, filename)
+          filename_to_image[safe_name] = image
+          -- Record the original source path so the temp folder isn't anonymous:
+          -- image.path is the directory holding the original raw/file.
+          source_paths[safe_name] = image.path .. "/" .. image.filename
+        else
+          dt.print(string.format(_("  Failed to export: %s"), image.filename))
+        end
+      end
+    end)
+
+    -- Always restore the export profile preferences
+    dt.preferences.write("darktable", "plugins/lighttable/export/icctype", "integer", saved_icctype)
+    dt.preferences.write("darktable", "plugins/lighttable/export/iccprofile", "string", saved_iccprofile or "")
+
+    -- Always restore the temporarily-disabled modules (continuous edit)
+    restore_xmps(restore_records)
+
+    if not export_ok then
+      dt.print(string.format(_("Export failed: %s"), tostring(export_err)))
+      return nil, nil, nil
+    end
+
+    dt.print(string.format(_("Export complete: %d of %d images exported"), #exported_files, #images))
+
+    if #exported_files == 0 then
+      dt.print(_("No files exported, aborting"))
+      return nil, nil, nil
+    end
+
+    fresh_export = true
+  end   -- fresh export
 
   -- Write per-image EXIF exposure params for cross-frame compensation
   local exif_file = export_dir .. "/exif_params.txt"
@@ -903,6 +1004,16 @@ local function export_and_detect(images, debug_ui_mode, ai_tune, annotate_apply)
   -- file, so the temp export folder records where the frames came from.
   if not dtu.write_source_paths(export_dir, source_paths) then
     dlog.msg(dlog.warn, "export_and_detect", "Could not write source_paths.txt")
+  elseif fresh_export then
+    -- Record what each file was rendered from + index this dir, so the next run
+    -- on the same selection can reuse it (only frames actually exported).
+    local exported = {}
+    for i, fr in ipairs(frames) do
+      if filename_to_image[fr.stem] then exported[#exported + 1] = fr end
+    end
+    if not dtu.record_export(EXPORT_INDEX, export_dir, exported) then
+      dlog.msg(dlog.warn, "export_and_detect", "Could not record export for reuse")
+    end
   end
 
   -- Continuous edit: record the currently-applied params of any re-edited frame
@@ -1307,7 +1418,31 @@ end
 -- Registration
 -- ===================================================================
 
+-- Open the calibration manager (tests/calibration_ui.py) in the background: it is
+-- a long-lived window that queues runs as subprocesses, so darktable must not
+-- block on it. Needs no selection.
+local function open_calibration_ui()
+  dlog.log_level(dlog.info)
+  local script = script_dir .. "tests/calibration_ui.py"
+  if not df.check_if_file_exists(script) then
+    dt.print(string.format(_("Calibration UI not found: %s"), script))
+    return
+  end
+  local temp_dir = os.getenv("TEMP") or os.getenv("TMP") or "/tmp"
+  local scratch = temp_dir .. "/darktable_autonegadoctor_calibration_ui"
+  df.mkdir(scratch)
+  local log_file = scratch .. "/calibration_ui.log"
+  local command = string.format('%s -u "%s"', dtu.python_command(script_dir), script)
+  if dtu.launch_detached(command, scratch, log_file) then
+    dt.print(string.format(_("Opening the negadoctor calibration manager (log: %s)"), log_file))
+  else
+    dt.print(_("Failed to launch the calibration manager"))
+  end
+end
+
 local function destroy()
+    dt.gui.libs.image.destroy_action("AutoNegadoctor_Calibration")
+    pcall(dt.destroy_event, "AutoNegadoctor_Calibration", "shortcut")
     dt.gui.libs.image.destroy_action("AutoNegadoctor")
     dt.gui.libs.image.destroy_action("AutoNegadoctor_AI")
     dt.gui.libs.image.destroy_action("AutoNegadoctor_Apply_From_Folder")
@@ -1384,6 +1519,21 @@ dt.register_event(
     "shortcut",
     function(event, shortcut) remove_negadoctor_selected() end,
     "AutoNegadoctor_Remove"
+)
+
+-- Calibration manager (configs / run queue / results + review), non-blocking.
+dt.gui.libs.image.register_action(
+    "AutoNegadoctor_Calibration",
+    _("Auto negadoctor calibration manager"),
+    function() open_calibration_ui() end,
+    _("Open the negadoctor calibration manager: edit calibration configs, queue runs, browse results and review sessions (no selection needed)")
+)
+
+dt.register_event(
+    "AutoNegadoctor_Calibration",
+    "shortcut",
+    function(event, shortcut) open_calibration_ui() end,
+    "AutoNegadoctor_Calibration"
 )
 
 script_data.destroy = destroy

@@ -151,4 +151,203 @@ function M.write_source_paths(export_dir, source_paths)
   return true
 end
 
+--[[
+Start `command` (a full shell command line, e.g. python_command(..) .. ' "x.py"')
+in the BACKGROUND, without blocking darktable and without a console window, with
+stdout+stderr going to `log_file`. `scratch_dir` (must exist) receives the
+launcher files. Windows: a .bat (runs the command; a leading quote is fine in
+batch) started HIDDEN and un-awaited by a .vbs via wscript. Elsewhere: `&`.
+Returns true when the launcher was started.
+]]
+function M.launch_detached(command, scratch_dir, log_file)
+  if package.config:sub(1, 1) == "\\" then
+    local bat = scratch_dir .. "/launch.bat"
+    local f = io.open(bat, "w")
+    if not f then return false end
+    f:write(command .. ' > "' .. log_file .. '" 2>&1\n')
+    f:close()
+    local vbs = scratch_dir .. "/launch.vbs"
+    local fv = io.open(vbs, "w")
+    if not fv then return false end
+    fv:write('Set WshShell = CreateObject("WScript.Shell")\n')
+    -- window style 0 = hidden, False = don't wait
+    fv:write('WshShell.Run Chr(34) & "' .. bat .. '" & Chr(34), 0, False\n')
+    fv:close()
+    os.execute('wscript "' .. vbs .. '"')
+    return true
+  end
+  os.execute(command .. ' > "' .. log_file .. '" 2>&1 &')
+  return true
+end
+
+-- Read a `key|value` per-line file (source_paths.txt, export_fingerprints.txt,
+-- the export index) into a table. Missing file -> empty table.
+function M.read_kv_file(path)
+  local out = {}
+  local f = io.open(path, "r")
+  if not f then
+    return out
+  end
+  for line in f:lines() do
+    local k, v = line:match("^(.-)|(.*)$")
+    if k and k ~= "" then
+      out[k] = v
+    end
+  end
+  f:close()
+  return out
+end
+
+M.file_exists = file_exists
+
+-- ===================================================================
+-- Export reuse: pipeline fingerprints + a source->export-dir index
+-- ===================================================================
+
+-- 64-bit FNV-1a of a string, as 16 hex chars. Lua 5.4 integers wrap mod 2^64,
+-- which is exactly FNV's arithmetic. Not cryptographic — change detection only.
+function M.fnv1a64_hex(s)
+  local h = -3750763034362895579          -- 0xcbf29ce484222325 as signed int64
+  local prime = 1099511628211             -- 0x100000001b3
+  for i = 1, #s do
+    h = (h ~ s:byte(i)) * prime
+  end
+  return string.format("%016x", h)
+end
+
+--[[
+A deterministic signature of the darktable PIPELINE an XMP describes, i.e. of what
+an export of that image would render — so two runs can tell whether a previous
+export is still valid. For every module instance (operation + multi_priority) the
+EFFECTIVE history entry is the highest-num one below history_end; the signature
+concatenates, per instance, its enabled flag, modversion, params and blend params,
+sorted, plus the masks_history block (retouch/drawn masks live there). Instances
+whose operation is in `excluded_ops` (a set) are left out — e.g. the modules a
+caller disables for its own analysis export. Timestamps / history hashes / the
+history_end number itself are NOT part of it, so writing an unrelated new history
+item (excluded op) keeps the signature stable.
+
+`opts.masks = false` leaves the masks_history block out: needed when an EXCLUDED
+module draws masks (retouch) — its forms land in the same cumulative masks
+snapshots, so including them would change the signature on every apply. The gap:
+re-shaping a drawn mask of ANOTHER module then goes unnoticed (its blend params,
+which reference the mask, are still covered).
+]]
+function M.pipeline_signature(xmp_content, excluded_ops, opts)
+  excluded_ops = excluded_ops or {}
+  opts = opts or {}
+  local history_end = tonumber(xmp_content:match('darktable:history_end="(%d+)"')) or 1e9
+  local latest = {}
+  local hist = xmp_content:match("<darktable:history>(.-)</darktable:history>") or ""
+  for li in hist:gmatch("<rdf:li.-/>") do
+    local op = li:match('darktable:operation="([^"]+)"')
+    local num = tonumber(li:match('darktable:num="(%d+)"') or "")
+    if op and num and num < history_end and not excluded_ops[op] then
+      local key = op .. "#" .. (li:match('darktable:multi_priority="(%d+)"') or "0")
+      if not latest[key] or num > latest[key].num then
+        latest[key] = { num = num, text = li }
+      end
+    end
+  end
+  local parts = {}
+  for key, e in pairs(latest) do
+    local t = e.text
+    parts[#parts + 1] = table.concat({
+      key,
+      t:match('darktable:enabled="(%d)"') or "",
+      t:match('darktable:modversion="(%d+)"') or "",
+      t:match('darktable:params="([^"]*)"') or "",
+      t:match('darktable:blendop_version="(%d+)"') or "",
+      t:match('darktable:blendop_params="([^"]*)"') or "",
+    }, "|")
+  end
+  table.sort(parts)
+  if opts.masks == false then
+    return table.concat(parts, "\n")
+  end
+  local masks = xmp_content:match("<darktable:masks_history>(.-)</darktable:masks_history>") or ""
+  return table.concat(parts, "\n") .. "\n#masks\n" .. masks
+end
+
+--[[
+Export reuse, shared by the plugins. `frames` is a list of
+  { stem = <safe file stem>, src = <full source raw path>, fp = <fingerprint|nil> }
+for the CURRENT selection; `ext` is the exported file extension (".tif"/".jpg").
+
+find_reusable_export returns the kept export dir that can be reused, or nil plus
+a reason: every frame must map (via the index) to the SAME dir, that dir must
+hold EXACTLY this set of frames (roll-wide analyses over another set differ),
+every exported file must still exist and every fingerprint must match what the
+dir's export_fingerprints.txt recorded.
+]]
+function M.find_reusable_export(index_path, frames, ext)
+  if #frames == 0 then return nil, "empty selection" end
+  local index = M.read_kv_file(index_path)
+  local dir = nil
+  for i = 1, #frames do
+    local d = index[frames[i].src]
+    if not d then return nil, "no previous export of " .. frames[i].stem end
+    if dir and d ~= dir then return nil, "frames come from different exports" end
+    dir = d
+  end
+  local manifest = M.read_kv_file(dir .. "/source_paths.txt")
+  local stored = M.read_kv_file(dir .. "/export_fingerprints.txt")
+  local n = 0
+  for k, v in pairs(manifest) do n = n + 1 end
+  if n ~= #frames then return nil, "previous export holds a different set of frames" end
+  for i = 1, #frames do
+    local f = frames[i]
+    if manifest[f.stem] ~= f.src then return nil, "frame set differs (" .. f.stem .. ")" end
+    if not file_exists(dir .. "/" .. f.stem .. ext) then
+      return nil, "exported file missing: " .. f.stem .. ext
+    end
+    if not f.fp or stored[f.stem] ~= f.fp then
+      return nil, "edits changed since the previous export: " .. f.stem
+    end
+  end
+  return dir, nil
+end
+
+-- After a FRESH export (source_paths.txt already written): record each frame's
+-- fingerprint in the dir and point the index at it. Returns true on success.
+function M.record_export(index_path, export_dir, frames)
+  local f = io.open(export_dir .. "/export_fingerprints.txt", "w")
+  if not f then return false end
+  local indexed = {}
+  for i = 1, #frames do
+    local fr = frames[i]
+    if fr.fp then
+      f:write(fr.stem .. "|" .. fr.fp .. "\n")
+      indexed[fr.src] = export_dir
+    end
+  end
+  f:close()
+  return M.update_export_index(index_path, indexed)
+end
+
+-- Read the export index (`source_path|export_dir` lines) -> {src = dir}.
+function M.read_export_index(index_path)
+  return M.read_kv_file(index_path)
+end
+
+-- Merge {src = dir} into the export index, dropping entries whose export dir no
+-- longer exists (deleted temp folders), and rewrite it.
+function M.update_export_index(index_path, src_to_dir)
+  local index = M.read_kv_file(index_path)
+  for src, dir in pairs(src_to_dir) do
+    index[src] = dir
+  end
+  local f = io.open(index_path, "w")
+  if not f then
+    return false
+  end
+  for src, dir in pairs(index) do
+    if file_exists(dir .. "/source_paths.txt") then
+      f:write(src .. "|" .. dir .. "\n")
+    end
+  end
+  f:close()
+  return true
+end
+
 return M

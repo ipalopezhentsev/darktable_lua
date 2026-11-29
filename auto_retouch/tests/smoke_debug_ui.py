@@ -13,13 +13,13 @@ Usage: python smoke_debug_ui.py <debug_ui_module_path> <session_dir>
 import sys
 import importlib.util
 import traceback
-from types import SimpleNamespace
 
-import tkinter as tk
+from PySide6 import QtCore
 
 
-def ev(x=0, y=0, state=0, delta=0, num=0):
-    return SimpleNamespace(x=x, y=y, state=state, delta=delta, num=num)
+def ev(x=0, y=0, shift=False, ctrl=False, delta=0):
+    from common.debug_ui_base import CanvasEvent
+    return CanvasEvent(x=x, y=y, shift=shift, ctrl=ctrl, delta=delta)
 
 
 def main():
@@ -28,9 +28,12 @@ def main():
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
 
-    root = tk.Tk()
-    app = m.DebugUI(root, session_dir)
+    from common.debug_ui_base import ensure_app
+    qapp = ensure_app()
+    app = m.DebugUI(session_dir)
+    app.show()
     failures = []
+    exit_code = [0]
 
     def step(name, fn):
         try:
@@ -42,10 +45,10 @@ def main():
         cx, cy = m.image_to_canvas(ix, iy, app.offset_x, app.offset_y, app.zoom)
         return int(cx), int(cy)
 
-    def click(ix, iy, state=0):
+    def click(ix, iy, shift=False, ctrl=False):
         cx, cy = to_canvas(ix, iy)
-        app._on_left_press(ev(cx, cy, state=state))
-        app._on_left_release(ev(cx, cy, state=state))
+        app._on_left_press(ev(cx, cy, shift=shift, ctrl=ctrl))
+        app._on_left_release(ev(cx, cy, shift=shift, ctrl=ctrl))
 
     def empty_point(img):
         """Image coords far (>250px) from every detected spot / missed marker."""
@@ -101,13 +104,13 @@ def main():
             # Mark it as a false positive
             step("mark_fp", lambda: app._mark_fp())
             # Shift+click second spot to add it to the selection
-            step("shift_click", lambda: click(s1["cx"], s1["cy"], state=0x1))
+            step("shift_click", lambda: click(s1["cx"], s1["cy"], shift=True))
             # Ctrl+click an empty area to add a missed-dust marker
             ex, ey = empty_point(img)
             def ctrl_click_missed():
                 cx, cy = to_canvas(ex, ey)
-                app._on_left_press(ev(cx, cy, state=0x4))
-                app._on_left_release(ev(cx, cy, state=0x4))
+                app._on_left_press(ev(cx, cy, ctrl=True))
+                app._on_left_release(ev(cx, cy, ctrl=True))
                 assert app.annotations[img["stem"]]["missed_dust"], "no missed added"
             step("ctrl_click_missed", ctrl_click_missed)
             # Rubber-band select around the first spot
@@ -165,23 +168,23 @@ def main():
             assert app.review_source == "gt" and img["detected"] == d_gt, \
                 "R did not swap in GT"
             # 'Detect with:' combo is DISABLED on a non-live (unmovable) source.
-            assert str(app._preset_combo.cget("state")) == "disabled", \
+            assert not app._preset_combo.isEnabled(), \
                 "preset combo must be disabled when viewing GT"
             app._toggle_review_source()                       # GT -> live
             assert app.review_source == "live" and img["detected"] == d_live, \
                 "R did not swap in live"
-            assert str(app._preset_combo.cget("state")) == "readonly", \
+            assert app._preset_combo.isEnabled(), \
                 "preset combo must be enabled when viewing live"
             app._toggle_review_source()                       # live -> fitted (wrap)
             assert app.review_source == "fitted" and img["detected"] == d_fit, \
                 "R did not wrap back to fitted"
-            assert str(app._preset_combo.cget("state")) == "disabled", \
+            assert not app._preset_combo.isEnabled(), \
                 "preset combo must be disabled when viewing fitted"
             img.pop("review", None)
             img.pop("review_kind", None)
             app.review_mode = False
             app._update_preset_combo_state()   # back to enabled (not reviewing)
-            assert str(app._preset_combo.cget("state")) == "readonly"
+            assert app._preset_combo.isEnabled()
         step("review_cycle", review_cycle)
 
         step("clear_selection", lambda: app._clear_selection())
@@ -205,12 +208,14 @@ def main():
             print("SMOKE FAILURES:")
             for f in failures:
                 print(f)
-            sys.exit(1)
-        print("SMOKE OK")
-        sys.exit(0)
+            exit_code[0] = 1
+        else:
+            print("SMOKE OK")
+        qapp.exit(exit_code[0])
 
-    root.after(2500, actions)
-    root.mainloop()
+    QtCore.QTimer.singleShot(2500, actions)
+    qapp.exec()
+    sys.exit(exit_code[0])
 
 
 if __name__ == "__main__":

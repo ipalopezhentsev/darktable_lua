@@ -1,4 +1,4 @@
-"""Feature-agnostic calibration MANAGER UI (tkinter).
+"""Feature-agnostic calibration MANAGER UI (PySide6 / Qt 6).
 
 This DRIVES the existing console runner — it never runs a calibration in-process.
 Every real run is a subprocess of the feature's `run_calibration.py --config <file>`
@@ -9,10 +9,11 @@ source of truth for the actual fitting. This module only adds a GUI on top:
     (params shown WITH their schema docs + registry ranges/grid-steps),
   - a QUEUE of runs executed in separate processes with a user-set parallelism cap
     (when one finishes the next pending job starts automatically),
-  - each running job's raw stdout streamed live into its own scrolled Text pane
+  - each running job's raw stdout streamed live into its own text pane
     (no parsing, no progress bar — just the runner's own ticking output),
-  - a results view: list finished sessions, read their report.md, and open the
-    review debug UI (`run_calibration.py --review <session_dir>`).
+  - a results view: list finished sessions, read their report.md (rendered as
+    HTML: headings / tables / code), and open the review debug UI
+    (`run_calibration.py --review <session_dir>`).
 
 Launched per feature by a thin script (e.g. `auto_negadoctor/tests/calibration_ui.py`)
 that hands `run(adapter, script_path, configs_dir)` this feature's
@@ -26,23 +27,14 @@ import queue
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
-import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 import markdown
-
-# tkinterweb renders the report as real HTML via Tkhtml, a C extension built per
-# Tcl/Tk MAJOR version. Upstream ships a Tcl/Tk 8.6 binary only — none for Tk 9
-# (what Python 3.14+ bundles), which is why `pyproject.toml` pins Python to 3.13.
-# Import defensively anyway so a toolkit gap can never take the whole calibration
-# UI down — `_MarkdownView` then falls back to a monospace text view (see below).
-try:
-    from tkinterweb import HtmlFrame
-except Exception:                       # noqa: BLE001 — any import failure -> fallback
-    HtmlFrame = None
+from PySide6 import QtCore, QtGui, QtWidgets
+from PySide6.QtCore import Qt
 
 # The fit methods the runner understands + which per-method hyperparameters (stored
 # flat under `fit`) each exposes: (name, type, runner-default-for-the-tooltip). Grid's
@@ -71,6 +63,8 @@ TOLERANCE_FIELDS = {
     "stroke": [("w_fp", float), ("w_miss", float)],
 }
 
+FILTER_HINT = "header: sort (asc/desc/off) · funnel ⧩ or right-click: filter"
+
 
 def _conv(s, typ):
     """A trimmed entry string -> `typ` (int rounds a float literal), or None if blank."""
@@ -80,221 +74,328 @@ def _conv(s, typ):
     return int(round(float(s))) if typ is int else float(s)
 
 
-# ---------------------------------------------------------------------------
-# Windows hi-DPI (mirrors common/debug_ui_base.py — without that fix the window
-# is bitmap-stretched on a 4K/scaled display and fonts render blurry).
-# ---------------------------------------------------------------------------
-
-def _enable_windows_dpi_awareness():
-    """Mark the process DPI-aware BEFORE the first Tk() so Windows renders at
-    native resolution (no blurry bitmap stretch). No-op off Windows."""
-    if sys.platform != "win32":
-        return
-    try:
-        import ctypes
-        try:
-            # PER_MONITOR_AWARE_V2 (-4) as a pointer-sized handle.
-            ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
-        except Exception:
-            try:
-                ctypes.windll.shcore.SetProcessDpiAwareness(2)
-            except Exception:
-                ctypes.windll.user32.SetProcessDPIAware()
-    except Exception:
-        pass
+def _hint(text):
+    lab = QtWidgets.QLabel(text)
+    lab.setStyleSheet("color: #666666;")
+    return lab
 
 
-def _screen_dpi(root):
-    """Real screen DPI (96=100%, 144=150%, 192=200%). Prefer the authoritative
-    Win32 value over Tk's winfo_fpixels (which many displays report wrong, making
-    everything render physically tiny). CALIB_UI_DPI / DEBUG_UI_DPI override."""
-    env = os.environ.get("CALIB_UI_DPI") or os.environ.get("DEBUG_UI_DPI")
-    if env:
-        try:
-            return float(env)
-        except ValueError:
-            pass
-    if sys.platform == "win32":
-        try:
-            import ctypes
-            hwnd = root.winfo_id() if root is not None else 0
-            dpi = 0
-            if hwnd:
-                try:
-                    dpi = ctypes.windll.user32.GetDpiForWindow(hwnd)
-                except Exception:
-                    dpi = 0
-            if not dpi:
-                try:
-                    dpi = ctypes.windll.user32.GetDpiForSystem()
-                except Exception:
-                    dpi = 0
-            if dpi and dpi > 0:
-                return float(dpi)
-        except Exception:
-            pass
-    try:
-        return float(root.winfo_fpixels("1i"))
-    except Exception:
-        return 96.0
+def _bold(text, pt=10):
+    lab = QtWidgets.QLabel(text)
+    f = lab.font()
+    f.setBold(True)
+    f.setPointSize(pt)
+    lab.setFont(f)
+    return lab
 
 
-def _apply_dpi_scaling(root):
-    """Scale Tk's point->pixel factor to the real screen DPI (Tk's reference is
-    72 dpi) so the DPI-aware window's widgets/fonts keep a sane size."""
-    try:
-        dpi = _screen_dpi(root)
-        if dpi and dpi > 0:
-            root.tk.call("tk", "scaling", dpi / 72.0)
-    except Exception:
-        pass
+def _ensure_app():
+    app = QtWidgets.QApplication.instance()
+    if app is None:
+        QtGui.QGuiApplication.setHighDpiScaleFactorRoundingPolicy(
+            Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+        app = QtWidgets.QApplication(sys.argv[:1])
+        app.setStyle("Fusion")
+        pal = app.palette()
+        pal.setColor(QtGui.QPalette.AlternateBase, QtGui.QColor("#eef1f6"))
+        app.setPalette(pal)
+    return app
 
 
 # ---------------------------------------------------------------------------
-# Small tkinter helpers
+# Sortable + filterable table
 # ---------------------------------------------------------------------------
 
-class _Tip:
-    """A hover tooltip for a widget (used to show each param's schema doc)."""
-
-    def __init__(self, widget, text):
-        self.widget = widget
-        self.text = text or ""
-        self.tip = None
-        widget.bind("<Enter>", self._show)
-        widget.bind("<Leave>", self._hide)
-
-    def _show(self, _e):
-        if self.tip or not self.text:
-            return
-        x = self.widget.winfo_rootx() + 20
-        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 2
-        self.tip = tk.Toplevel(self.widget)
-        self.tip.wm_overrideredirect(True)
-        self.tip.wm_geometry(f"+{x}+{y}")
-        tk.Label(self.tip, text=self.text, justify="left", background="#ffffe0",
-                 relief="solid", borderwidth=1, wraplength=520).pack()
-
-    def _hide(self, _e):
-        if self.tip:
-            self.tip.destroy()
-            self.tip = None
+def _funnel_path(r):
+    """Funnel outline inside rect r (QRectF)."""
+    path = QtGui.QPainterPath()
+    x, y, w, h = r.x(), r.y(), r.width(), r.height()
+    path.moveTo(x, y)
+    path.lineTo(x + w, y)
+    path.lineTo(x + w * 0.6, y + h * 0.5)
+    path.lineTo(x + w * 0.6, y + h)
+    path.lineTo(x + w * 0.4, y + h)
+    path.lineTo(x + w * 0.4, y + h * 0.5)
+    path.closeSubpath()
+    return path
 
 
-class _Scrollable(ttk.Frame):
-    """A vertically scrollable frame. Add content to `.inner`."""
+class _FilterHeader(QtWidgets.QHeaderView):
+    """Header that paints a clickable funnel at each section's right edge (grey
+    = filterable, blue = a filter is active). A press on the funnel opens the
+    filter instead of sorting; right-click anywhere on a section also filters."""
 
-    def __init__(self, master):
-        super().__init__(master)
-        canvas = tk.Canvas(self, highlightthickness=0)
-        vsb = ttk.Scrollbar(self, orient="vertical", command=canvas.yview)
-        canvas.configure(yscrollcommand=vsb.set)
-        vsb.pack(side="right", fill="y")
-        canvas.pack(side="left", fill="both", expand=True)
-        self.inner = ttk.Frame(canvas)
-        win = canvas.create_window((0, 0), window=self.inner, anchor="nw")
-        self.inner.bind(
-            "<Configure>",
-            lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
-        canvas.bind("<Configure>",
-                    lambda e: canvas.itemconfigure(win, width=e.width))
+    filter_requested = QtCore.Signal(int)
+    FUNNEL_W = 22
 
-        def _wheel(e):
-            canvas.yview_scroll(int(-e.delta / 120), "units")
-        canvas.bind("<Enter>", lambda e: canvas.bind_all("<MouseWheel>", _wheel))
-        canvas.bind("<Leave>", lambda e: canvas.unbind_all("<MouseWheel>"))
+    def __init__(self, table):
+        super().__init__(Qt.Horizontal, table)
+        self._table = table
+        self.setSectionsClickable(True)
+        self.setHighlightSections(False)
+
+    def _funnel_rect(self, logical):
+        x = self.sectionViewportPosition(logical)
+        w = self.sectionSize(logical)
+        h = self.height()
+        return QtCore.QRect(x + w - self.FUNNEL_W, 0, self.FUNNEL_W, h)
+
+    def paintSection(self, painter, rect, logical):
+        painter.save()
+        super().paintSection(painter, rect, logical)
+        painter.restore()
+        fr = QtCore.QRectF(rect.right() - self.FUNNEL_W + 6, rect.center().y() - 5, 11, 10)
+        active = self._table.filter_active(logical)
+        painter.save()
+        painter.setRenderHint(QtGui.QPainter.Antialiasing, True)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QtGui.QColor("#2d6cdf" if active else "#9aa0aa"))
+        painter.drawPath(_funnel_path(fr))
+        painter.restore()
+
+    def sectionSizeFromContents(self, logical):
+        s = super().sectionSizeFromContents(logical)
+        return QtCore.QSize(s.width() + self.FUNNEL_W, s.height())
+
+    def mousePressEvent(self, e):
+        logical = self.logicalIndexAt(e.position().toPoint())
+        if logical >= 0:
+            if e.button() == Qt.RightButton or (
+                    e.button() == Qt.LeftButton
+                    and self._funnel_rect(logical).contains(e.position().toPoint())):
+                self.filter_requested.emit(logical)
+                return
+        super().mousePressEvent(e)
 
 
-# ---------------------------------------------------------------------------
-# Markdown viewer — real HTML rendering (python-markdown -> tkinterweb)
-# ---------------------------------------------------------------------------
+class FilterTable(QtWidgets.QTreeWidget):
+    """Data-driven table: `set_rows([(iid, text, values), …])` holds the master
+    rows (first column = text, then values); left-click a header to SORT
+    (unsorted → asc → desc → unsorted), the header funnel / right-click opens a
+    live distinct-value FILTER. Selection survives repopulation by iid."""
 
-class _MarkdownView(ttk.Frame):
-    """Renders the calibration report.md as HTML in a tkinterweb HtmlFrame (real
-    headings / tables / code blocks / links, its own scrollbar). `python-markdown`
-    does md->HTML; a small CSS styles it. Font sizes scale with the screen DPI.
+    selection_changed = QtCore.Signal()
 
-    FALLBACK (safety net — not the normal path on the pinned 3.13): if Tkhtml is
-    unavailable for the running Tcl/Tk, this degrades to a MONOSPACE text view of
-    the raw markdown — headings emphasized with text tags, and the report's pipe
-    tables stay aligned because the font is fixed-width. Less pretty, fully
-    readable, and the UI keeps working."""
+    def __init__(self, headers, widths, multi=False, tooltip_cols=(), parent=None):
+        super().__init__(parent)
+        self._headers = list(headers)
+        self._tooltip_cols = set(tooltip_cols)
+        self._natural = []
+        self._rows = []
+        self._filters = {}        # col index -> set(allowed str) ; absent = all
+        self._sort = None         # (col, descending) or None
+        self._items = {}
+        self.setColumnCount(len(headers))
+        self.setHeader(_FilterHeader(self))
+        self.setHeaderLabels(self._headers)
+        self.setRootIsDecorated(False)
+        self.setUniformRowHeights(True)
+        self.setAlternatingRowColors(True)
+        self.setSortingEnabled(False)
+        self.setAllColumnsShowFocus(True)
+        self.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection if multi
+                              else QtWidgets.QAbstractItemView.SingleSelection)
+        for i, w in enumerate(widths):
+            self.setColumnWidth(i, w)
+        self.header().setStretchLastSection(True)
+        self.header().sectionClicked.connect(self._sort_by)
+        self.header().filter_requested.connect(self._open_filter)
+        self.setStyleSheet(
+            "QTreeView::item { padding: 4px 3px; border-right: 1px solid #b4b8c2; }"
+            "QTreeView::item:selected { background-color: #3d7bd9; color: white; }")
+        self.itemSelectionChanged.connect(self.selection_changed)
 
-    def __init__(self, master):
-        super().__init__(master)
-        self._css = self._build_css(_screen_dpi(self) / 96.0)
-        self.html = None
-        if HtmlFrame is not None:
-            try:
-                self.html = HtmlFrame(self, messages_enabled=False,
-                                      vertical_scrollbar=True)
-            except Exception:           # noqa: BLE001 — e.g. TclError/OSError: no Tkhtml
-                self.html = None
-        if self.html is not None:
-            self.html.pack(fill="both", expand=True)
-        else:
-            self.text = self._build_text_fallback(_screen_dpi(self) / 96.0)
-
-    def _build_text_fallback(self, s):
-        """A read-only monospace ScrolledText with heading tags (the no-Tkhtml view)."""
-        px = lambda v: max(6, round(v * s))     # noqa: E731 — DPI-scaled pt
-        txt = scrolledtext.ScrolledText(
-            self, wrap="none", font=("Consolas", px(10)),
-            background="#ffffff", foreground="#222222", borderwidth=0)
-        txt.pack(fill="both", expand=True)
-        txt.tag_configure("h1", font=("Segoe UI", px(16), "bold"), foreground="#12325a",
-                          spacing1=px(8), spacing3=px(4))
-        txt.tag_configure("h2", font=("Segoe UI", px(13), "bold"), foreground="#1a3d6d",
-                          spacing1=px(6), spacing3=px(3))
-        txt.tag_configure("h3", font=("Segoe UI", px(11), "bold"), foreground="#26456e",
-                          spacing1=px(4))
-        txt.configure(state="disabled")
-        return txt
-
-    def _render_text(self, md):
-        """Insert raw markdown, tagging `#`/`##`/`###` lines (heading markers stripped)."""
-        self.text.configure(state="normal")
-        self.text.delete("1.0", "end")
-        for line in (md or "").splitlines():
-            stripped = line.lstrip("#")
-            level = len(line) - len(stripped)
-            if 1 <= level <= 3 and stripped.startswith(" "):
-                self.text.insert("end", stripped.strip() + "\n", f"h{level}")
-            else:
-                self.text.insert("end", line + "\n")
-        self.text.configure(state="disabled")
-        self.text.yview_moveto(0.0)
+    # --- data ---
+    def filter_active(self, col):
+        return self._filters.get(col) is not None
 
     @staticmethod
-    def _build_css(s):
-        px = lambda v: max(1, round(v * s))   # noqa: E731 — DPI-scaled px
-        return f"""
-        body {{ font-family:'Segoe UI',sans-serif; font-size:{px(14)}px;
-                color:#222; margin:{px(10)}px; }}
-        h1 {{ color:#12325a; font-size:{px(24)}px;
-              border-bottom:2px solid #d0d5dd; padding-bottom:{px(4)}px; }}
-        h2 {{ color:#1a3d6d; font-size:{px(19)}px; margin-top:{px(16)}px; }}
-        h3 {{ color:#26456e; font-size:{px(16)}px; }}
-        code {{ background:#eef0f4; font-family:Consolas,monospace;
-                font-size:{px(13)}px; padding:1px 3px; }}
-        pre {{ background:#f5f6f8; padding:{px(8)}px; border:1px solid #e2e5ea; }}
-        pre code {{ background:none; }}
-        table {{ border-collapse:collapse; margin:{px(8)}px 0; }}
-        th,td {{ border:1px solid #c8ccd4; padding:{px(3)}px {px(8)}px;
-                 text-align:left; }}
-        th {{ background:#eef2f8; color:#12325a; }}
-        a {{ color:#2158c6; }}
-        """
+    def _cells(text, values):
+        return [text] + list(values)
+
+    def set_rows(self, rows):
+        self._natural = list(rows)
+        self._apply_sort()
+        self._render()
+
+    @staticmethod
+    def _sort_key(val):
+        s = str(val)
+        try:
+            return (0, float(s))     # numbers sort numerically, before text
+        except ValueError:
+            return (1, s.lower())
+
+    def _apply_sort(self):
+        rows = list(self._natural)
+        if self._sort:
+            col, desc = self._sort
+            rows.sort(key=lambda r: self._sort_key(self._cells(r[1], r[2])[col]),
+                      reverse=desc)
+        self._rows = rows
+
+    def _sort_by(self, col):
+        # Three-state cycle: unsorted -> ascending -> descending -> unsorted.
+        if not self._sort or self._sort[0] != col:
+            self._sort = (col, False)
+        elif self._sort[1] is False:
+            self._sort = (col, True)
+        else:
+            self._sort = None
+        self._apply_sort()
+        self._render()
+
+    def _passes(self, text, values):
+        cells = self._cells(text, values)
+        for col, allowed in self._filters.items():
+            if allowed is not None and str(cells[col]) not in allowed:
+                return False
+        return True
+
+    def _render(self):
+        sel = set(self.selected_iids())
+        self.blockSignals(True)
+        try:
+            self.clear()
+            self._items = {}
+            for iid, text, values in self._rows:
+                if not self._passes(text, values):
+                    continue
+                cells = [str(c) for c in self._cells(text, values)]
+                item = QtWidgets.QTreeWidgetItem(cells)
+                item.setData(0, Qt.UserRole, iid)
+                for c in self._tooltip_cols:
+                    if cells[c]:
+                        item.setToolTip(c, cells[c])
+                self.addTopLevelItem(item)
+                self._items[iid] = item
+            for iid in sel:
+                if iid in self._items:
+                    self._items[iid].setSelected(True)
+        finally:
+            self.blockSignals(False)
+        hdr = self.header()
+        if self._sort:
+            hdr.setSortIndicatorShown(True)
+            hdr.setSortIndicator(self._sort[0],
+                                 Qt.DescendingOrder if self._sort[1] else Qt.AscendingOrder)
+        else:
+            hdr.setSortIndicatorShown(False)
+        hdr.viewport().update()
+
+    def selected_iids(self):
+        return [it.data(0, Qt.UserRole) for it in self.selectedItems()]
+
+    def selected_iid(self):
+        s = self.selected_iids()
+        return s[0] if s else None
+
+    def exists(self, iid):
+        return iid in self._items
+
+    def select(self, iid):
+        it = self._items.get(iid)
+        if it is None:
+            return
+        self.clearSelection()
+        it.setSelected(True)
+        self.setCurrentItem(it)
+        self.scrollToItem(it)
+
+    # --- filter popup ---
+    def _open_filter(self, col):
+        vals, seen = [], set()
+        for _iid, text, values in self._rows:
+            s = str(self._cells(text, values)[col])
+            if s not in seen:
+                seen.add(s)
+                vals.append(s)
+        vals.sort()
+        current = self._filters.get(col)
+        win = QtWidgets.QDialog(self)
+        win.setWindowTitle(f"Filter: {self._headers[col]}")
+        win.setAttribute(Qt.WA_DeleteOnClose, True)
+        lay = QtWidgets.QVBoxLayout(win)
+        lst = QtWidgets.QListWidget()
+        for v in vals:
+            it = QtWidgets.QListWidgetItem(v if v != "" else "(blank)")
+            it.setData(Qt.UserRole, v)
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Checked if (current is None or v in current)
+                             else Qt.Unchecked)
+            lst.addItem(it)
+        lay.addWidget(lst, 1)
+
+        def apply_live(*_a):
+            # Live: the table updates the instant a value is ticked/unticked.
+            chosen = {lst.item(i).data(Qt.UserRole) for i in range(lst.count())
+                      if lst.item(i).checkState() == Qt.Checked}
+            if len(chosen) == len(vals):
+                self._filters.pop(col, None)    # everything shown = no filter
+            else:
+                self._filters[col] = chosen
+            self._render()
+
+        def set_all(state):
+            lst.blockSignals(True)
+            for i in range(lst.count()):
+                lst.item(i).setCheckState(Qt.Checked if state else Qt.Unchecked)
+            lst.blockSignals(False)
+            apply_live()
+
+        lst.itemChanged.connect(apply_live)
+        bar = QtWidgets.QHBoxLayout()
+        for text, fn in (("All", lambda: set_all(True)), ("None", lambda: set_all(False))):
+            b = QtWidgets.QPushButton(text)
+            b.clicked.connect(fn)
+            bar.addWidget(b)
+        bar.addStretch(1)
+        close = QtWidgets.QPushButton("Close")
+        close.clicked.connect(win.close)
+        bar.addWidget(close)
+        lay.addLayout(bar)
+        win.resize(260, 340)
+        win.move(QtGui.QCursor.pos())
+        win.show()
+
+
+# ---------------------------------------------------------------------------
+# Markdown viewer — python-markdown -> HTML -> QTextBrowser
+# ---------------------------------------------------------------------------
+
+class _MarkdownView(QtWidgets.QTextBrowser):
+    """Renders the calibration report.md as HTML (headings / tables / code
+    blocks / links) on a white page."""
+
+    CSS = """
+        body { font-family:'Segoe UI',sans-serif; font-size:14px; color:#222; }
+        h1 { color:#12325a; font-size:24px; }
+        h2 { color:#1a3d6d; font-size:19px; margin-top:16px; }
+        h3 { color:#26456e; font-size:16px; }
+        code { background-color:#eef0f4; font-family:Consolas,monospace; font-size:13px; }
+        pre { background-color:#f5f6f8; font-family:Consolas,monospace; font-size:13px; }
+        table { border-collapse:collapse; margin-top:8px; margin-bottom:8px; }
+        th, td { border:1px solid #c8ccd4; padding:3px 8px; }
+        th { background-color:#eef2f8; color:#12325a; }
+        a { color:#2158c6; }
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setOpenExternalLinks(True)
+        self.setStyleSheet("QTextBrowser { background-color: white; color: #222222; }")
+        self.document().setDefaultStyleSheet(self.CSS)
+        self.document().setDocumentMargin(10)
 
     def render(self, md):
-        if self.html is None:
-            self._render_text(md)
-            return
-        body = markdown.markdown(
-            md or "", extensions=["tables", "fenced_code", "sane_lists"])
-        self.html.load_html(
-            f"<html><head><style>{self._css}</style></head>"
-            f"<body>{body}</body></html>")
+        body = markdown.markdown(md or "", extensions=["tables", "fenced_code",
+                                                       "sane_lists"])
+        # Qt's rich text ignores CSS `border` on table cells unless the table
+        # carries the border attributes itself.
+        body = body.replace("<table>", '<table border="1" cellspacing="0" '
+                                       'cellpadding="4" style="border-color:#c8ccd4">')
+        self.setHtml(f"<html><body>{body}</body></html>")
+        self.verticalScrollBar().setValue(0)
 
 
 # ---------------------------------------------------------------------------
@@ -304,7 +405,7 @@ class _MarkdownView(ttk.Frame):
 class Job:
     """One queued run of a config file. Normally a SAVED config; a `temp` one-off
     points at a throwaway file (deleted when the job is cleared / the app closes).
-    The scrolled Text is the only output buffer — stdout is appended to it verbatim."""
+    The text pane is the only output buffer — stdout is appended to it verbatim."""
 
     def __init__(self, job_id, config_path, kind, method, name=None, temp=False,
                  comment=""):
@@ -315,11 +416,11 @@ class Job:
         self.method = method
         self.comment = comment
         self.temp = temp           # throwaway one-off config -> delete when cleared
-        self.state = "pending"     # pending|running|stopping|done|failed|stopped
+        self.state = "pending"     # pending|running|paused|stopping|done|failed|stopped
         self.popen = None
         self.q = queue.Queue()
         self.eof = False
-        self.text = None           # ScrolledText, created when the row is added
+        self.text = None           # QPlainTextEdit, created when the row is added
         self.session_dir = None
         self.start_time = None
 
@@ -328,22 +429,18 @@ class Job:
 # Manager window
 # ---------------------------------------------------------------------------
 
-class CalibManagerUI(tk.Tk):
+class CalibManagerUI(QtWidgets.QMainWindow):
     def __init__(self, adapter, script_path, configs_dir):
         super().__init__()
-        _apply_dpi_scaling(self)   # crisp fonts on 4K/scaled Windows displays
-        self._setup_table_style()
         self.adapter = adapter
         self.script_path = Path(script_path).resolve()
         self.configs_dir = Path(configs_dir)
         self.calib_dir = Path(adapter.calib_dir)
         self.kinds = list(adapter.evaluators)
 
-        self.title(f"Calibration manager — {self.script_path.parent.parent.name}")
-        # At least 2x the old 1200x780 default, clamped to the screen (minus a
-        # small margin for the taskbar / window chrome).
-        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
-        self.geometry(f"{min(2400, sw - 60)}x{min(1560, sh - 100)}")
+        self.setWindowTitle(f"Calibration manager — {self.script_path.parent.parent.name}")
+        avail = QtGui.QGuiApplication.primaryScreen().availableGeometry()
+        self.resize(min(1600, avail.width() - 40), min(1000, avail.height() - 60))
 
         # queue state
         self.jobs = {}             # id -> Job
@@ -351,42 +448,30 @@ class CalibManagerUI(tk.Tk):
         self.pending = []          # [Job]
         self.running = set()       # {Job}
         self.paused = False
-        self.max_parallel = tk.IntVar(value=2)
-        self._shown_text = None
 
         # editor state
         self.current_config_path = None
-        self.param_rows = {}       # name -> {sel, lo, hi, step}
+        self.param_rows = {}       # name -> table row index
         self.param_defaults = {}   # name -> spec dict from the registry
-        self.hyper_vars = {}
-        self.tol_vars = {}
+        self.hyper_edits = {}
+        self.tol_edits = {}
 
         self._roll_ids = self._discover_roll_ids()
 
-        # Funnel icons for the header filter affordance (grey = filterable, blue =
-        # a filter is active). Kept as attributes so Tk doesn't GC them to blank.
-        self._funnel_dim = self._make_funnel("#9aa0aa")
-        self._funnel_on = self._make_funnel("#2d6cdf")
-
-        nb = ttk.Notebook(self)
+        nb = QtWidgets.QTabWidget()
         self.nb = nb
-        nb.pack(fill="both", expand=True)
+        self.setCentralWidget(nb)
         self._build_config_tab(nb)
         self._build_queue_tab(nb)
         self._build_results_tab(nb)
-        # A tree on a hidden tab has no geometry yet (bbox empty), so redraw the
-        # column lines when its tab is first shown.
-        nb.bind("<<NotebookTabChanged>>", lambda e: (
-            self._redraw_lines(self.lib_tree),
-            self._redraw_lines(self.queue_tree),
-            self._redraw_lines(self.res_tree)))
 
         self._refresh_library()
         self._new_config()
         self._refresh_results()
 
-        self.protocol("WM_DELETE_WINDOW", self._on_close)
-        self.after(150, self._pump)
+        self._pump_timer = QtCore.QTimer(self)
+        self._pump_timer.timeout.connect(self._pump)
+        self._pump_timer.start(150)
 
     # -- discovery ---------------------------------------------------------
     def _discover_roll_ids(self):
@@ -395,335 +480,6 @@ class CalibManagerUI(tk.Tk):
         except Exception as ex:   # noqa: BLE001 — discovery is best-effort
             print(f"roll discovery failed: {ex}")
             return []
-
-    # -- table styling -----------------------------------------------------
-    def _setup_table_style(self):
-        """Taller rows (space between lines) + column separator lines in the
-        tables. The native Windows ttk theme draws no gridlines, so switch to the
-        'default' theme (same choice as the debug UI), which renders 1px column
-        lines; row striping adds horizontal separation."""
-        factor = _screen_dpi(self) / 96.0
-        self._row_h = max(20, int(round(28 * factor)))
-        style = ttk.Style()
-        try:
-            style.theme_use("default")
-        except tk.TclError:
-            pass
-        style.configure("Treeview", rowheight=self._row_h,
-                        borderwidth=1, relief="solid")
-        style.configure("Treeview.Heading", relief="groove", borderwidth=1,
-                        padding=4)
-        # Heading background so the overlaid funnel buttons blend into the header.
-        self._heading_bg = style.lookup("Treeview.Heading", "background") or "#d9d9d9"
-
-    def _config_stripes(self, tree):
-        tree.tag_configure("oddrow", background="#eef1f6")
-        tree.tag_configure("evenrow", background="#ffffff")
-
-    def _add_column_lines(self, tree, color="#b4b8c2"):
-        """ttk.Treeview draws no vertical body separators in any stock theme, so
-        overlay a 1px line at each column's real left edge (from `bbox`, so it
-        tracks column stretch / resize / heading drags). Redrawn on resize, after
-        a column drag, and whenever the table is repopulated (via
-        `tree._col_line_redraw`)."""
-        tree._sep_lines = []
-
-        def redraw(_=None):
-            for f in tree._sep_lines:
-                f.destroy()
-            tree._sep_lines = []
-            items = tree.get_children()
-            if not items:
-                return
-            first = items[0]
-            for col in tree["columns"]:      # left edge of every data column
-                bb = tree.bbox(first, col)
-                if not bb:
-                    continue
-                line = tk.Frame(tree, width=1, background=color)
-                line.place(x=bb[0], y=0, relheight=1.0)
-                tree._sep_lines.append(line)
-            self._position_header_funnels(tree, first)
-
-        tree._col_line_redraw = redraw
-        tree.bind("<Configure>", lambda e: tree.after_idle(redraw), add="+")
-        tree.bind("<ButtonRelease-1>", lambda e: tree.after_idle(redraw), add="+")
-        tree.after(200, redraw)
-
-    def _redraw_lines(self, tree):
-        fn = getattr(tree, "_col_line_redraw", None)
-        if fn:
-            tree.after_idle(fn)
-
-    def _attach_cell_tooltip(self, tree, column):
-        """Show the FULL value of `column` for the hovered row in a tooltip (the
-        visible cell is narrow, so long comments are otherwise truncated)."""
-        tree._celltip = {"win": None, "row": None}
-        tree.bind("<Motion>",
-                  lambda e: self._cell_tooltip_motion(tree, column, e), add="+")
-        tree.bind("<Leave>", lambda e: self._cell_tooltip_hide(tree), add="+")
-
-    def _cell_tooltip_hide(self, tree):
-        st = tree._celltip
-        if st["win"]:
-            st["win"].destroy()
-        st["win"], st["row"] = None, None
-
-    def _cell_tooltip_motion(self, tree, column, e):
-        st = tree._celltip
-        row = tree.identify_row(e.y)
-        cols = tuple(tree["columns"])
-        colid = tree.identify_column(e.x)
-        ok = (row and tree.identify_region(e.x, e.y) == "cell"
-              and colid[1:].isdigit() and 0 <= int(colid[1:]) - 1 < len(cols)
-              and cols[int(colid[1:]) - 1] == column)
-        if not ok:
-            self._cell_tooltip_hide(tree)
-            return
-        text = tree.set(row, column)
-        if not text:
-            self._cell_tooltip_hide(tree)
-            return
-        pos = f"+{e.x_root + 16}+{e.y_root + 14}"
-        if st["row"] == row and st["win"]:
-            st["win"].wm_geometry(pos)
-            return
-        self._cell_tooltip_hide(tree)
-        st["row"] = row
-        w = tk.Toplevel(tree)
-        w.wm_overrideredirect(True)
-        w.wm_geometry(pos)
-        tk.Label(w, text=text, justify="left", background="#ffffe0",
-                 relief="solid", borderwidth=1, wraplength=560).pack()
-        st["win"] = w
-
-    def _position_header_funnels(self, tree, first=None):
-        """Place a clickable funnel button at each column's header right edge (the
-        filter affordance). Persistent widgets repositioned on every line redraw so
-        they track resize / column drags / repopulation; blue when a filter is
-        active on that column."""
-        if first is None:
-            kids = tree.get_children()
-            first = kids[0] if kids else None
-        if first is None:
-            return
-        if not hasattr(tree, "_hdr_btns"):
-            tree._hdr_btns = {}
-        cols = tuple(tree["columns"])
-        anchor = cols[0] if cols else "#0"
-        b0 = tree.bbox(first, anchor)
-        hdr_h = b0[1] if b0 else 20
-
-        def right_edge(col):
-            if col == "#0":
-                nb = tree.bbox(first, cols[0]) if cols else None
-                return nb[0] if nb else None
-            bb = tree.bbox(first, col)
-            return (bb[0] + bb[2]) if bb else None
-
-        for col in ("#0",) + cols:
-            right = right_edge(col)
-            if right is None:
-                continue
-            btn = tree._hdr_btns.get(col)
-            if btn is None:
-                btn = tk.Label(tree, cursor="hand2", borderwidth=0, padx=4, pady=3,
-                               background=self._heading_bg)
-                btn.bind("<Button-1>",
-                         lambda e, c=col, t=tree: (self._open_filter(t, c), "break")[1])
-                tree._hdr_btns[col] = btn
-            active = tree._filters.get(col) is not None
-            btn.configure(image=(self._funnel_on if active else self._funnel_dim))
-            btn.update_idletasks()
-            bw, bh = btn.winfo_reqwidth(), btn.winfo_reqheight()
-            # Never let the button spill out of the (short) header row.
-            ph = min(bh, max(1, hdr_h - 2))
-            btn.place(x=max(0, right - bw - 1), y=max(0, (hdr_h - ph) // 2),
-                      height=ph)
-
-    # -- sortable + filterable columns -------------------------------------
-    def _make_funnel(self, color):
-        """A funnel (filter) icon as a transparent PhotoImage. A transparent MARGIN
-        is baked in (the whole label is clickable), and it DPI-scales up, so it is
-        an easy click target regardless of tk's padding quirks."""
-        pat = ["1111111111111",
-               "0111111111110",
-               "0011111111100",
-               "0001111111000",
-               "0000111110000",
-               "0000011100000",
-               "0000011100000",
-               "0000011100000",
-               "0000011100000",
-               "0000011100000"]
-        # Wide transparent side margins grow the hit area WITHOUT making the icon
-        # taller than the (short) header row; keep vertical margin minimal.
-        mx, my = 7, 1
-        w, h = len(pat[0]), len(pat)
-        img = tk.PhotoImage(width=w + 2 * mx, height=h + 2 * my)
-        for y, row in enumerate(pat):
-            for x, ch in enumerate(row):
-                if ch == "1":
-                    img.put(color, (x + mx, y + my))
-        scale = 2 if _screen_dpi(self) >= 140 else 1
-        return img.zoom(scale) if scale > 1 else img
-
-    def _setup_filterable(self, tree):
-        """Left-click a header to SORT by it (toggles asc/desc); right-click to open
-        a distinct-value FILTER. The tree is data-driven: `_set_rows` holds the
-        master rows, `_render_rows` shows those passing the active filters in the
-        current sort order. A funnel icon marks the filter affordance."""
-        tree._filters = {}        # col -> set(allowed str values); absent = show all
-        tree._rows = []           # master data: [(iid, text, values_tuple)]
-        tree._sort = None         # (col, descending) or None
-        tree._heading_base = {}
-        for col in ("#0",) + tuple(tree["columns"]):
-            tree._heading_base[col] = tree.heading(col, "text")
-            tree.heading(col, command=lambda c=col, t=tree: self._sort_by(t, c))
-        tree.bind("<Button-3>", lambda e, t=tree: self._on_header_rclick(t, e))
-        self._update_headings(tree)
-
-    def _update_headings(self, tree):
-        """Heading text carries the 3-state sort arrow (▲ asc / ▼ desc / none). The
-        clickable funnel filter icon is a separate overlaid button (see
-        `_position_header_funnels`)."""
-        srt = getattr(tree, "_sort", None)
-        for col, base in tree._heading_base.items():
-            arrow = ""
-            if srt and srt[0] == col:
-                arrow = " ▼" if srt[1] else " ▲"
-            tree.heading(col, text=base + arrow)
-
-    @staticmethod
-    def _sort_key(val):
-        s = str(val)
-        try:
-            return (0, float(s))     # numbers sort numerically, before text
-        except ValueError:
-            return (1, s.lower())
-
-    def _apply_sort(self, tree):
-        """Rebuild the working rows from the NATURAL order, then apply the current
-        sort (if any) — so cycling sort OFF restores the original row order."""
-        rows = list(getattr(tree, "_rows_natural", tree._rows))
-        srt = getattr(tree, "_sort", None)
-        if srt:
-            col, desc = srt
-            rows.sort(
-                key=lambda r: self._sort_key(self._cell_value(tree, col, r[1], r[2])),
-                reverse=desc)
-        tree._rows = rows
-
-    def _sort_by(self, tree, col):
-        # Three-state cycle: unsorted -> ascending -> descending -> unsorted.
-        srt = getattr(tree, "_sort", None)
-        if not srt or srt[0] != col:
-            tree._sort = (col, False)       # asc
-        elif srt[1] is False:
-            tree._sort = (col, True)        # desc
-        else:
-            tree._sort = None               # back to natural order
-        self._apply_sort(tree)
-        self._render_rows(tree)
-
-    def _on_header_rclick(self, tree, event):
-        if tree.identify_region(event.x, event.y) != "heading":
-            return
-        colid = tree.identify_column(event.x)   # '#0', '#1', ...
-        if colid == "#0":
-            col = "#0"
-        else:
-            cols = tuple(tree["columns"])
-            idx = int(colid[1:]) - 1
-            col = cols[idx] if 0 <= idx < len(cols) else None
-        if col is not None:
-            self._open_filter(tree, col)
-
-    @staticmethod
-    def _cell_value(tree, col, text, values):
-        if col == "#0":
-            return text
-        cols = tuple(tree["columns"])
-        return values[cols.index(col)] if col in cols else ""
-
-    def _set_rows(self, tree, rows):
-        tree._rows_natural = list(rows)   # the order the data was provided in
-        self._apply_sort(tree)            # keep the active sort across repopulates
-        self._render_rows(tree)
-
-    def _row_passes(self, tree, text, values):
-        for col, allowed in tree._filters.items():
-            if allowed is not None and str(
-                    self._cell_value(tree, col, text, values)) not in allowed:
-                return False
-        return True
-
-    def _render_rows(self, tree):
-        sel = set(tree.selection())
-        tree.delete(*tree.get_children())
-        i = 0
-        for iid, text, values in tree._rows:
-            if not self._row_passes(tree, text, values):
-                continue
-            tree.insert("", "end", iid=iid, text=text, values=values,
-                        tags=self._stripe(i))
-            i += 1
-        keep = [s for s in sel if tree.exists(s)]
-        if keep:
-            tree.selection_set(keep)
-        self._update_headings(tree)
-        self._redraw_lines(tree)
-
-    def _open_filter(self, tree, col):
-        vals, seen = [], set()
-        for iid, text, values in tree._rows:
-            s = str(self._cell_value(tree, col, text, values))
-            if s not in seen:
-                seen.add(s)
-                vals.append(s)
-        vals.sort()
-        current = tree._filters.get(col)
-        win = tk.Toplevel(self)
-        win.title(f"Filter: {tree._heading_base.get(col, col)}")
-        win.transient(self)
-        win.geometry(f"240x320+{self.winfo_pointerx()}+{self.winfo_pointery()}")
-        checks = {}
-
-        def apply_live():
-            # Live: the table updates the instant a value is ticked/unticked.
-            chosen = {v for v, var in checks.items() if var.get()}
-            if len(chosen) == len(vals):
-                tree._filters.pop(col, None)   # everything shown = no filter
-            else:
-                tree._filters[col] = chosen
-            self._render_rows(tree)
-
-        def set_all(state):
-            for var in checks.values():
-                var.set(state)
-            apply_live()
-
-        # Button bar pinned to the BOTTOM first, so a tall value list (its own
-        # scroll) can never starve/hide these controls.
-        bar = ttk.Frame(win)
-        bar.pack(side="bottom", fill="x", padx=6, pady=4)
-        ttk.Button(bar, text="All", width=5,
-                   command=lambda: set_all(True)).pack(side="left")
-        ttk.Button(bar, text="None", width=5,
-                   command=lambda: set_all(False)).pack(side="left")
-        ttk.Button(bar, text="Close", command=win.destroy).pack(side="right")
-
-        box = _Scrollable(win)
-        box.pack(fill="both", expand=True, padx=6, pady=4)
-        for v in vals:
-            var = tk.BooleanVar(value=(current is None or v in current))
-            checks[v] = var
-            ttk.Checkbutton(box.inner, text=(v if v != "" else "(blank)"),
-                            variable=var, command=apply_live).pack(anchor="w")
-
-    @staticmethod
-    def _stripe(i):
-        return ("evenrow",) if i % 2 == 0 else ("oddrow",)
 
     def _doc_for(self, name):
         base = name.split("[")[0]
@@ -739,259 +495,284 @@ class CalibManagerUI(tk.Tk):
             lo, hi = spec.get("range", [0.0, 1.0])
             return (lo + hi) / 2.0
 
+    @staticmethod
+    def _error(title, text):
+        QtWidgets.QMessageBox.critical(None, title, str(text))
+
     # =====================================================================
     # Config tab
     # =====================================================================
     def _build_config_tab(self, nb):
-        tab = ttk.Frame(nb)
-        nb.add(tab, text="Configs")
-        pw = ttk.PanedWindow(tab, orient="horizontal")
-        pw.pack(fill="both", expand=True)
+        pw = QtWidgets.QSplitter(Qt.Horizontal)
+        nb.addTab(pw, "Configs")
 
         # -- library --------------------------------------------------------
-        left = ttk.Frame(pw)
-        pw.add(left, weight=1)
-        ttk.Label(left, text="Config library", font=("", 10, "bold")).pack(anchor="w")
-        ttk.Label(left, text="header: sort (asc/desc/off) · funnel ⧩ or right-click: filter",
-                  foreground="#777").pack(anchor="w")
-        # Buttons pinned to the bottom BEFORE the tree, so a short window starves
-        # the (scrollable) tree instead of hiding these buttons.
-        libbtns = ttk.Frame(left)
-        libbtns.pack(side="bottom", fill="x", pady=4)
-        ttk.Button(libbtns, text="New", command=self._new_config).pack(side="left")
-        ttk.Button(libbtns, text="Duplicate", command=self._duplicate_selected_config).pack(side="left")
-        ttk.Button(libbtns, text="Delete", command=self._delete_selected_config).pack(side="left")
+        left = QtWidgets.QWidget()
+        ll = QtWidgets.QVBoxLayout(left)
+        ll.addWidget(_bold("Config library"))
+        ll.addWidget(_hint(FILTER_HINT))
         # Selecting a config loads it into the editor (no Edit button needed); the
         # editor's single "Enqueue ▶" queues it (saved as-is, or a one-off if tweaked).
-        self.lib_tree = ttk.Treeview(left, columns=("kind", "method"),
-                                     show="tree headings", height=20)
-        self.lib_tree.heading("#0", text="file")
-        self.lib_tree.heading("kind", text="kind")
-        self.lib_tree.heading("method", text="method")
-        self.lib_tree.column("#0", width=200)
-        self.lib_tree.column("kind", width=80)
-        self.lib_tree.column("method", width=120)
-        self._config_stripes(self.lib_tree)
-        self._add_column_lines(self.lib_tree)
-        self._setup_filterable(self.lib_tree)
-        self.lib_tree.pack(fill="both", expand=True)
-        self.lib_tree.bind("<<TreeviewSelect>>", lambda e: self._edit_selected_config())
+        self.lib_tree = FilterTable(["file", "kind", "method"], [220, 90, 130])
+        self.lib_tree.selection_changed.connect(self._edit_selected_config)
+        ll.addWidget(self.lib_tree, 1)
+        libbtns = QtWidgets.QHBoxLayout()
+        for text, fn in (("New", self._new_config),
+                         ("Duplicate", self._duplicate_selected_config),
+                         ("Delete", self._delete_selected_config)):
+            b = QtWidgets.QPushButton(text)
+            b.clicked.connect(fn)
+            libbtns.addWidget(b)
+        libbtns.addStretch(1)
+        ll.addLayout(libbtns)
+        pw.addWidget(left)
 
         # -- editor ---------------------------------------------------------
-        right = ttk.Frame(pw)
-        pw.add(right, weight=3)
-        # The editor is NOT wrapped in an outer scroll: the fixed controls sit at
-        # the top, the action bar is pinned to the bottom, and the params table
-        # (which has its OWN inner scroll) expands to fill the middle — so a tall
-        # window shows no dead grey space below the editor.
-        body = ttk.Frame(right)
-        body.pack(fill="both", expand=True)
+        right = QtWidgets.QWidget()
+        body = QtWidgets.QVBoxLayout(right)
+        pw.addWidget(right)
+        pw.setStretchFactor(0, 1)
+        pw.setStretchFactor(1, 3)
+        pw.setSizes([480, 1120])
 
-        # Action bar FIRST, pinned to the bottom, so a short window starves the
-        # expandable params table (it has its own scroll) instead of these buttons.
-        act = ttk.Frame(body)
-        act.pack(side="bottom", fill="x", pady=6)
-        ttk.Button(act, text="Save", command=self._save).pack(side="left")
-        ttk.Button(act, text="Save As…", command=self._save_as).pack(side="left")
-        enq = ttk.Button(act, text="Enqueue ▶", command=self._enqueue_editor)
-        enq.pack(side="left", padx=8)
-        _Tip(enq, "Unchanged saved config → queued as-is (reproducible). Unsaved "
-                  "edits → a one-off run (NOT saved to the library).")
-        self.editor_path_lbl = ttk.Label(act, text="(unsaved)", foreground="#555")
-        self.editor_path_lbl.pack(side="left", padx=8)
-
-        top = ttk.Frame(body)
-        top.pack(fill="x", pady=2)
-        ttk.Label(top, text="kind").grid(row=0, column=0, sticky="w")
-        self.kind_var = tk.StringVar(value=self.kinds[0])
-        kind_cb = ttk.Combobox(top, textvariable=self.kind_var, values=self.kinds,
-                               state="readonly", width=16)
-        kind_cb.grid(row=0, column=1, sticky="w", padx=4)
-        kind_cb.bind("<<ComboboxSelected>>", lambda e: self._on_kind_selected())
-        self.metric_lbl = ttk.Label(top, text="", foreground="#555")
-        self.metric_lbl.grid(row=0, column=2, sticky="w", padx=8)
-
-        ttk.Label(top, text="method").grid(row=1, column=0, sticky="w")
-        self.method_var = tk.StringVar(value="none")
-        method_cb = ttk.Combobox(top, textvariable=self.method_var, values=METHODS,
-                                 state="readonly", width=16)
-        method_cb.grid(row=1, column=1, sticky="w", padx=4)
-        method_cb.bind("<<ComboboxSelected>>", lambda e: self._rebuild_hyper())
-
-        ttk.Label(top, text="comment").grid(row=2, column=0, sticky="w")
-        self.comment_var = tk.StringVar()
-        ttk.Entry(top, textvariable=self.comment_var, width=60).grid(
-            row=2, column=1, columnspan=2, sticky="we", padx=4)
+        top = QtWidgets.QGridLayout()
+        top.addWidget(QtWidgets.QLabel("kind"), 0, 0)
+        self.kind_cb = QtWidgets.QComboBox()
+        self.kind_cb.addItems(self.kinds)
+        self.kind_cb.activated.connect(lambda _i: self._on_kind_selected())
+        top.addWidget(self.kind_cb, 0, 1)
+        self.metric_lbl = _hint("")
+        top.addWidget(self.metric_lbl, 0, 2)
+        top.addWidget(QtWidgets.QLabel("method"), 1, 0)
+        self.method_cb = QtWidgets.QComboBox()
+        self.method_cb.addItems(METHODS)
+        self.method_cb.activated.connect(lambda _i: self._rebuild_hyper())
+        top.addWidget(self.method_cb, 1, 1)
+        top.addWidget(QtWidgets.QLabel("comment"), 2, 0)
+        self.comment_edit = QtWidgets.QLineEdit()
+        top.addWidget(self.comment_edit, 2, 1, 1, 2)
+        top.setColumnStretch(2, 1)
+        body.addLayout(top)
 
         # method hyperparameters (rebuilt on method change)
-        hy = ttk.LabelFrame(body, text="method parameters")
-        hy.pack(fill="x", pady=4)
-        self.hyper_frame = ttk.Frame(hy)
-        self.hyper_frame.pack(fill="x")
+        hy = QtWidgets.QGroupBox("method parameters")
+        self.hyper_grid = QtWidgets.QGridLayout(hy)
+        body.addWidget(hy)
 
         # advanced fit toggles
-        adv = ttk.LabelFrame(body, text="advanced")
-        adv.pack(fill="x", pady=4)
-        self.pca_var = tk.BooleanVar()
-        self.cv_var = tk.BooleanVar()
-        self.cvfinal_var = tk.BooleanVar()
-        ttk.Checkbutton(adv, text="pca (curvature at optimum)",
-                        variable=self.pca_var).grid(row=0, column=0, sticky="w")
-        ttk.Checkbutton(adv, text="cross-validate (leave-one-roll-out)",
-                        variable=self.cv_var).grid(row=0, column=1, sticky="w")
-        ttk.Checkbutton(adv, text="cv final fit (adoptable preset)",
-                        variable=self.cvfinal_var).grid(row=0, column=2, sticky="w")
-        ttk.Label(adv, text="downsample").grid(row=1, column=0, sticky="w")
-        self.downsample_var = tk.StringVar()
-        ttk.Entry(adv, textvariable=self.downsample_var, width=8).grid(
-            row=1, column=1, sticky="w")
-        wlbl = ttk.Label(adv, text="num workers")
-        wlbl.grid(row=1, column=2, sticky="e")
-        self.workers_var = tk.StringVar()
-        we = ttk.Entry(adv, textvariable=self.workers_var, width=8)
-        we.grid(row=1, column=3, sticky="w", padx=(4, 0))
-        _Tip(we, "Parallel trial threads for random_search / cmaes / spsa "
-                 "(blank/0 = auto; 1 = serial). No effect for coordinate_descent.")
+        adv = QtWidgets.QGroupBox("advanced")
+        ag = QtWidgets.QGridLayout(adv)
+        self.pca_cb = QtWidgets.QCheckBox("pca (curvature at optimum)")
+        self.cv_cb = QtWidgets.QCheckBox("cross-validate (leave-one-roll-out)")
+        self.cvfinal_cb = QtWidgets.QCheckBox("cv final fit (adoptable preset)")
+        ag.addWidget(self.pca_cb, 0, 0)
+        ag.addWidget(self.cv_cb, 0, 1)
+        ag.addWidget(self.cvfinal_cb, 0, 2)
+        ag.addWidget(QtWidgets.QLabel("downsample"), 1, 0)
+        self.downsample_edit = QtWidgets.QLineEdit()
+        self.downsample_edit.setFixedWidth(80)
+        ag.addWidget(self.downsample_edit, 1, 1)
+        ag.addWidget(QtWidgets.QLabel("num workers"), 1, 2, Qt.AlignRight)
+        self.workers_edit = QtWidgets.QLineEdit()
+        self.workers_edit.setFixedWidth(80)
+        self.workers_edit.setToolTip(
+            "Parallel trial threads for random_search / cmaes / spsa "
+            "(blank/0 = auto; 1 = serial). No effect for coordinate_descent.")
+        ag.addWidget(self.workers_edit, 1, 3)
+        ag.setColumnStretch(4, 1)
+        body.addWidget(adv)
 
         # tolerances (kind-specific, rebuilt on kind change)
-        tolf = ttk.LabelFrame(body, text="tolerances")
-        tolf.pack(fill="x", pady=4)
-        self.tol_frame = ttk.Frame(tolf)
-        self.tol_frame.pack(fill="x")
+        tolf = QtWidgets.QGroupBox("tolerances")
+        self.tol_grid = QtWidgets.QGridLayout(tolf)
+        body.addWidget(tolf)
 
         # rolls
-        rollf = ttk.LabelFrame(body, text="rolls (none selected = all)")
-        rollf.pack(fill="x", pady=4)
-        self.roll_list = tk.Listbox(rollf, selectmode="extended", height=5,
-                                    exportselection=False)
-        for rid in self._roll_ids:
-            self.roll_list.insert("end", rid)
-        self.roll_list.pack(side="left", fill="x", expand=True)
-        rr = ttk.Frame(rollf)
-        rr.pack(side="left", fill="y", padx=6)
-        ttk.Label(rr, text="extra ids\n(comma/space)").pack(anchor="w")
-        self.roll_extra_var = tk.StringVar()
-        ttk.Entry(rr, textvariable=self.roll_extra_var, width=20).pack()
+        rollf = QtWidgets.QGroupBox("rolls (none selected = all)")
+        rl = QtWidgets.QHBoxLayout(rollf)
+        self.roll_list = QtWidgets.QListWidget()
+        self.roll_list.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
+        self.roll_list.addItems(self._roll_ids)
+        self.roll_list.setMaximumHeight(110)
+        rl.addWidget(self.roll_list, 1)
+        rr = QtWidgets.QVBoxLayout()
+        rr.addWidget(QtWidgets.QLabel("extra ids\n(comma/space)"))
+        self.roll_extra_edit = QtWidgets.QLineEdit()
+        rr.addWidget(self.roll_extra_edit)
+        rr.addStretch(1)
+        rl.addLayout(rr)
+        body.addWidget(rollf)
 
         # params
-        pf = ttk.LabelFrame(body, text="fittable params")
-        pf.pack(fill="both", expand=True, pady=4)
-        head = ttk.Frame(pf)
-        head.pack(fill="x")
-        self.all_params_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(head, text="fit ALL params of this kind",
-                        variable=self.all_params_var,
-                        command=self._on_all_toggle).pack(side="left")
-        ttk.Label(head, text="(else tick individual params below; edit lo/hi/step "
-                             "to override the registry range)",
-                  foreground="#555").pack(side="left", padx=6)
-        self.params_holder = ttk.Frame(pf)
-        self.params_holder.pack(fill="both", expand=True)
+        pf = QtWidgets.QGroupBox("fittable params")
+        pl = QtWidgets.QVBoxLayout(pf)
+        head = QtWidgets.QHBoxLayout()
+        self.all_params_cb = QtWidgets.QCheckBox("fit ALL params of this kind")
+        self.all_params_cb.setChecked(True)
+        self.all_params_cb.clicked.connect(lambda _c: self._on_all_toggle())
+        head.addWidget(self.all_params_cb)
+        head.addWidget(_hint("(else tick individual params below; edit lo/hi/step "
+                             "to override the registry range)"))
+        head.addStretch(1)
+        pl.addLayout(head)
+        self.params_table = QtWidgets.QTableWidget(0, 6)
+        self.params_table.setHorizontalHeaderLabels(
+            ["", "param", "default", "lo", "hi", "grid_step"])
+        self.params_table.verticalHeader().setVisible(False)
+        self.params_table.setAlternatingRowColors(True)
+        self.params_table.horizontalHeader().setSectionResizeMode(
+            1, QtWidgets.QHeaderView.Stretch)
+        for c, w in ((0, 28), (2, 90), (3, 90), (4, 90), (5, 90)):
+            self.params_table.setColumnWidth(c, w)
+        pl.addWidget(self.params_table, 1)
+        body.addWidget(pf, 1)
+
+        # Action bar pinned to the bottom (the params table absorbs the slack).
+        act = QtWidgets.QHBoxLayout()
+        save = QtWidgets.QPushButton("Save")
+        save.clicked.connect(self._save)
+        save_as = QtWidgets.QPushButton("Save As…")
+        save_as.clicked.connect(self._save_as)
+        enq = QtWidgets.QPushButton("Enqueue ▶")
+        enq.clicked.connect(self._enqueue_editor)
+        enq.setToolTip("Unchanged saved config → queued as-is (reproducible). Unsaved "
+                       "edits → a one-off run (NOT saved to the library).")
+        self.editor_path_lbl = _hint("(unsaved)")
+        for w in (save, save_as, enq):
+            act.addWidget(w)
+        act.addSpacing(8)
+        act.addWidget(self.editor_path_lbl, 1)
+        body.addLayout(act)
 
     # -- editor: kind/method/params rebuild --------------------------------
+    def _kind(self):
+        return self.kind_cb.currentText()
+
+    def _method(self):
+        return self.method_cb.currentText()
+
     def _on_kind_selected(self):
         self._rebuild_tolerances()
         self._rebuild_params()
-        self.metric_lbl.config(
-            text=self.adapter.metric_name.get(self.kind_var.get(), ""))
+        self.metric_lbl.setText(self.adapter.metric_name.get(self._kind(), ""))
+
+    @staticmethod
+    def _clear_grid(grid):
+        while grid.count():
+            item = grid.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
 
     def _rebuild_hyper(self):
-        for w in self.hyper_frame.winfo_children():
-            w.destroy()
-        self.hyper_vars = {}
-        params = METHOD_PARAMS.get(self.method_var.get(), [])
+        self._clear_grid(self.hyper_grid)
+        self.hyper_edits = {}
+        params = METHOD_PARAMS.get(self._method(), [])
         if not params:
-            ttk.Label(self.hyper_frame, text="(no method parameters)",
-                      foreground="#555").grid(row=0, column=0, sticky="w")
+            self.hyper_grid.addWidget(_hint("(no method parameters)"), 0, 0)
             return
         for i, (pname, _typ, default) in enumerate(params):
-            ttk.Label(self.hyper_frame, text=pname).grid(
-                row=i, column=0, sticky="w", padx=(0, 4))
-            var = tk.StringVar()
-            e = ttk.Entry(self.hyper_frame, textvariable=var, width=12)
-            e.grid(row=i, column=1, sticky="w")
+            self.hyper_grid.addWidget(QtWidgets.QLabel(pname), i, 0)
+            e = QtWidgets.QLineEdit()
+            e.setFixedWidth(110)
             if default is not None:
-                _Tip(e, f"runner default: {default}")
-            self.hyper_vars[pname] = var
+                e.setToolTip(f"runner default: {default}")
+            self.hyper_grid.addWidget(e, i, 1)
+            self.hyper_edits[pname] = e
+        self.hyper_grid.setColumnStretch(2, 1)
 
     def _rebuild_tolerances(self):
-        for w in self.tol_frame.winfo_children():
-            w.destroy()
-        self.tol_vars = {}
-        fields = TOLERANCE_FIELDS.get(self.kind_var.get(), [])
+        self._clear_grid(self.tol_grid)
+        self.tol_edits = {}
+        fields = TOLERANCE_FIELDS.get(self._kind(), [])
         if not fields:
-            ttk.Label(self.tol_frame, text="(none for this kind)",
-                      foreground="#555").grid(row=0, column=0, sticky="w")
+            self.tol_grid.addWidget(_hint("(none for this kind)"), 0, 0)
             return
         for i, (tname, _typ) in enumerate(fields):
-            ttk.Label(self.tol_frame, text=tname).grid(
-                row=i, column=0, sticky="w", padx=(0, 4))
-            var = tk.StringVar()
-            ttk.Entry(self.tol_frame, textvariable=var, width=12).grid(
-                row=i, column=1, sticky="w")
-            self.tol_vars[tname] = var
+            self.tol_grid.addWidget(QtWidgets.QLabel(tname), i, 0)
+            e = QtWidgets.QLineEdit()
+            e.setFixedWidth(110)
+            self.tol_grid.addWidget(e, i, 1)
+            self.tol_edits[tname] = e
+        self.tol_grid.setColumnStretch(2, 1)
 
     def _rebuild_params(self):
-        for w in self.params_holder.winfo_children():
-            w.destroy()
+        t = self.params_table
+        self.param_defaults = self.adapter.registry.fittable(self._kind())
+        names = sorted(self.param_defaults)
+        t.setRowCount(0)
+        t.setRowCount(len(names))
         self.param_rows = {}
-        self.param_defaults = self.adapter.registry.fittable(self.kind_var.get())
-        scroll = _Scrollable(self.params_holder)
-        scroll.pack(fill="both", expand=True)
-        grid = scroll.inner
-        for col, txt in enumerate(("param", "default", "lo", "hi", "grid_step")):
-            ttk.Label(grid, text=txt, font=("", 9, "bold")).grid(
-                row=0, column=col + 1, sticky="w", padx=2)
-        for i, name in enumerate(sorted(self.param_defaults), start=1):
+        ro = Qt.ItemIsSelectable | Qt.ItemIsEnabled
+        for i, name in enumerate(names):
             spec = self.param_defaults[name]
             lo, hi = spec.get("range", [0.0, 1.0])
             step = spec.get("grid_step", "")
-            sel = tk.BooleanVar()
-            ttk.Checkbutton(grid, variable=sel).grid(row=i, column=0)
-            lbl = ttk.Label(grid, text=name)
-            lbl.grid(row=i, column=1, sticky="w", padx=2)
-            _Tip(lbl, self._doc_for(name))
-            ttk.Label(grid, text=f"{self._default_value(name):g}",
-                      foreground="#357").grid(row=i, column=2, sticky="w", padx=2)
-            lo_v, hi_v, st_v = tk.StringVar(value=f"{lo:g}"), \
-                tk.StringVar(value=f"{hi:g}"), tk.StringVar(value=f"{step:g}")
-            ttk.Entry(grid, textvariable=lo_v, width=10).grid(row=i, column=3, padx=1)
-            ttk.Entry(grid, textvariable=hi_v, width=10).grid(row=i, column=4, padx=1)
-            ttk.Entry(grid, textvariable=st_v, width=10).grid(row=i, column=5, padx=1)
-            self.param_rows[name] = {"sel": sel, "lo": lo_v, "hi": hi_v, "step": st_v}
+            sel = QtWidgets.QTableWidgetItem()
+            sel.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
+            sel.setCheckState(Qt.Unchecked)
+            t.setItem(i, 0, sel)
+            nm = QtWidgets.QTableWidgetItem(name)
+            nm.setFlags(ro)
+            doc = self._doc_for(name)
+            if doc:
+                nm.setToolTip(doc)
+            t.setItem(i, 1, nm)
+            dv = QtWidgets.QTableWidgetItem(f"{self._default_value(name):g}")
+            dv.setFlags(ro)
+            dv.setForeground(QtGui.QBrush(QtGui.QColor("#335577")))
+            t.setItem(i, 2, dv)
+            for c, v in ((3, f"{lo:g}"), (4, f"{hi:g}"),
+                         (5, f"{step:g}" if step != "" else "")):
+                t.setItem(i, c, QtWidgets.QTableWidgetItem(v))
+            self.param_rows[name] = i
         self._update_params_enabled()
+
+    def _param_cell(self, name, col):
+        it = self.params_table.item(self.param_rows[name], col)
+        return it.text() if it is not None else ""
+
+    def _param_selected(self, name):
+        it = self.params_table.item(self.param_rows[name], 0)
+        return it is not None and it.checkState() == Qt.Checked
+
+    def _set_param_selected(self, name, on):
+        self.params_table.item(self.param_rows[name], 0).setCheckState(
+            Qt.Checked if on else Qt.Unchecked)
+
+    def _set_param_cell(self, name, col, text):
+        self.params_table.item(self.param_rows[name], col).setText(text)
 
     def _on_all_toggle(self):
         # USER click on the "fit ALL" checkbox. Switching it OFF pre-selects EVERY
         # param (so per-param mode starts equivalent to "all" — the user then just
         # deselects the few they don't want, instead of ticking dozens by hand).
-        if not self.all_params_var.get():
-            for row in self.param_rows.values():
-                row["sel"].set(True)
+        if not self.all_params_cb.isChecked():
+            for name in self.param_rows:
+                self._set_param_selected(name, True)
         self._update_params_enabled()
 
     def _update_params_enabled(self):
-        # When "fit ALL" is on the individual rows are ignored (config uses "all");
-        # hint that with a cursor rather than toggling ~600 widgets' state.
-        inert = self.all_params_var.get()
-        self.params_holder.configure(cursor="X_cursor" if inert else "")
+        # When "fit ALL" is on the individual rows are ignored (config uses "all").
+        self.params_table.setEnabled(not self.all_params_cb.isChecked())
 
     # -- editor <-> config -------------------------------------------------
     def _editor_to_config(self):
-        kind = self.kind_var.get()
-        method = self.method_var.get()
+        kind = self._kind()
+        method = self._method()
         fit = {"method": method}
-        if self.all_params_var.get():
+        if self.all_params_cb.isChecked():
             fit["params"] = "all"
         else:
             params = {}
-            for name, row in self.param_rows.items():
-                if not row["sel"].get():
+            for name in self.param_rows:
+                if not self._param_selected(name):
                     continue
                 ov = {}
                 d = self.param_defaults[name]
-                lo, hi = _conv(row["lo"].get(), float), _conv(row["hi"].get(), float)
-                step = _conv(row["step"].get(), float)
+                lo, hi = _conv(self._param_cell(name, 3), float), \
+                    _conv(self._param_cell(name, 4), float)
+                step = _conv(self._param_cell(name, 5), float)
                 dr = d.get("range")
                 if lo is not None and hi is not None and (dr is None
                         or [lo, hi] != list(dr)):
@@ -1001,34 +782,35 @@ class CalibManagerUI(tk.Tk):
                 params[name] = ov
             fit["params"] = params
         for pname, ptype, _d in METHOD_PARAMS.get(method, []):
-            v = _conv(self.hyper_vars[pname].get(), ptype)
+            v = _conv(self.hyper_edits[pname].text(), ptype)
             if v is not None:
                 fit[pname] = v
-        if self.pca_var.get():
+        if self.pca_cb.isChecked():
             fit["pca"] = True
-        if self.cv_var.get():
+        if self.cv_cb.isChecked():
             fit["cross_validate"] = True
-        if self.cvfinal_var.get():
+        if self.cvfinal_cb.isChecked():
             fit["cv_final_fit"] = True
-        ds = _conv(self.downsample_var.get(), int)
+        ds = _conv(self.downsample_edit.text(), int)
         if ds is not None:
             fit["downsample"] = ds
-        workers = _conv(self.workers_var.get(), int)
+        workers = _conv(self.workers_edit.text(), int)
         if workers is not None:
             fit["workers"] = workers
         tol = {}
         for tname, ttype in TOLERANCE_FIELDS.get(kind, []):
-            v = _conv(self.tol_vars[tname].get(), ttype)
+            v = _conv(self.tol_edits[tname].text(), ttype)
             if v is not None:
                 tol[tname] = v
         if tol:
             fit["tolerances"] = tol
         return {"kind": kind, "rolls": self._selected_rolls(),
-                "comment": self.comment_var.get().strip(), "fit": fit}
+                "comment": self.comment_edit.text().strip(), "fit": fit}
 
     def _selected_rolls(self):
-        ids = [self.roll_list.get(i) for i in self.roll_list.curselection()]
-        extra = self.roll_extra_var.get().replace(",", " ").split()
+        ids = [self.roll_list.item(i).text() for i in range(self.roll_list.count())
+               if self.roll_list.item(i).isSelected()]
+        extra = self.roll_extra_edit.text().replace(",", " ").split()
         seen, out = set(), []
         for rid in ids + extra:
             if rid and rid not in seen:
@@ -1038,57 +820,55 @@ class CalibManagerUI(tk.Tk):
 
     def _load_config_into_editor(self, cfg, path=None):
         fit = cfg.get("fit", {}) or {}
-        self.kind_var.set(cfg.get("kind", self.kinds[0]))
+        self.kind_cb.setCurrentText(cfg.get("kind", self.kinds[0]))
         self._on_kind_selected()
-        self.method_var.set(fit.get("method", "none"))
+        self.method_cb.setCurrentText(fit.get("method", "none"))
         self._rebuild_hyper()
-        self.comment_var.set(cfg.get("comment", ""))
+        self.comment_edit.setText(cfg.get("comment", ""))
         # params
         params = fit.get("params", "all")
         if params in ("all", "*"):
-            self.all_params_var.set(True)
+            self.all_params_cb.setChecked(True)
         else:
-            self.all_params_var.set(False)
+            self.all_params_cb.setChecked(False)
             for name, ov in (params or {}).items():
-                row = self.param_rows.get(name)
-                if not row:
+                if name not in self.param_rows:
                     continue
-                row["sel"].set(True)
+                self._set_param_selected(name, True)
                 ov = ov or {}
                 if "range" in ov:
-                    row["lo"].set(f"{ov['range'][0]:g}")
-                    row["hi"].set(f"{ov['range'][1]:g}")
+                    self._set_param_cell(name, 3, f"{ov['range'][0]:g}")
+                    self._set_param_cell(name, 4, f"{ov['range'][1]:g}")
                 if "grid_step" in ov:
-                    row["step"].set(f"{ov['grid_step']:g}")
+                    self._set_param_cell(name, 5, f"{ov['grid_step']:g}")
         self._update_params_enabled()
         # hyperparams
-        for pname in self.hyper_vars:
+        for pname, e in self.hyper_edits.items():
             if pname in fit:
-                self.hyper_vars[pname].set(str(fit[pname]))
+                e.setText(str(fit[pname]))
         # toggles
-        self.pca_var.set(bool(fit.get("pca")))
-        self.cv_var.set(bool(fit.get("cross_validate")))
-        self.cvfinal_var.set(bool(fit.get("cv_final_fit")))
-        self.downsample_var.set(str(fit["downsample"]) if fit.get("downsample") else "")
-        self.workers_var.set(str(fit["workers"]) if fit.get("workers") is not None
-                             else "")
+        self.pca_cb.setChecked(bool(fit.get("pca")))
+        self.cv_cb.setChecked(bool(fit.get("cross_validate")))
+        self.cvfinal_cb.setChecked(bool(fit.get("cv_final_fit")))
+        self.downsample_edit.setText(str(fit["downsample"]) if fit.get("downsample")
+                                     else "")
+        self.workers_edit.setText(str(fit["workers"]) if fit.get("workers") is not None
+                                  else "")
         # tolerances
         tol = fit.get("tolerances", {}) or {}
-        for tname, var in self.tol_vars.items():
-            var.set(str(tol[tname]) if tname in tol else "")
+        for tname, e in self.tol_edits.items():
+            e.setText(str(tol[tname]) if tname in tol else "")
         # rolls
-        self.roll_list.selection_clear(0, "end")
         wanted = set(cfg.get("rolls") or [])
-        extra = []
-        for i, rid in enumerate(self._roll_ids):
-            if rid in wanted:
-                self.roll_list.selection_set(i)
+        for i in range(self.roll_list.count()):
+            it = self.roll_list.item(i)
+            it.setSelected(it.text() in wanted)
         extra = [r for r in (cfg.get("rolls") or []) if r not in self._roll_ids]
-        self.roll_extra_var.set(" ".join(extra))
+        self.roll_extra_edit.setText(" ".join(extra))
         # provenance
         self.current_config_path = Path(path) if path else None
-        self.editor_path_lbl.config(
-            text=str(self.current_config_path) if path else "(unsaved)")
+        self.editor_path_lbl.setText(str(self.current_config_path) if path
+                                     else "(unsaved)")
 
     # -- library actions ---------------------------------------------------
     def _refresh_library(self):
@@ -1102,31 +882,31 @@ class CalibManagerUI(tk.Tk):
                 except Exception:     # noqa: BLE001
                     kind, method = "(bad json)", ""
                 rows.append((str(p), p.name, (kind, method)))
-        self._set_rows(self.lib_tree, rows)
+        self.lib_tree.set_rows(rows)
 
     def _selected_config_path(self):
-        sel = self.lib_tree.selection()
-        return Path(sel[0]) if sel else None
+        iid = self.lib_tree.selected_iid()
+        return Path(iid) if iid else None
 
     def _new_config(self):
-        self.kind_var.set(self.kinds[0])
+        self.kind_cb.setCurrentText(self.kinds[0])
         self._on_kind_selected()
-        self.method_var.set("none")
+        self.method_cb.setCurrentText("none")
         self._rebuild_hyper()
-        self.comment_var.set("")
-        self.all_params_var.set(True)
+        self.comment_edit.setText("")
+        self.all_params_cb.setChecked(True)
         self._update_params_enabled()
-        self.pca_var.set(False)
-        self.cv_var.set(False)
-        self.cvfinal_var.set(False)
-        self.downsample_var.set("")
-        self.workers_var.set("")
-        for var in self.tol_vars.values():
-            var.set("")
-        self.roll_list.selection_clear(0, "end")
-        self.roll_extra_var.set("")
+        self.pca_cb.setChecked(False)
+        self.cv_cb.setChecked(False)
+        self.cvfinal_cb.setChecked(False)
+        self.downsample_edit.setText("")
+        self.workers_edit.setText("")
+        for e in self.tol_edits.values():
+            e.setText("")
+        self.roll_list.clearSelection()
+        self.roll_extra_edit.setText("")
         self.current_config_path = None
-        self.editor_path_lbl.config(text="(unsaved)")
+        self.editor_path_lbl.setText("(unsaved)")
 
     def _edit_selected_config(self):
         p = self._selected_config_path()
@@ -1135,7 +915,7 @@ class CalibManagerUI(tk.Tk):
         try:
             cfg = json.loads(p.read_text())
         except Exception as ex:   # noqa: BLE001
-            messagebox.showerror("Load failed", str(ex))
+            self._error("Load failed", ex)
             return
         self._load_config_into_editor(cfg, p)
 
@@ -1143,10 +923,9 @@ class CalibManagerUI(tk.Tk):
         p = self._selected_config_path()
         if not p:
             return
-        name = filedialog.asksaveasfilename(
-            title="Duplicate config as", initialdir=str(self.configs_dir),
-            initialfile=p.stem + "_copy.json", defaultextension=".json",
-            filetypes=[("config", "*.json")])
+        name, _f = QtWidgets.QFileDialog.getSaveFileName(
+            self, "Duplicate config as", str(self.configs_dir / (p.stem + "_copy.json")),
+            "config (*.json)")
         if not name:
             return
         Path(name).write_text(p.read_text())
@@ -1156,7 +935,8 @@ class CalibManagerUI(tk.Tk):
         p = self._selected_config_path()
         if not p:
             return
-        if messagebox.askyesno("Delete", f"Delete {p.name}?"):
+        if QtWidgets.QMessageBox.question(self, "Delete", f"Delete {p.name}?") \
+                == QtWidgets.QMessageBox.Yes:
             p.unlink(missing_ok=True)
             self._refresh_library()
 
@@ -1165,13 +945,13 @@ class CalibManagerUI(tk.Tk):
         try:
             cfg = self._editor_to_config()
         except ValueError as ex:
-            messagebox.showerror("Invalid value", str(ex))
+            self._error("Invalid value", ex)
             return False
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(cfg, indent=2) + "\n")
         self.current_config_path = path
-        self.editor_path_lbl.config(text=str(path))
+        self.editor_path_lbl.setText(str(path))
         self._refresh_library()
         return True
 
@@ -1181,13 +961,14 @@ class CalibManagerUI(tk.Tk):
         return self._write_config(self.current_config_path)
 
     def _save_as(self):
-        kind = self.kind_var.get()
-        name = filedialog.asksaveasfilename(
-            title="Save config as", initialdir=str(self.configs_dir),
-            initialfile=f"{kind}_{self.method_var.get()}.json",
-            defaultextension=".json", filetypes=[("config", "*.json")])
+        name, _f = QtWidgets.QFileDialog.getSaveFileName(
+            self, "Save config as",
+            str(self.configs_dir / f"{self._kind()}_{self._method()}.json"),
+            "config (*.json)")
         if not name:
             return False
+        if not name.lower().endswith(".json"):
+            name += ".json"
         return self._write_config(name)
 
     def _is_editor_dirty(self):
@@ -1203,62 +984,65 @@ class CalibManagerUI(tk.Tk):
     # Queue tab
     # =====================================================================
     def _build_queue_tab(self, nb):
-        tab = ttk.Frame(nb)
-        nb.add(tab, text="Queue")
-        ctl = ttk.Frame(tab)
-        ctl.pack(fill="x", pady=4)
-        ttk.Label(ctl, text="parallelism").pack(side="left")
-        ttk.Spinbox(ctl, from_=1, to=16, width=4,
-                    textvariable=self.max_parallel).pack(side="left", padx=4)
-        self.pause_btn = ttk.Button(ctl, text="Pause all", command=self._toggle_pause)
-        self.pause_btn.pack(side="left", padx=4)
-        ttk.Button(ctl, text="Pause/Resume selected",
-                   command=self._pause_selected).pack(side="left", padx=4)
-        ttk.Button(ctl, text="Stop selected",
-                   command=self._stop_selected).pack(side="left", padx=4)
-        ttk.Button(ctl, text="Clear finished",
-                   command=self._clear_finished).pack(side="left", padx=4)
+        tab = QtWidgets.QWidget()
+        nb.addTab(tab, "Queue")
+        tl = QtWidgets.QVBoxLayout(tab)
+        ctl = QtWidgets.QHBoxLayout()
+        ctl.addWidget(QtWidgets.QLabel("parallelism"))
+        self.max_parallel = QtWidgets.QSpinBox()
+        self.max_parallel.setRange(1, 16)
+        self.max_parallel.setValue(2)
+        ctl.addWidget(self.max_parallel)
+        self.pause_btn = QtWidgets.QPushButton("Pause all")
+        self.pause_btn.clicked.connect(self._toggle_pause)
+        ctl.addWidget(self.pause_btn)
+        for text, fn in (("Pause/Resume selected", self._pause_selected),
+                         ("Stop selected", self._stop_selected),
+                         ("Clear finished", self._clear_finished)):
+            b = QtWidgets.QPushButton(text)
+            b.clicked.connect(fn)
+            ctl.addWidget(b)
+        ctl.addStretch(1)
+        tl.addLayout(ctl)
 
-        pw = ttk.PanedWindow(tab, orient="horizontal")
-        pw.pack(fill="both", expand=True)
-        left = ttk.Frame(pw)
-        pw.add(left, weight=1)
-        ttk.Label(left, text="header: sort (asc/desc/off) · funnel ⧩ or right-click: filter",
-                  foreground="#777").pack(anchor="w")
-        self.queue_tree = ttk.Treeview(
-            left, columns=("kind", "method", "status", "comment"),
-            show="tree headings")
-        self.queue_tree.heading("#0", text="config")
-        self.queue_tree.heading("kind", text="kind")
-        self.queue_tree.heading("method", text="method")
-        self.queue_tree.heading("status", text="status")
-        self.queue_tree.heading("comment", text="comment")
-        self.queue_tree.column("#0", width=180)
-        self.queue_tree.column("kind", width=70)
-        self.queue_tree.column("method", width=110)
-        self.queue_tree.column("status", width=80)
-        self.queue_tree.column("comment", width=260)
-        self._config_stripes(self.queue_tree)
-        self._add_column_lines(self.queue_tree)
-        self._setup_filterable(self.queue_tree)
-        self._attach_cell_tooltip(self.queue_tree, "comment")
-        self.queue_tree.pack(fill="both", expand=True)
-        self.queue_tree.bind("<<TreeviewSelect>>", lambda e: self._on_job_select())
-        self.queue_tree.bind("<Double-1>", lambda e: self._on_queue_double())
+        pw = QtWidgets.QSplitter(Qt.Horizontal)
+        tl.addWidget(pw, 1)
+        left = QtWidgets.QWidget()
+        ll = QtWidgets.QVBoxLayout(left)
+        ll.setContentsMargins(0, 0, 0, 0)
+        ll.addWidget(_hint(FILTER_HINT))
+        self.queue_tree = FilterTable(["config", "kind", "method", "status", "comment"],
+                                      [200, 80, 120, 80, 260], multi=True,
+                                      tooltip_cols=(4,))
+        self.queue_tree.selection_changed.connect(self._on_job_select)
+        self.queue_tree.itemDoubleClicked.connect(lambda *_a: self._on_queue_double())
+        ll.addWidget(self.queue_tree, 1)
+        pw.addWidget(left)
 
-        right = ttk.Frame(pw)
-        pw.add(right, weight=2)
-        ttk.Label(right, text="output (live stdout of the selected job)",
-                  font=("", 9, "bold")).pack(anchor="w")
-        self.output_container = ttk.Frame(right)
-        self.output_container.pack(fill="both", expand=True)
+        right = QtWidgets.QWidget()
+        rl = QtWidgets.QVBoxLayout(right)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.addWidget(_bold("output (live stdout of the selected job)", 9))
+        self.output_stack = QtWidgets.QStackedWidget()
+        self.output_stack.addWidget(QtWidgets.QWidget())     # empty placeholder
+        rl.addWidget(self.output_stack, 1)
+        pw.addWidget(right)
+        pw.setStretchFactor(0, 1)
+        pw.setStretchFactor(1, 2)
+
+    def _selected_jobs(self):
+        out = []
+        for iid in self.queue_tree.selected_iids():
+            job = self.jobs.get(int(iid))
+            if job is not None:
+                out.append(job)
+        return out
 
     def _pause_selected(self):
         """Toggle suspend on the SELECTED job(s) only: freeze a running one, thaw a
         paused one. (The 'Pause all' button does the whole queue.)"""
-        for iid in self.queue_tree.selection():
-            job = self.jobs.get(int(iid))
-            if not job or job.popen is None:
+        for job in self._selected_jobs():
+            if job.popen is None:
                 continue
             if job.state == "running" and self._set_process_suspended(
                     job.popen.pid, True):
@@ -1272,7 +1056,7 @@ class CalibManagerUI(tk.Tk):
         # Pause both HOLDS pending jobs AND suspends the running calibration
         # processes (so it visibly stops work, not just new starts); Resume continues.
         self.paused = not self.paused
-        self.pause_btn.config(text="Resume all" if self.paused else "Pause all")
+        self.pause_btn.setText("Resume all" if self.paused else "Pause all")
         for job in list(self.running):
             if job.popen is None:
                 continue
@@ -1311,15 +1095,19 @@ class CalibManagerUI(tk.Tk):
         try:
             cfg = json.loads(Path(config_path).read_text())
         except Exception as ex:   # noqa: BLE001
-            messagebox.showerror("Bad config", str(ex))
+            self._error("Bad config", ex)
             return
         self._job_seq += 1
         job = Job(self._job_seq, config_path, cfg.get("kind", "?"),
                   (cfg.get("fit") or {}).get("method", "none"),
                   name=name, temp=temp,
                   comment=(cfg.get("comment") or "").replace("\n", " "))
-        job.text = scrolledtext.ScrolledText(self.output_container, wrap="none",
-                                             state="disabled", height=10)
+        t = QtWidgets.QPlainTextEdit()
+        t.setReadOnly(True)
+        t.setLineWrapMode(QtWidgets.QPlainTextEdit.NoWrap)
+        t.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
+        self.output_stack.addWidget(t)
+        job.text = t
         self.jobs[job.id] = job
         self.pending.append(job)
         self._render_queue()
@@ -1327,43 +1115,32 @@ class CalibManagerUI(tk.Tk):
     def _render_queue(self):
         rows = [(str(j.id), j.name, (j.kind, j.method, j.state, j.comment))
                 for j in (self.jobs[jid] for jid in sorted(self.jobs))]
-        self._set_rows(self.queue_tree, rows)
+        self.queue_tree.set_rows(rows)
 
     def _refresh_job_row(self, job):
         self._render_queue()
 
     def _on_queue_double(self):
         """Double-clicking a FINISHED job jumps to Results and selects its session."""
-        sel = self.queue_tree.selection()
-        if not sel:
-            return
-        job = self.jobs.get(int(sel[0]))
-        if not job or not job.session_dir:
+        jobs = self._selected_jobs()
+        if not jobs or not jobs[0].session_dir:
             return
         self._refresh_results()
-        self.nb.select(self._results_tab)
-        iid = str(job.session_dir)
+        self.nb.setCurrentWidget(self._results_tab)
+        iid = str(jobs[0].session_dir)
         if self.res_tree.exists(iid):
-            self.res_tree.selection_set(iid)
-            self.res_tree.focus(iid)
-            self.res_tree.see(iid)
+            self.res_tree.select(iid)
             self._show_report()
 
     def _on_job_select(self):
-        sel = self.queue_tree.selection()
-        if not sel:
+        jobs = self._selected_jobs()
+        if not jobs or jobs[0].text is None:
             return
-        job = self.jobs.get(int(sel[0]))
-        if job is None or job.text is None:
-            return
-        if self._shown_text is not None:
-            self._shown_text.pack_forget()
-        job.text.pack(fill="both", expand=True)
-        self._shown_text = job.text
+        self.output_stack.setCurrentWidget(jobs[0].text)
 
     # -- scheduler ---------------------------------------------------------
     def _pump(self):
-        # drain each job's stdout queue into its Text widget
+        # drain each job's stdout queue into its text pane
         for job in list(self.jobs.values()):
             if job.text is None:
                 continue
@@ -1383,19 +1160,19 @@ class CalibManagerUI(tk.Tk):
                 self._finish_job(job, rc)
         # start pending up to the cap
         self._fill_slots()
-        self.after(150, self._pump)
 
-    def _append_output(self, job, line):
+    @staticmethod
+    def _append_output(job, line):
         t = job.text
-        t.configure(state="normal")
-        t.insert("end", line)
-        t.see("end")
-        t.configure(state="disabled")
+        cur = t.textCursor()
+        cur.movePosition(QtGui.QTextCursor.End)
+        cur.insertText(line)
+        t.verticalScrollBar().setValue(t.verticalScrollBar().maximum())
 
     def _fill_slots(self):
         if self.paused:
             return
-        while len(self.running) < max(1, self.max_parallel.get()) and self.pending:
+        while len(self.running) < max(1, self.max_parallel.value()) and self.pending:
             self._start_job(self.pending.pop(0))
 
     def _start_job(self, job):
@@ -1422,7 +1199,8 @@ class CalibManagerUI(tk.Tk):
         self._refresh_job_row(job)
         threading.Thread(target=self._reader, args=(job,), daemon=True).start()
 
-    def _reader(self, job):
+    @staticmethod
+    def _reader(job):
         try:
             for line in job.popen.stdout:
                 job.q.put(line)
@@ -1486,25 +1264,22 @@ class CalibManagerUI(tk.Tk):
                 pass
 
     def _stop_selected(self):
-        sel = self.queue_tree.selection()
-        for iid in sel:
-            job = self.jobs.get(int(iid))
-            if job:
-                self._stop_job(job)
+        for job in self._selected_jobs():
+            self._stop_job(job)
 
     def _clear_finished(self):
         for job in list(self.jobs.values()):
             if job.state in ("done", "failed", "stopped"):
                 if job.text is not None:
-                    if job.text is self._shown_text:
-                        job.text.pack_forget()
-                        self._shown_text = None
-                    job.text.destroy()
+                    self.output_stack.removeWidget(job.text)
+                    job.text.deleteLater()
+                    job.text = None
                 self._cleanup_temp_config(job)
                 del self.jobs[job.id]
         self._render_queue()
 
-    def _cleanup_temp_config(self, job):
+    @staticmethod
+    def _cleanup_temp_config(job):
         if getattr(job, "temp", False):
             try:
                 job.config_path.unlink(missing_ok=True)
@@ -1527,9 +1302,8 @@ class CalibManagerUI(tk.Tk):
         try:
             cfg = self._editor_to_config()
         except ValueError as ex:
-            messagebox.showerror("Invalid value", str(ex))
+            self._error("Invalid value", ex)
             return
-        import tempfile
         fd, path = tempfile.mkstemp(suffix=".json", prefix="calib_oneoff_")
         os.close(fd)
         Path(path).write_text(json.dumps(cfg, indent=2) + "\n")
@@ -1541,51 +1315,39 @@ class CalibManagerUI(tk.Tk):
     # Results tab
     # =====================================================================
     def _build_results_tab(self, nb):
-        tab = ttk.Frame(nb)
-        self._results_tab = tab
-        nb.add(tab, text="Results")
-        pw = ttk.PanedWindow(tab, orient="horizontal")
-        pw.pack(fill="both", expand=True)
-        left = ttk.Frame(pw)
-        pw.add(left, weight=1)
-        bar = ttk.Frame(left)
-        bar.pack(fill="x")
-        ttk.Button(bar, text="Refresh", command=self._refresh_results).pack(side="left")
-        ttk.Button(bar, text="Open folder",
-                   command=self._open_session_folder).pack(side="left", padx=4)
-        ttk.Button(bar, text="Review in debug UI",
-                   command=self._review_session).pack(side="left")
-        ttk.Label(left, text="header: sort (asc/desc/off) · funnel ⧩ or right-click: filter",
-                  foreground="#777").pack(anchor="w")
-        self.res_tree = ttk.Treeview(
-            left, columns=("kind", "objective", "wall", "comment"),
-            show="tree headings", height=24)
-        self.res_tree.heading("#0", text="session")
-        self.res_tree.heading("kind", text="kind")
-        self.res_tree.heading("objective", text="objective")
-        self.res_tree.heading("wall", text="wall_s")
-        self.res_tree.heading("comment", text="comment")
-        self.res_tree.column("#0", width=210)
-        self.res_tree.column("kind", width=70)
-        self.res_tree.column("objective", width=90)
-        self.res_tree.column("wall", width=70)
-        self.res_tree.column("comment", width=280)
-        self._config_stripes(self.res_tree)
-        self._add_column_lines(self.res_tree)
-        self._setup_filterable(self.res_tree)
-        self._attach_cell_tooltip(self.res_tree, "comment")
-        self.res_tree.pack(fill="both", expand=True)
-        self.res_tree.bind("<<TreeviewSelect>>", lambda e: self._show_report())
+        pw = QtWidgets.QSplitter(Qt.Horizontal)
+        self._results_tab = pw
+        nb.addTab(pw, "Results")
+        left = QtWidgets.QWidget()
+        ll = QtWidgets.QVBoxLayout(left)
+        bar = QtWidgets.QHBoxLayout()
+        for text, fn in (("Refresh", self._refresh_results),
+                         ("Open folder", self._open_session_folder),
+                         ("Review in debug UI", self._review_session)):
+            b = QtWidgets.QPushButton(text)
+            b.clicked.connect(fn)
+            bar.addWidget(b)
+        bar.addStretch(1)
+        ll.addLayout(bar)
+        ll.addWidget(_hint(FILTER_HINT))
+        self.res_tree = FilterTable(["session", "kind", "objective", "wall_s", "comment"],
+                                    [230, 80, 100, 80, 280], tooltip_cols=(4,))
+        self.res_tree.selection_changed.connect(self._show_report)
+        ll.addWidget(self.res_tree, 1)
+        pw.addWidget(left)
 
-        right = ttk.Frame(pw)
-        pw.add(right, weight=2)
-        ttk.Label(right, text="report.md", font=("", 9, "bold")).pack(anchor="w")
-        self.report_view = _MarkdownView(right)
-        self.report_view.pack(fill="both", expand=True)
+        right = QtWidgets.QWidget()
+        rl = QtWidgets.QVBoxLayout(right)
+        rl.addWidget(_bold("report.md", 9))
+        self.report_view = _MarkdownView()
+        rl.addWidget(self.report_view, 1)
+        pw.addWidget(right)
+        pw.setStretchFactor(0, 1)
+        pw.setStretchFactor(1, 2)
 
     def _refresh_results(self):
-        self.res_tree.delete(*self.res_tree.get_children())
         if not self.calib_dir.is_dir():
+            self.res_tree.set_rows([])
             return
         rows = []
         for d in self.calib_dir.iterdir():
@@ -1611,11 +1373,11 @@ class CalibManagerUI(tk.Tk):
             rows.append((d.name, kind, obj, wall, comment, str(d)))
         table = [(path, name, (kind, obj, wall, comment))
                  for name, kind, obj, wall, comment, path in sorted(rows, reverse=True)]
-        self._set_rows(self.res_tree, table)
+        self.res_tree.set_rows(table)
 
     def _selected_session(self):
-        sel = self.res_tree.selection()
-        return Path(sel[0]) if sel else None
+        iid = self.res_tree.selected_iid()
+        return Path(iid) if iid else None
 
     def _show_report(self):
         d = self._selected_session()
@@ -1630,13 +1392,8 @@ class CalibManagerUI(tk.Tk):
         d = self._selected_session()
         if not d:
             return
-        try:
-            if os.name == "nt":
-                os.startfile(str(d))   # noqa: S606
-            else:
-                subprocess.Popen(["xdg-open", str(d)])
-        except Exception as ex:   # noqa: BLE001
-            messagebox.showerror("Open folder", str(ex))
+        if not QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(d))):
+            self._error("Open folder", f"Could not open {d}")
 
     def _review_session(self):
         d = self._selected_session()
@@ -1646,23 +1403,31 @@ class CalibManagerUI(tk.Tk):
             subprocess.Popen([sys.executable, str(self.script_path),
                               "--review", str(d)], cwd=str(self.script_path.parent))
         except Exception as ex:   # noqa: BLE001
-            messagebox.showerror("Review", str(ex))
+            self._error("Review", ex)
 
     # =====================================================================
     # Close
     # =====================================================================
-    def _on_close(self):
+    def closeEvent(self, ev):
         active = [j for j in self.jobs.values()
                   if j.state in ("running", "paused", "stopping")]
-        if active and not messagebox.askyesno(
-                "Quit", f"{len(active)} calibration run(s) in progress. Stop them "
-                        "and quit? (no session is written for a stopped run)"):
+        if active and QtWidgets.QMessageBox.question(
+                self, "Quit",
+                f"{len(active)} calibration run(s) in progress. Stop them "
+                "and quit? (no session is written for a stopped run)") \
+                != QtWidgets.QMessageBox.Yes:
+            ev.ignore()
             return
         for j in active:
             self._stop_job(j)
         for j in self.jobs.values():   # remove any one-off temp config files
             self._cleanup_temp_config(j)
-        self.destroy()
+        self._pump_timer.stop()
+        ev.accept()
+        # Close any open filter popups too, so the event loop can end.
+        for w in QtWidgets.QApplication.topLevelWidgets():
+            if w is not self and isinstance(w, QtWidgets.QDialog):
+                w.close()
 
 
 def run(adapter, script_path, configs_dir=None):
@@ -1670,6 +1435,12 @@ def run(adapter, script_path, configs_dir=None):
     (the feature's run_calibration.py) per queued job."""
     if configs_dir is None:
         configs_dir = Path(adapter.calib_dir) / "configs"
-    # Must run BEFORE the first Tk() (one-shot; ignored once a window exists).
-    _enable_windows_dpi_awareness()
-    CalibManagerUI(adapter, script_path, configs_dir).mainloop()
+    app = _ensure_app()
+    win = CalibManagerUI(adapter, script_path, configs_dir)
+    win.show()
+    # Launched from darktable it would otherwise often sink behind darktable at
+    # start. NOT owned by darktable: this long-lived window must be able to go
+    # behind darktable when the user clicks darktable.
+    from common.debug_ui_base import keep_in_front
+    keep_in_front(win, own=False)
+    app.exec()

@@ -26,14 +26,15 @@ import queue
 import threading
 from pathlib import Path
 
-import tkinter as tk
-import tkinter.ttk as ttk
-
 sys.path.insert(0, str(Path(__file__).parent.parent))   # repo root -> common
 sys.path.insert(0, str(Path(__file__).parent))           # feature dir -> detect_dust
 
 from common.debug_ui_base import (
-    DebugUIBase, canvas_to_image, image_to_canvas, _point_to_path_dist)
+    DebugUIBase, canvas_to_image, image_to_canvas, _point_to_path_dist,
+    Var, ToolbarRow, label, set_fg, qfont)
+
+from PySide6 import QtWidgets
+from PySide6.QtCore import Qt
 
 
 # Default full width (px) assigned to a hand-drawn missed thread.
@@ -119,24 +120,6 @@ def _params_json_safe(overrides):
     for k, v in overrides.items():
         out[k] = list(v) if isinstance(v, tuple) else v
     return out
-
-
-class _MenuEntryState:
-    """Adapter so the existing `self.remove_missed_btn.config(state=…)` call
-    sites drive a MENU ENTRY's enabled state now that the action moved off the
-    lower-left button column onto the Annotate menu (SHOW_BOTTOM_BUTTONS=False)."""
-
-    def __init__(self, menu, index):
-        self._menu, self._index = menu, index
-
-    def config(self, **kw):
-        if "state" in kw:
-            try:
-                self._menu.entryconfig(self._index, state=kw["state"])
-            except tk.TclError:
-                pass
-
-    configure = config
 
 
 class DustDebugUI(DebugUIBase):
@@ -494,14 +477,14 @@ class DustDebugUI(DebugUIBase):
 
         # Visibility toggles — now View-menu checkbuttons (were left-panel
         # checkboxes). Created here (before the UI is built) so the menu can bind
-        # to them; the BooleanVars need a root, which exists by now.
-        self.show_rejected_var = tk.BooleanVar(master=self.root, value=False)
+        # to them.
+        self.show_rejected_var = Var(False)
         # Show/hide the two object GROUPS: algo-detected spots vs the ones loaded
         # from an existing edit (imported/hand-added missed dust + threads). Both
         # on by default; toggled from the View menu + toolbar (no keyboard shortcut
         # so nothing already bound is clobbered).
-        self.show_detected_var = tk.BooleanVar(master=self.root, value=True)
-        self.show_missed_var = tk.BooleanVar(master=self.root, value=True)
+        self.show_detected_var = Var(True)
+        self.show_missed_var = Var(True)
 
         # Thread-draw mode: click to place centerline points for a missed thread
         self.thread_draw_mode = False
@@ -562,9 +545,8 @@ class DustDebugUI(DebugUIBase):
             self._apply_review_source()
             # roll_var always exists in review (the dropdown WIDGET is only built
             # for >1 roll), so install/switch code can set it without a guard.
-            self.roll_var = tk.StringVar(
-                value=(self._review_current_roll
-                       or (self._review_rolls[0] if self._review_rolls else "")))
+            self.roll_var = Var(self._review_current_roll
+                                or (self._review_rolls[0] if self._review_rolls else ""))
 
     def reset_selection(self):
         self.selected_detected = set()
@@ -575,34 +557,33 @@ class DustDebugUI(DebugUIBase):
         self.selected_missed_stroke = None
         self.selected_missed_source = None
         self.selected_missed_stroke_source = None
-        self.remove_missed_btn.config(state=tk.DISABLED)
+        self.remove_missed_btn.setEnabled(False)
 
-    def __init__(self, root, session_dir):
-        super().__init__(root, session_dir)
+    def __init__(self, session_dir):
+        super().__init__(session_dir)
         # Give the (expandable) params table the majority of the right panel: keep
-        # the spots tree at a compact baseline and stop its frame from claiming the
+        # the spots tree at a compact ~8-row baseline and stop it from claiming the
         # extra vertical space, so the params table grows into it instead.
         if hasattr(self, "item_tree"):
-            try:
-                self.item_tree.configure(height=8)
-                self.item_tree.master.pack_configure(expand=False, fill=tk.X)
-            except tk.TclError:
-                pass
+            rh = self.item_tree.fontMetrics().height() + 5
+            self.item_tree.setFixedHeight(self.item_tree.header().sizeHint().height()
+                                          + 8 * rh + 6)
+            self.item_table_parent.layout().setStretchFactor(self.item_tree, 0)
         # Run mode (the Lua Debug action / --review launch the UI on a JPG-only dir):
         # the window is already up; detect the whole roll on a background pool and
         # stream each frame's spots in as it finishes, with the shared progress
         # overlay — the same UI-first feel as auto_negadoctor.
-        if getattr(self, "_run_mode", False) and root.winfo_exists():
-            self.root.after(200, self._start_background_detect)
+        if getattr(self, "_run_mode", False) and self.alive:
+            self.after(200, self._start_background_detect)
         # Calibration review. If opened EMPTY (meta-only), build the first roll
         # IN-WINDOW now (same path as a roll switch) so the window appears at once
         # instead of blocking before launch; prefetch of the others chains on once
         # it lands. If frames were pre-built (legacy), seed the cache + prefetch.
-        if getattr(self, "review_mode", False) and root.winfo_exists():
+        if getattr(self, "review_mode", False) and self.alive:
             if not self.images:
-                self.root.after(200, self._start_review_first_roll)
+                self.after(200, self._start_review_first_roll)
             elif len(getattr(self, "_review_rolls", []) or []) > 1:
-                self.root.after(1500, self._seed_roll_cache)
+                self.after(1500, self._seed_roll_cache)
 
     def reset_for_new_image(self):
         self.thread_draw_mode = False
@@ -630,7 +611,7 @@ class DustDebugUI(DebugUIBase):
         # In a review session, refresh this frame's 'live' under the selected
         # preset (lazy — detection is full-res + slow) when 'live' is on screen.
         if getattr(self, "review_mode", False):
-            self.root.after_idle(self._ensure_live_for_current)
+            self.after_idle(self._ensure_live_for_current)
         # Show THIS frame's param overrides in the params table.
         if hasattr(self, "params_tree"):
             self._populate_params_table()
@@ -690,7 +671,7 @@ class DustDebugUI(DebugUIBase):
             self._bg_q.put(None)   # sentinel
 
         threading.Thread(target=worker, daemon=True).start()
-        self.root.after(120, self._poll_bg_detect)
+        self.after(120, self._poll_bg_detect)
 
     def _poll_bg_detect(self):
         try:
@@ -742,7 +723,7 @@ class DustDebugUI(DebugUIBase):
         except queue.Empty:
             pass
         if getattr(self, "_bg_active", False):
-            self.root.after(120, self._poll_bg_detect)
+            self.after(120, self._poll_bg_detect)
 
     def _persist_debug_spots(self):
         """Write {stem}_debug_spots.json for every detected frame so a saved
@@ -773,8 +754,7 @@ class DustDebugUI(DebugUIBase):
 
     def _update_detect_progress(self, done=False):
         if hasattr(self, "_detect_status"):
-            self._detect_status.config(
-                text="" if done else f"detecting {self._bg_done}/{self._bg_total}…")
+            self._detect_status.setText("" if done else f"detecting {self._bg_done}/{self._bg_total}…")
         if getattr(self, "_analyzing", False):
             total = max(1, self._bg_total)
             if done:
@@ -819,8 +799,7 @@ class DustDebugUI(DebugUIBase):
         self._update_group_toggle_btns()
         self.toolbar_separator(row)
         # Annotation counts (was the label atop the old bottom button column).
-        self.count_label = ttk.Label(row, text="FP: 0 | Missed: 0")
-        self.count_label.pack(side="left", padx=8)
+        self.count_label = self.toolbar_label(row, "FP: 0 | Missed: 0", fg="#dddddd")
         self.toolbar_separator(row)
         # Boost-region tool: drag a rectangle over dust the detector missed and
         # re-detect it there with raised sensitivity (× the boost entry). Ctrl+drag
@@ -838,12 +817,20 @@ class DustDebugUI(DebugUIBase):
             "Auto-boost: drag a rectangle where you SEE dust; it escalates the "
             "sensitivity until the region yields something (minimal boost). "
             "Ignores the × field.")
-        ttk.Label(row, text="×").pack(side="left", padx=(6, 0))
-        self._boost_var = tk.StringVar(value="2.0")
-        boost_entry = tk.Entry(row, textvariable=self._boost_var, width=4,
-                               bg="#363636", fg="#dddddd",
-                               insertbackground="#dddddd", relief="flat")
-        boost_entry.pack(side="left", padx=(1, 6), pady=2)
+        # "× [2.0]" as ONE toolbar item so a wrapping toolbar never splits them.
+        self._boost_var = Var("2.0")
+        boost_box = QtWidgets.QWidget()
+        bl = QtWidgets.QHBoxLayout(boost_box)
+        bl.setContentsMargins(4, 0, 4, 0)
+        bl.setSpacing(2)
+        bl.addWidget(label("×", fg="#dddddd"))
+        boost_entry = QtWidgets.QLineEdit(self._boost_var.get())
+        boost_entry.setFixedWidth(42)
+        boost_entry.setStyleSheet("QLineEdit { background-color: #363636; color: #dddddd;"
+                                  " border: none; padding: 1px 3px; }")
+        boost_entry.textChanged.connect(self._boost_var.set)
+        bl.addWidget(boost_entry)
+        row.add_left(boost_box)
         self.attach_tooltip(
             boost_entry,
             "Sensitivity multiplier for ⊕ Boost region (≥1, any value). Higher finds "
@@ -857,33 +844,30 @@ class DustDebugUI(DebugUIBase):
         if self._review_preset is not None:
             choices.append("(fitted — review)")
         start = "(fitted — review)" if self._review_preset is not None else choices[0]
-        self._preset_var = tk.StringVar(value=start)
+        self._preset_var = Var(start)
         if getattr(self, "review_mode", False):
-            self.review_btn = tk.Button(
-                row, text="Src: FITTED", command=self._toggle_review_source,
-                **self.TOOLBAR_BTN_STYLE)
-            self.review_btn.pack(side="right", padx=8, pady=2)
+            self.review_btn = self.toolbar_button(
+                row, "Src: FITTED", self._toggle_review_source, side="right")
             self.attach_tooltip(
                 self.review_btn,
                 "Cycle the calibration-review source: fitted / GT / live (R)")
             self._update_review_btn()
-        # Shared helper: a long preset name stays readable (entry sized to the
+        # Shared helper: a long preset name stays readable (box sized to the
         # longest name + capped, drop-down list widened past the cap, full-name
-        # hover tooltip).
-        combo = self.make_readonly_combobox(row, self._preset_var, choices)
-        combo.pack(side="right", padx=2, pady=2)
-        combo.bind("<<ComboboxSelected>>", lambda e: self._on_preset_combo_changed())
+        # tooltip).
+        combo = self.make_readonly_combobox(
+            row, self._preset_var, choices,
+            on_select=self._on_preset_combo_changed)
+        row.add_right(combo)
         self._preset_combo = combo
         # In review the combo only drives 'live', so grey it out unless 'live' is
         # the source on screen (GT/fitted are unmovable).
         self._update_preset_combo_state()
-        ttk.Label(row, text="Detect with:").pack(side="right", padx=(8, 2))
-        self._detect_status = ttk.Label(row, text="")
-        self._detect_status.pack(side="right", padx=8)
+        self.toolbar_label(row, "Detect with:", side="right", fg="#dddddd")
+        self._detect_status = self.toolbar_label(row, "", side="right", fg="#dddddd")
         # Multi-roll review: a roll dropdown rebuilds the chosen roll's
         # fitted/live/GT review in-window. The button row is already crowded, so
-        # give the dropdown its OWN row below it (otherwise it would squeeze the
-        # 'Detect with:' combo off the right edge at the default width).
+        # give the dropdown its OWN row below it.
         self._build_roll_switcher(parent, row)
 
     # ------------------------------------------------------------------
@@ -895,20 +879,17 @@ class DustDebugUI(DebugUIBase):
         shows what IS shown, not the toggle target — a ✓/✗ + name)."""
         if hasattr(self, "detected_toggle_btn"):
             on = self.show_detected_var.get()
-            self.detected_toggle_btn.config(
-                text=("✓ Detected" if on else "✗ Detected"),
-                fg=("white" if on else "#9a9a9a"))
+            self.detected_toggle_btn.setText("✓ Detected" if on else "✗ Detected")
+            set_fg(self.detected_toggle_btn, "white" if on else "#9a9a9a")
         if hasattr(self, "missed_toggle_btn"):
             on = self.show_missed_var.get()
-            self.missed_toggle_btn.config(
-                text=("✓ Loaded" if on else "✗ Loaded"),
-                fg=("white" if on else "#9a9a9a"))
+            self.missed_toggle_btn.setText("✓ Loaded" if on else "✗ Loaded")
+            set_fg(self.missed_toggle_btn, "white" if on else "#9a9a9a")
         if hasattr(self, "rejected_toggle_btn"):
             on = self.show_rejected_var.get()
             # orange when on, matching the rejected-candidate marker colour.
-            self.rejected_toggle_btn.config(
-                text=("✓ Rejected" if on else "✗ Rejected"),
-                fg=("#ff8800" if on else "#9a9a9a"))
+            self.rejected_toggle_btn.setText("✓ Rejected" if on else "✗ Rejected")
+            set_fg(self.rejected_toggle_btn, "#ff8800" if on else "#9a9a9a")
 
     def _on_group_toggle(self):
         """A group visibility var changed (menu checkbutton): sync buttons + redraw."""
@@ -984,192 +965,163 @@ class DustDebugUI(DebugUIBase):
         and Re-detect / Reset buttons. Editing a value stores a per-frame override
         (saved in the annotations); Re-detect re-runs detection under the effective
         cfg (base preset + overrides)."""
-        import tuning
-        sec = tk.Frame(parent, bg="#484848")
-        sec.pack(fill=tk.BOTH, expand=True, padx=4, pady=(6, 2))
+        sec = QtWidgets.QWidget()
+        lay = QtWidgets.QVBoxLayout(sec)
+        lay.setContentsMargins(0, 4, 0, 2)
+        lay.setSpacing(2)
+        parent.layout().addWidget(sec, 1)
 
-        header = tk.Frame(sec, bg="#484848")
-        header.pack(fill=tk.X)
-        tk.Label(header, text="Detection params", bg="#484848", fg="white",
-                 font=("", 10, "bold")).pack(side="left", padx=2)
-        tk.Button(header, text="Re-detect", command=self._redetect_current,
-                  **self.TOOLBAR_BTN_STYLE).pack(side="right", padx=2)
-        tk.Button(header, text="Reset", command=self._reset_params,
-                  **self.TOOLBAR_BTN_STYLE).pack(side="right", padx=2)
+        header = ToolbarRow(bg="#484848")
+        header.add_left(label("Detection params", font=("", 10, "bold")))
+        self.toolbar_button(header, "Re-detect", self._redetect_current, side="right")
+        self.toolbar_button(header, "Reset", self._reset_params, side="right")
+        lay.addWidget(header)
 
-        filt = tk.Frame(sec, bg="#484848")
-        filt.pack(fill=tk.X, pady=(2, 2))
-        tk.Label(filt, text="filter:", bg="#484848", fg="#c0c0c0",
-                 font=("", 8)).pack(side="left", padx=(2, 2))
-        self._param_filter = tk.StringVar(value="")
-        fe = tk.Entry(filt, textvariable=self._param_filter, bg="#363636",
-                      fg="#dddddd", insertbackground="#dddddd", relief="flat")
-        fe.pack(side="left", fill=tk.X, expand=True, padx=(0, 2))
-        self._param_filter.trace_add("write", lambda *a: self._populate_params_table())
+        filt = QtWidgets.QWidget()
+        fl = QtWidgets.QHBoxLayout(filt)
+        fl.setContentsMargins(2, 0, 2, 0)
+        fl.addWidget(label("filter:", fg="#c0c0c0", font=("", 8)))
+        self._param_filter = QtWidgets.QLineEdit()
+        self._param_filter.setStyleSheet("QLineEdit { background-color: #363636;"
+                                         " color: #dddddd; border: none; }")
+        self._param_filter.textChanged.connect(lambda _t: self._populate_params_table())
+        fl.addWidget(self._param_filter, 1)
+        lay.addWidget(filt)
 
-        tree_frame = tk.Frame(sec, bg="#484848")
-        tree_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 2))
-        self.params_tree = ttk.Treeview(
-            tree_frame, columns=("val", "base"), show="tree headings",
-            style="Item.Treeview", selectmode="browse", height=16)
-        self.params_tree.heading("#0", text="Param")
-        self.params_tree.heading("val", text="Value")
-        self.params_tree.heading("base", text="Base")
-        self.params_tree.column("#0", width=self.scaled(150), stretch=True, minwidth=self.scaled(90))
-        self.params_tree.column("val", width=self.scaled(70), anchor="e", stretch=False)
-        self.params_tree.column("base", width=self.scaled(60), anchor="e", stretch=False)
-        self.params_tree.tag_configure("changed", foreground="#ffd24a")
-        self.params_tree.tag_configure("group", foreground="#9fd0ff")
-        sb = tk.Scrollbar(tree_frame, orient=tk.VERTICAL, command=self.params_tree.yview)
-        self.params_tree.configure(yscrollcommand=sb.set)
-        sb.pack(side=tk.RIGHT, fill=tk.Y)
-        self.params_tree.pack(fill=tk.BOTH, expand=True)
-        self.params_tree.bind("<Double-1>", self._on_param_double_click)
-        self._install_param_tooltip()
+        tree = QtWidgets.QTreeWidget()
+        tree.setColumnCount(3)
+        tree.setHeaderLabels(["Param", "Value", "Base"])
+        tree.setFont(qfont(("Courier", 8)))
+        tree.setUniformRowHeights(True)
+        tree.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        hdr = tree.header()
+        hdr.setStretchLastSection(False)
+        hdr.setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
+        hdr.setSectionResizeMode(1, QtWidgets.QHeaderView.Interactive)
+        hdr.setSectionResizeMode(2, QtWidgets.QHeaderView.Interactive)
+        tree.setColumnWidth(1, 70)
+        tree.setColumnWidth(2, 60)
+        tree.setStyleSheet(self.item_tree_stylesheet())
+        tree.itemDoubleClicked.connect(self._on_param_double_click)
+        tree.itemChanged.connect(self._on_param_item_changed)
+        lay.addWidget(tree, 1)
+        self.params_tree = tree
+        self._params_items = {}
+        self._params_populating = False
 
         self._populate_params_table()
 
-    def _install_param_tooltip(self):
-        """Hover tooltip on the params tree: show the param's description (from
-        tuning.FIELDS[name].doc) for whatever leaf row is under the cursor,
-        updating as the pointer moves between rows."""
-        tree = self.params_tree
-        state = {"tip": None, "row": None}
-
-        def hide(_e=None):
-            if state["tip"] is not None:
-                state["tip"].destroy()
-                state["tip"] = None
-            state["row"] = None
-
-        def on_motion(e):
-            import tuning
-            iid = tree.identify_row(e.y)
-            if not iid or not iid.startswith("p::"):
-                hide()
-                return
-            if iid == state["row"]:
-                return
-            hide()
-            name = iid[3:]
-            f = tuning.FIELDS.get(name)
-            doc = (getattr(f, "doc", "") or "").strip() if f else ""
-            text = f"{name}\n{doc}" if doc else name
-            w = tk.Toplevel(tree)
-            w.wm_overrideredirect(True)
-            w.withdraw()   # hide until measured + positioned (no top-left flash)
-            tk.Label(w, text=text, bg="#ffffe0", fg="#000000", font=("", 8),
-                     relief=tk.SOLID, borderwidth=1, padx=6, pady=4,
-                     justify=tk.LEFT, wraplength=self.scaled(420)).pack()
-            # Position it, then keep it fully on-screen: place to the left of the
-            # cursor if it would overflow the right edge, and above if it would
-            # overflow the bottom (never off the top/left either).
-            w.update_idletasks()
-            tw, th = w.winfo_reqwidth(), w.winfo_reqheight()
-            sw, sh = w.winfo_screenwidth(), w.winfo_screenheight()
-            margin = self.scaled(8)
-            x = e.x_root + self.scaled(14)
-            if x + tw + margin > sw:
-                x = e.x_root - tw - self.scaled(14)
-            x = max(margin, min(x, sw - tw - margin))
-            y = e.y_root + self.scaled(12)
-            if y + th + margin > sh:
-                y = e.y_root - th - self.scaled(12)
-            y = max(margin, min(y, sh - th - margin))
-            w.wm_geometry(f"+{int(x)}+{int(y)}")
-            w.deiconify()
-            state["tip"] = w
-            state["row"] = iid
-
-        tree.bind("<Motion>", on_motion, add="+")
-        tree.bind("<Leave>", hide, add="+")
-        tree.bind("<ButtonPress>", hide, add="+")
+    @staticmethod
+    def item_tree_stylesheet():
+        return ("QTreeWidget { background-color: #363636; color: #cccccc; }"
+                "QTreeWidget::item:selected { background-color: #3a5a8f; color: white; }"
+                "QHeaderView::section { background-color: #484848; color: #c0c0c0;"
+                " border: 1px solid #5a5a5a; padding: 1px 3px; }")
 
     def _populate_params_table(self):
         import tuning
+        from PySide6 import QtGui
         tree = getattr(self, "params_tree", None)
         if tree is None:
             return
-        needle = (self._param_filter.get() or "").strip().lower()
+        needle = (self._param_filter.text() or "").strip().lower()
         # Preserve each group's expand/collapse state across the rebuild — an edit
         # (or nav / re-detect) must NOT re-expand groups the user collapsed. While
         # a filter is active, force groups open so matches stay visible.
-        prev_open = {}
-        for kiid in tree.get_children(""):
-            prev_open[kiid] = bool(tree.item(kiid, "open"))
-            for siid in tree.get_children(kiid):
-                prev_open[siid] = bool(tree.item(siid, "open"))
+        prev_open = {iid: it.isExpanded() for iid, it in self._params_items.items()
+                     if iid.startswith("g::")}
 
         def _open(iid):
             return True if needle else prev_open.get(iid, True)
 
-        for iid in tree.get_children(""):
-            tree.delete(iid)
-        base = self._cfg_for_selection()
-        ov = self._param_overrides()
-        for kind, substages in tuning.GROUPS.items():
-            kind_iid = f"g::{kind}"
-            kind_added = False
-            for sub, names in substages.items():
-                sub_iid = f"g::{kind}::{sub}"
-                sub_added = False
-                for name in names:
-                    if needle and needle not in name.lower():
-                        continue
-                    if not kind_added:
-                        tree.insert("", tk.END, iid=kind_iid, text=kind,
-                                    open=_open(kind_iid), tags=("group",))
-                        kind_added = True
-                    if not sub_added:
-                        tree.insert(kind_iid, tk.END, iid=sub_iid, text=sub,
-                                    open=_open(sub_iid), tags=("group",))
-                        sub_added = True
-                    base_val = getattr(base, name)
-                    eff_val = ov[name] if name in ov else base_val
-                    changed = name in ov
-                    tree.insert(sub_iid, tk.END, iid=f"p::{name}", text=name,
-                                values=(self._param_value_str(name, eff_val),
-                                        self._param_value_str(name, base_val)),
-                                tags=(("changed",) if changed else ()))
+        self._params_populating = True
+        try:
+            tree.clear()
+            self._params_items = {}
+            base = self._cfg_for_selection()
+            ov = self._param_overrides()
+            group_fg = QtGui.QBrush(QtGui.QColor("#9fd0ff"))
+            changed_fg = QtGui.QBrush(QtGui.QColor("#ffd24a"))
+            right = int(Qt.AlignRight | Qt.AlignVCenter)
+            for kind, substages in tuning.GROUPS.items():
+                kind_iid = f"g::{kind}"
+                kind_item = None
+                for sub, names in substages.items():
+                    sub_iid = f"g::{kind}::{sub}"
+                    sub_item = None
+                    for name in names:
+                        if needle and needle not in name.lower():
+                            continue
+                        if kind_item is None:
+                            kind_item = QtWidgets.QTreeWidgetItem(tree, [kind])
+                            kind_item.setForeground(0, group_fg)
+                            self._params_items[kind_iid] = kind_item
+                        if sub_item is None:
+                            sub_item = QtWidgets.QTreeWidgetItem(kind_item, [sub])
+                            sub_item.setForeground(0, group_fg)
+                            self._params_items[sub_iid] = sub_item
+                        base_val = getattr(base, name)
+                        eff_val = ov[name] if name in ov else base_val
+                        leaf = QtWidgets.QTreeWidgetItem(
+                            sub_item, [name, self._param_value_str(name, eff_val),
+                                       self._param_value_str(name, base_val)])
+                        leaf.setData(0, Qt.UserRole, name)
+                        leaf.setTextAlignment(1, right)
+                        leaf.setTextAlignment(2, right)
+                        if name in ov:
+                            for col in range(3):
+                                leaf.setForeground(col, changed_fg)
+                        # Hover tooltip: the param's description from tuning.py.
+                        f = tuning.FIELDS.get(name)
+                        doc = (getattr(f, "doc", "") or "").strip() if f else ""
+                        tip = f"{name}\n{doc}" if doc else name
+                        for col in range(3):
+                            leaf.setToolTip(col, tip)
+                        self._params_items[f"p::{name}"] = leaf
+            for iid, it in self._params_items.items():
+                if iid.startswith("g::"):
+                    it.setExpanded(_open(iid))
+        finally:
+            self._params_populating = False
 
-    def _on_param_double_click(self, event):
+    def _on_param_double_click(self, item, column):
         import tuning
-        tree = self.params_tree
-        iid = tree.identify_row(event.y)
-        if not iid or not iid.startswith("p::"):
+        name = item.data(0, Qt.UserRole)
+        if not name:
             return
-        name = iid[3:]
         base_val = getattr(self._cfg_for_selection(), name)
         ov = self._param_overrides()
         cur = ov.get(name, base_val)
-        # Bool params toggle in place; others open an inline entry on the value cell.
+        # Bool params toggle in place; others open an inline editor on the value cell.
         if name in tuning.BOOL_FIELDS:
             self._commit_param(name, not bool(cur))
             return
-        col = tree.identify_column(event.x)
-        if col not in ("#1",):   # only the Value column is editable
+        if column != 1:   # only the Value column is editable
             return
-        bbox = tree.bbox(iid, "val")
-        if not bbox:
-            return
-        x, y, w, h = bbox
-        entry = tk.Entry(tree, bg="#2b2b2b", fg="#ffffff", insertbackground="#ffffff",
-                         relief="solid", borderwidth=1)
-        entry.insert(0, self._param_value_str(name, cur))
-        entry.select_range(0, tk.END)
-        entry.place(x=x, y=y, width=w, height=h)
-        entry.focus_set()
+        self._params_populating = True
+        item.setFlags(item.flags() | Qt.ItemIsEditable)
+        item.setText(1, self._param_value_str(name, cur))
+        self._params_populating = False
+        self.params_tree.editItem(item, 1)
 
-        def commit(_e=None):
-            text = entry.get()
-            entry.destroy()
-            try:
-                self._commit_param(name, _coerce_param(name, text))
-            except (ValueError, TypeError):
-                pass   # keep the old value on a bad parse
-        entry.bind("<Return>", commit)
-        entry.bind("<FocusOut>", commit)
-        entry.bind("<Escape>", lambda e: entry.destroy())
+    def _on_param_item_changed(self, item, column):
+        """Inline edit committed (Enter / focus-out): parse + store the override.
+        Esc cancels in Qt itself (no itemChanged)."""
+        if self._params_populating or column != 1:
+            return
+        name = item.data(0, Qt.UserRole)
+        if not name:
+            return
+        text = item.text(1)
+        try:
+            value = _coerce_param(name, text)
+        except (ValueError, TypeError):
+            value = None   # keep the old value on a bad parse
+        # Defer: rebuilding the tree from inside its own itemChanged is unsafe.
+        if value is None:
+            self.after_idle(self._populate_params_table)
+        else:
+            self.after_idle(self._commit_param, name, value)
 
     def _commit_param(self, name, value):
         """Store (or clear, if back to base) a per-frame param override + persist."""
@@ -1208,14 +1160,13 @@ class DustDebugUI(DebugUIBase):
         if not (getattr(self, "review_mode", False)
                 and len(getattr(self, "_review_rolls", []) or []) > 1):
             return
-        rr = ttk.Frame(parent)
-        rr.pack(side="top", fill="x")
+        rr = ToolbarRow()
+        parent.layout().addWidget(rr)
         self.roll_combo = self.make_readonly_combobox(
-            rr, self.roll_var, list(self._review_rolls))
-        self.roll_combo.pack(side="right", padx=2, pady=2)
-        self.roll_combo.bind("<<ComboboxSelected>>",
-                             lambda e: self._on_roll_selected())
-        ttk.Label(rr, text="Roll:").pack(side="right", padx=(8, 2))
+            rr, self.roll_var, list(self._review_rolls),
+            on_select=self._on_roll_selected)
+        rr.add_right(self.roll_combo)
+        self.toolbar_label(rr, "Roll:", side="right", fg="#dddddd")
         self.attach_tooltip(self.roll_combo,
                             "Switch which roll of this calibration session you "
                             "review; built once then cached / prefetched")
@@ -1244,7 +1195,7 @@ class DustDebugUI(DebugUIBase):
         self._roll_build_active = False
         self._roll_wait_target = self._review_current_roll
         if hasattr(self, "roll_combo"):
-            self.roll_combo.config(state="disabled")
+            self.roll_combo.setEnabled(False)
         self._show_canvas_message(f"Detecting roll {self._review_current_roll} …")
         self._kick_prefetch()
 
@@ -1262,8 +1213,7 @@ class DustDebugUI(DebugUIBase):
         self._kick_prefetch()
 
     def _on_roll_selected(self):
-        self.roll_combo.selection_clear()
-        self.root.after_idle(lambda: self.canvas.focus_set())
+        self.after_idle(self.canvas.focus_set)
         if not hasattr(self, "_roll_cache"):     # clicked before the prefetch seed
             self._seed_roll_cache()
         if self._roll_wait_target is not None:   # a switch is already in flight
@@ -1282,14 +1232,12 @@ class DustDebugUI(DebugUIBase):
             return
         if entry is None:                            # known to have no images
             self.roll_var.set(self._review_current_roll)
-            from tkinter import messagebox
-            messagebox.showerror("Roll unavailable",
-                                 f"Roll '{roll_id}' has no images.",
-                                 parent=self.root)
+            QtWidgets.QMessageBox.critical(self.root, "Roll unavailable",
+                                           f"Roll '{roll_id}' has no images.")
             return
         self._roll_wait_target = roll_id
         self.roll_var.set(roll_id)
-        self.roll_combo.config(state="disabled")
+        self.roll_combo.setEnabled(False)
         self._show_canvas_message(f"Detecting roll {roll_id} …")
         self._kick_prefetch()
 
@@ -1309,7 +1257,7 @@ class DustDebugUI(DebugUIBase):
         self._roll_build_q = queue.Queue()
         threading.Thread(target=self._roll_build_worker, args=(nxt,),
                          daemon=True).start()
-        self.root.after(150, self._poll_roll_build)
+        self.after(150, self._poll_roll_build)
 
     def _roll_build_worker(self, roll_id):
         def progress(pct):                           # real build progress -> overlay
@@ -1339,7 +1287,7 @@ class DustDebugUI(DebugUIBase):
         except queue.Empty:
             pass
         if terminal is None:
-            self.root.after(100, self._poll_roll_build)
+            self.after(100, self._poll_roll_build)
             return
         item = terminal
         self._roll_build_active = False
@@ -1359,19 +1307,17 @@ class DustDebugUI(DebugUIBase):
                 self._set_analyzing_pct(100.0)
                 self._clear_canvas_message()
                 if hasattr(self, "roll_combo"):
-                    self.roll_combo.config(state="readonly")
+                    self.roll_combo.setEnabled(True)
                 self.roll_var.set(self._review_current_roll)
-                from tkinter import messagebox
-                messagebox.showerror(
-                    "Roll switch failed",
-                    f"Could not build roll '{wt}'.", parent=self.root)
+                QtWidgets.QMessageBox.critical(
+                    self.root, "Roll switch failed", f"Could not build roll '{wt}'.")
         self._kick_prefetch()
 
     def _build_and_load_roll(self, roll_id, progress=None):
         """Build roll `roll_id`'s review into a throwaway dir and load it into
         memory (frames carry absolute source-JPG paths, so the dir can go right
         after). Returns (images, constants), or (None, None) if no images. Runs on
-        a background thread — no Tk access."""
+        a background thread — no GUI access."""
         import shutil
         import tempfile
         import detect_dust
@@ -1420,7 +1366,7 @@ class DustDebugUI(DebugUIBase):
         self._set_analyzing_pct(100.0)
         self._clear_canvas_message()
         if hasattr(self, "roll_combo"):
-            self.roll_combo.config(state="readonly")
+            self.roll_combo.setEnabled(True)
         if self.images:
             self._load_image_by_idx(0)        # render frame 0 (fast, uncontested)
         self.load_thumbnails_batched()        # then fill thumbs in the background
@@ -1433,41 +1379,33 @@ class DustDebugUI(DebugUIBase):
     # ------------------------------------------------------------------
 
     def extend_view_menu(self, view):
-        # Toggle settings are CHECKBUTTONS named for the thing itself (not
+        # Toggle settings are CHECKABLE items named for the thing itself (not
         # "Show X") — the checkmark IS the current state.
         # The two object GROUPS (algo-detected vs loaded-from-existing).
-        view.add_checkbutton(label="Detected spots (algo)",
-                             variable=self.show_detected_var,
-                             command=self._on_group_toggle)
-        view.add_checkbutton(label="Loaded spots (imported / missed)",
-                             variable=self.show_missed_var,
-                             command=self._on_group_toggle)
-        view.add_separator()
-        view.add_checkbutton(label="Rejected candidates",
-                             variable=self.show_rejected_var,
-                             command=self._on_rejected_toggle)
-        # The calibration-review source switcher is a RADIOBUTTON submenu (the
-        # bullet shows the current source) and is present ONLY in a --review
-        # session (run_calibration.py --review).
+        self.menu_check(view, "Detected spots (algo)", self.show_detected_var,
+                        self._on_group_toggle)
+        self.menu_check(view, "Loaded spots (imported / missed)", self.show_missed_var,
+                        self._on_group_toggle)
+        view.addSeparator()
+        self.menu_check(view, "Rejected candidates", self.show_rejected_var,
+                        self._on_rejected_toggle)
+        # The calibration-review source switcher is a RADIO submenu (the bullet
+        # shows the current source) and is present ONLY in a --review session
+        # (run_calibration.py --review).
         if getattr(self, "review_mode", False):
-            view.add_separator()
-            self._mv_review = tk.StringVar(value=self.review_source)
-            rev_menu = tk.Menu(view, tearoff=0)
+            view.addSeparator()
+            self._mv_review = Var(self.review_source)
+            rev_menu = self.menu_cascade(view, "Calibration review source  (R cycles)")
             rev_labels = {"fitted": "Fitted (this session)",
                           "gt": "Ground truth (annotation)", "live": "Live (preset)"}
             for src in self.REVIEW_CYCLE:
-                rev_menu.add_radiobutton(
-                    label=rev_labels.get(src, src), value=src,
-                    variable=self._mv_review,
-                    command=lambda s=src: self._set_review_source(s))
-            view.add_cascade(label="Calibration review source  (R cycles)",
-                             menu=rev_menu)
+                self.menu_radio(rev_menu, rev_labels.get(src, src), self._mv_review,
+                                src, command=lambda s=src: self._set_review_source(s))
 
     def extend_help_menu(self, helpm):
         # _show_legend / _show_shortcuts (both non-modal popups) live in the base.
-        helpm.add_command(label="Marker legend…", command=self._show_legend)
-        helpm.add_command(label="Mouse & keyboard shortcuts…",
-                          command=self._show_shortcuts)
+        self.menu_command(helpm, "Marker legend…", self._show_legend)
+        self.menu_command(helpm, "Mouse & keyboard shortcuts…", self._show_shortcuts)
 
     _SHORTCUTS_TEXT = (
         "MOUSE\n"
@@ -1580,22 +1518,22 @@ class DustDebugUI(DebugUIBase):
             return
         live = (not getattr(self, "review_mode", False)
                 or getattr(self, "review_source", "fitted") == "live")
-        try:
-            self._preset_combo.config(state="readonly" if live else "disabled")
-        except Exception:
-            pass
+        self._preset_combo.setEnabled(bool(live))
 
     def _update_review_btn(self):
         self._set_menu_var("_mv_review", self.review_source)
         if not hasattr(self, "review_btn"):
             return
         if not getattr(self, "review_mode", False):
-            self.review_btn.config(text="Source —", fg="#888888",
-                                   state=tk.DISABLED)
+            self.review_btn.setText("Source —")
+            set_fg(self.review_btn, "#888888")
+            self.review_btn.setEnabled(False)
             return
         text, fg = self._REVIEW_BTN_STYLE.get(self.review_source,
                                               self._REVIEW_BTN_STYLE["fitted"])
-        self.review_btn.config(text=text, fg=fg, state=tk.NORMAL)
+        self.review_btn.setText(text)
+        set_fg(self.review_btn, fg)
+        self.review_btn.setEnabled(True)
 
     def _preset_names(self):
         import tuning
@@ -1713,7 +1651,7 @@ class DustDebugUI(DebugUIBase):
         # sub-progress, so _poll_detect heartbeats the bar while it runs.
         self._show_canvas_message(f"Detecting {img['stem']} …")
         if hasattr(self, "_detect_status"):
-            self._detect_status.config(text=f"detecting {img['stem']}…")
+            self._detect_status.setText(f"detecting {img['stem']}…")
 
         def work():
             import detect_dust
@@ -1725,7 +1663,7 @@ class DustDebugUI(DebugUIBase):
                 self._detect_q.put((idx, None, None, str(ex)))
 
         threading.Thread(target=work, daemon=True).start()
-        self.root.after(150, self._poll_detect)
+        self.after(150, self._poll_detect)
 
     def _poll_detect(self):
         try:
@@ -1734,7 +1672,7 @@ class DustDebugUI(DebugUIBase):
             # Indeterminate heartbeat: nudge the overlay bar forward while the
             # (single-image, ~tens-of-seconds) detection runs, so it doesn't stall.
             self._set_analyzing_pct(min(85.0, getattr(self, "_prog_target", 0.0) + 1.0))
-            self.root.after(150, self._poll_detect)
+            self.after(150, self._poll_detect)
             return
         self._detecting = False
         self._set_analyzing_pct(100.0)
@@ -1778,7 +1716,7 @@ class DustDebugUI(DebugUIBase):
                     if hasattr(self, "params_tree"):
                         self._populate_params_table()
         if hasattr(self, "_detect_status"):
-            self._detect_status.config(text=("" if not err else f"error: {err}"))
+            self._detect_status.setText(("" if not err else f"error: {err}"))
 
     # ------------------------------------------------------------------
     # Boost region: re-detect a user-drawn rectangle at raised sensitivity
@@ -2037,13 +1975,11 @@ class DustDebugUI(DebugUIBase):
         man_on = self.boost_region_mode and not self._boost_auto
         auto_on = self.boost_region_mode and self._boost_auto
         if hasattr(self, "boost_region_btn"):
-            self.boost_region_btn.config(
-                text=("◉ Boosting…" if man_on else "⊕ Boost region"),
-                fg=("#ffd24a" if man_on else "white"))
+            self.boost_region_btn.setText("◉ Boosting…" if man_on else "⊕ Boost region")
+            set_fg(self.boost_region_btn, "#ffd24a" if man_on else "white")
         if hasattr(self, "boost_auto_btn"):
-            self.boost_auto_btn.config(
-                text=("◉ Auto…" if auto_on else "⚡ Auto"),
-                fg=("#ffd24a" if auto_on else "white"))
+            self.boost_auto_btn.setText("◉ Auto…" if auto_on else "⚡ Auto")
+            set_fg(self.boost_auto_btn, "#ffd24a" if auto_on else "white")
 
     def _boost_detect_region(self, ix1, iy1, ix2, iy2):
         """Re-detect ONLY the [ix1,iy1]-[ix2,iy2] rectangle at raised sensitivity on
@@ -2113,7 +2049,7 @@ class DustDebugUI(DebugUIBase):
             self._show_canvas_message(f"Boost-detecting region (×{levels[0]:g}) …")
             status = f"boost ×{levels[0]:g}…"
         if hasattr(self, "_detect_status"):
-            self._detect_status.config(text=status)
+            self._detect_status.setText(status)
 
         def work():
             import detect_dust
@@ -2138,20 +2074,20 @@ class DustDebugUI(DebugUIBase):
                 self._boost_q.put((idx, None, str(ex), None))
 
         threading.Thread(target=work, daemon=True).start()
-        self.root.after(150, self._poll_boost_detect)
+        self.after(150, self._poll_boost_detect)
 
     def _poll_boost_detect(self):
         try:
             idx, spots, err, level = self._boost_q.get_nowait()
         except queue.Empty:
             self._set_analyzing_pct(min(85.0, getattr(self, "_prog_target", 0.0) + 1.0))
-            self.root.after(150, self._poll_boost_detect)
+            self.after(150, self._poll_boost_detect)
             return
         self._detecting = False
         self._set_analyzing_pct(100.0)
         self._clear_canvas_message()
         if hasattr(self, "_detect_status"):
-            self._detect_status.config(text=("" if not err else f"error: {err}"))
+            self._detect_status.setText(("" if not err else f"error: {err}"))
         pend = getattr(self, "_boost_pending", None)
         self._boost_pending = None
         if spots is None or pend is None or idx != pend[0] or idx >= len(self.images):
@@ -2226,7 +2162,7 @@ class DustDebugUI(DebugUIBase):
         # (dims / detected / rejected) lives in the bottom "Selected" box via
         # default_info_text; the visibility toggles are View-menu checkbuttons;
         # the legend + shortcuts are Help-menu popups — all like auto_negadoctor.
-        self.status_label.pack_forget()
+        self.status_label.hide()
 
     # Marker legend + the full mouse/key reference live on the Help menu (popups),
     # NOT in the left panel — same as auto_negadoctor.
@@ -2247,32 +2183,23 @@ class DustDebugUI(DebugUIBase):
 
     def build_feature_menus(self, menubar):
         """The 'Annotate' cascade — the edit actions that used to be the
-        lower-left button column (SHOW_BOTTOM_BUTTONS is now False, like
-        auto_negadoctor). 'Remove Missed' is enabled only when a missed marker
-        is selected; the existing `self.remove_missed_btn.config(state=…)` call
-        sites drive that menu entry through a tiny proxy (see _MenuEntryState)."""
-        ann = tk.Menu(menubar, tearoff=0)
-        ann.add_command(label="Rejected → Missed", accelerator="R",
-                        command=self._mark_rejected_as_missed)
-        ann.add_command(label="Mark false positive", accelerator="M",
-                        command=self._mark_fp)
-        ann.add_command(label="Clear FP mark", accelerator="C",
-                        command=self._clear_fp)
-        rm_idx = ann.index("end") + 1
-        ann.add_command(label="Remove missed", accelerator="Del",
-                        command=self._remove_missed, state=tk.DISABLED)
-        ann.add_separator()
-        ann.add_command(label="Draw missed thread", accelerator="T",
-                        command=self._toggle_thread_draw)
-        ann.add_command(label="Boost region (find missed dust)", accelerator="G",
-                        command=lambda: self._toggle_boost_region(auto=False))
-        ann.add_command(label="Auto-boost region (escalate to find something)",
-                        command=lambda: self._toggle_boost_region(auto=True))
-        ann.add_separator()
-        ann.add_command(label="Clear selection", command=self._clear_selection)
-        menubar.add_cascade(label="Annotate", menu=ann)
-        # Drive the (formerly button) enable/disable through the menu entry.
-        self.remove_missed_btn = _MenuEntryState(ann, rm_idx)
+        lower-left button column (SHOW_BOTTOM_BUTTONS is False, like
+        auto_negadoctor). 'Remove missed' is enabled only when a missed marker
+        is selected (self.remove_missed_btn is that menu QAction)."""
+        ann = self.menu_cascade(menubar, "Annotate")
+        self.menu_command(ann, "Rejected → Missed", self._mark_rejected_as_missed, "R")
+        self.menu_command(ann, "Mark false positive", self._mark_fp, "M")
+        self.menu_command(ann, "Clear FP mark", self._clear_fp, "C")
+        self.remove_missed_btn = self.menu_command(
+            ann, "Remove missed", self._remove_missed, "Del", enabled=False)
+        ann.addSeparator()
+        self.menu_command(ann, "Draw missed thread", self._toggle_thread_draw, "T")
+        self.menu_command(ann, "Boost region (find missed dust)",
+                          lambda: self._toggle_boost_region(auto=False), "G")
+        self.menu_command(ann, "Auto-boost region (escalate to find something)",
+                          lambda: self._toggle_boost_region(auto=True))
+        ann.addSeparator()
+        self.menu_command(ann, "Clear selection", self._clear_selection)
 
     def bind_feature_keys(self):
         self.bind_key("<m>", lambda e: self._mark_fp())
@@ -2569,8 +2496,8 @@ class DustDebugUI(DebugUIBase):
         # produce thousands of rejects, so cull to the visible canvas — otherwise
         # every pan/zoom would redraw all of them.
         if self.show_rejected_var.get():
-            cw = self.canvas.winfo_width()
-            ch = self.canvas.winfo_height()
+            cw = self.canvas.width()
+            ch = self.canvas.height()
             for i, r in enumerate(img_dict.get("rejected") or []):
                 cx, cy = image_to_canvas(r["cx"], r["cy"],
                                          self.offset_x, self.offset_y, self.zoom)
@@ -2825,7 +2752,7 @@ class DustDebugUI(DebugUIBase):
 
     def _adjust_missed_radius(self, event):
         """Scroll wheel: grow/shrink a hand-added missed dust's heal brush radius."""
-        delta = 1 if (event.num == 4 or getattr(event, "delta", 0) > 0) else -1
+        delta = 1 if event.delta > 0 else -1
         idx = next(iter(self.selected_missed))
         img_dict = self.images[self.current_idx]
         stem = img_dict["stem"]
@@ -2847,12 +2774,7 @@ class DustDebugUI(DebugUIBase):
 
     def _adjust_radius_correction(self, event):
         """Scroll wheel: grow/shrink the radius correction for the selected detected spot."""
-        if event.num == 4:
-            delta = 1
-        elif event.num == 5:
-            delta = -1
-        else:
-            delta = 1 if event.delta > 0 else -1
+        delta = 1 if event.delta > 0 else -1
 
         idx = next(iter(self.selected_detected))
         img_dict = self.images[self.current_idx]
@@ -2955,7 +2877,7 @@ class DustDebugUI(DebugUIBase):
         # Boost-region mode: a PLAIN drag defines the rectangle. A Ctrl+drag is
         # NOT claimed, so it falls through to the base's zoom-to-rectangle — the
         # zoom gesture keeps working even while this tool is armed.
-        if self.boost_region_mode and not (event.state & 0x4):
+        if self.boost_region_mode and not event.ctrl:
             self._boost_drag_active = True
             self.drag_start = (event.x, event.y)
             self.is_dragging = False
@@ -3134,7 +3056,7 @@ class DustDebugUI(DebugUIBase):
             self.selected_detected = new_sel
             self.selected_missed = new_missed
             self.selected_rejected = new_rejected
-        self.remove_missed_btn.config(state=tk.NORMAL if self.selected_missed else tk.DISABLED)
+        self.remove_missed_btn.setEnabled(bool(self.selected_missed))
         self._update_info_from_selection()
         self._redraw_markers()
 
@@ -3209,7 +3131,7 @@ class DustDebugUI(DebugUIBase):
         self.selected_missed = {new_idx}
         self.selected_source = None
         self.selected_missed_source = None
-        self.remove_missed_btn.config(state=tk.NORMAL)
+        self.remove_missed_btn.setEnabled(True)
         self._auto_save(stem)
         self._redraw_markers()
         self._update_count_label()
@@ -3237,7 +3159,7 @@ class DustDebugUI(DebugUIBase):
                 self.selected_missed.discard(idx)
             else:
                 self.selected_missed.add(idx)
-            self.remove_missed_btn.config(state=tk.NORMAL if self.selected_missed else tk.DISABLED)
+            self.remove_missed_btn.setEnabled(bool(self.selected_missed))
             self._update_info_from_selection()
             self._redraw_markers()
         elif kind == "rejected":
@@ -3259,7 +3181,7 @@ class DustDebugUI(DebugUIBase):
             self.selected_source = None
             self.selected_missed_source = None
             self.selected_keypoint = kp
-            self.remove_missed_btn.config(state=tk.DISABLED)
+            self.remove_missed_btn.setEnabled(False)
             self._update_info_from_selection()
             img_dict = self.images[self.current_idx]
             spots = img_dict.get("detected") or []
@@ -3289,13 +3211,13 @@ class DustDebugUI(DebugUIBase):
 
         if kind == "detected":
             self.selected_detected = {idx}
-            self.remove_missed_btn.config(state=tk.DISABLED)
+            self.remove_missed_btn.setEnabled(False)
         elif kind == "source":
             self.selected_source = idx
-            self.remove_missed_btn.config(state=tk.DISABLED)
+            self.remove_missed_btn.setEnabled(False)
         elif kind == "missed_source":
             self.selected_missed_source = idx
-            self.remove_missed_btn.config(state=tk.DISABLED)
+            self.remove_missed_btn.setEnabled(False)
             self._set_info_text(
                 f"Healing source for missed dust #{idx} selected.\n"
                 f"  Drag it to move the healing source.")
@@ -3303,13 +3225,13 @@ class DustDebugUI(DebugUIBase):
             return
         elif kind == "rejected":
             self.selected_rejected = {idx}
-            self.remove_missed_btn.config(state=tk.DISABLED)
+            self.remove_missed_btn.setEnabled(False)
         elif kind == "missed":
             self.selected_missed = {idx}
-            self.remove_missed_btn.config(state=tk.NORMAL)
+            self.remove_missed_btn.setEnabled(True)
         elif kind == "missed_stroke":
             self.selected_missed_stroke = idx
-            self.remove_missed_btn.config(state=tk.NORMAL)
+            self.remove_missed_btn.setEnabled(True)
             self._set_info_text(
                 f"Missed thread #{idx} selected.\n  Del = remove it.")
             self._refresh_note_entry()
@@ -3591,7 +3513,7 @@ class DustDebugUI(DebugUIBase):
         ann = self.annotations[stem]
         fp = len(ann["false_positives"])
         missed = len(ann["missed_dust"])
-        self.count_label.config(text=f"FP: {fp} | Missed: {missed}")
+        self.count_label.setText(f"FP: {fp} | Missed: {missed}")
 
     # ------------------------------------------------------------------
     # Annotation actions
@@ -3646,7 +3568,7 @@ class DustDebugUI(DebugUIBase):
             if self.selected_missed_stroke < len(ms_list):
                 del ms_list[self.selected_missed_stroke]
             self.selected_missed_stroke = None
-            self.remove_missed_btn.config(state=tk.DISABLED)
+            self.remove_missed_btn.setEnabled(False)
             self._auto_save(stem)
             self._redraw_markers()
             self._set_info_text("Missed thread removed.")
@@ -3658,7 +3580,7 @@ class DustDebugUI(DebugUIBase):
             if idx < len(md_list):
                 del md_list[idx]
         self.selected_missed = set()
-        self.remove_missed_btn.config(state=tk.DISABLED)
+        self.remove_missed_btn.setEnabled(False)
         self._auto_save(stem)
         self._redraw_markers()
         self._update_count_label()
@@ -3778,13 +3700,13 @@ class DustDebugUI(DebugUIBase):
 
         if row["kind"] == "detected":
             self.selected_detected = {row["idx"]}
-            self.remove_missed_btn.config(state=tk.DISABLED)
+            self.remove_missed_btn.setEnabled(False)
         elif row["kind"] == "missed":
             self.selected_missed = {row["idx"]}
-            self.remove_missed_btn.config(state=tk.NORMAL)
+            self.remove_missed_btn.setEnabled(True)
         elif row["kind"] == "missed_stroke":
             self.selected_missed_stroke = row["idx"]
-            self.remove_missed_btn.config(state=tk.NORMAL)
+            self.remove_missed_btn.setEnabled(True)
 
         self._update_info_from_selection()
         self._redraw_markers()

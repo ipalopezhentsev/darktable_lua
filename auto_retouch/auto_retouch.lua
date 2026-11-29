@@ -756,6 +756,8 @@ end
 -- manifests Python needs. Shared by export_and_detect and the import-GT flow.
 -- Returns exported_files, filename_to_image (safe_name -> dt image), or nil on
 -- a zero-export failure.
+local write_frame_manifests   -- defined below (forward declaration)
+
 local function export_frames(images, export_dir)
   -- Create JPEG format
   local format = dt.new_format("jpeg")
@@ -763,7 +765,6 @@ local function export_frames(images, export_dir)
   -- Export each selected image at full resolution
   local exported_files = {}
   local filename_to_image = {}
-  local source_paths = {}
 
   for i, image in ipairs(images) do
     format.max_width = image.width
@@ -781,11 +782,6 @@ local function export_frames(images, export_dir)
     if success then
       table.insert(exported_files, filename)
       filename_to_image[safe_name] = image
-      -- Record the original source path so the temp export folder isn't
-      -- anonymous (and a per-roll calibration GT can be keyed by source path,
-      -- not the stem — every roll has a DSC_0013). image.path is the directory
-      -- holding the original raw/file.
-      source_paths[safe_name] = image.path .. "/" .. image.filename
       dt.print(string.format(_("  Exported: %s"), filename))
     else
       dt.print(string.format(_("  Failed to export: %s"), image.filename))
@@ -797,6 +793,22 @@ local function export_frames(images, export_dir)
   if #exported_files == 0 then
     dt.print(_("No files exported, aborting"))
     return nil, nil
+  end
+
+  write_frame_manifests(filename_to_image, export_dir)
+  return exported_files, filename_to_image
+end
+
+-- transform_params.txt (per-frame flip/crop/ashift from the XMP) + source_paths.txt
+-- for `filename_to_image` (safe_name -> dt image). Split out of export_frames so a
+-- REUSED export (find_reusable_export) refreshes them without exporting.
+write_frame_manifests = function(filename_to_image, export_dir)
+  -- Record each frame's original source path so the temp export folder isn't
+  -- anonymous (and a per-roll calibration GT can be keyed by source path, not
+  -- the stem — every roll has a DSC_0013). image.path is the raw's directory.
+  local source_paths = {}
+  for safe_name, image in pairs(filename_to_image) do
+    source_paths[safe_name] = image.path .. "/" .. image.filename
   end
 
   -- Write per-image transform params (flip/crop) for Python
@@ -844,8 +856,6 @@ local function export_frames(images, export_dir)
   if not dtu.write_source_paths(export_dir, source_paths) then
     dlog.msg(dlog.warn, "export_frames", "Could not write source_paths.txt")
   end
-
-  return exported_files, filename_to_image
 end
 
 -- Export images at full resolution and run Python dust detection.
@@ -1099,6 +1109,42 @@ end
 -- imported retouch). For each CHANGED frame we disable the prior DUST instances
 -- (keeping the sensor-dust one) and add the final set as a new instance. The temp
 -- folder is KEPT (it becomes calibration ground truth).
+-- ===================================================================
+-- Export reuse (see dt_utils.find_reusable_export / auto_negadoctor)
+-- ===================================================================
+
+-- source raw path -> export dir of its latest kept clean (un-healed) export
+local EXPORT_INDEX = (os.getenv("TEMP") or os.getenv("TMP") or "/tmp")
+  .. "/darktable_autoretouch_index.txt"
+
+-- What the clean export renders, beyond the XMP: full-res JPEG at the export
+-- module's quality. Bump the trailing version if the export recipe changes.
+local function export_settings_sig()
+  local q = 0
+  pcall(function() q = dt.new_format("jpeg").quality end)
+  return "jpeg|fullres|q=" .. tostring(q) .. "|v1"
+end
+
+-- The selection as export-reuse frame records. The fingerprint is the XMP
+-- pipeline WITHOUT retouch (all retouch is disabled for the clean export) and
+-- WITHOUT mask shapes (retouch forms live in the same cumulative snapshots, so
+-- they would change on every apply) — see dt_utils.pipeline_signature.
+local function reuse_frames(images)
+  local sig = export_settings_sig()
+  local frames = {}
+  for i, image in ipairs(images) do
+    local base_name = image.filename:match("(.+)%..+$") or image.filename
+    local xmp = read_xmp(image)
+    frames[i] = {
+      stem = df.sanitize_filename(base_name),
+      src = image.path .. "/" .. image.filename,
+      fp = xmp and dtu.fnv1a64_hex(sig .. "\n" .. dtu.pipeline_signature(
+             xmp, { retouch = true }, { masks = false })) or nil,
+    }
+  end
+  return frames
+end
+
 local function export_import_and_edit()
   dlog.log_level(dlog.info)
   math.randomseed(os.time() + os.clock() * 1000)
@@ -1122,28 +1168,66 @@ local function export_import_and_edit()
     dt.print(_("None of the selected frames has active retouch — opening a fresh detection to edit/seed."))
   end
 
-  -- Temp folder is KEPT (becomes calibration GT).
-  local temp_dir = os.getenv("TEMP") or os.getenv("TMP") or "/tmp"
-  local export_dir = temp_dir .. "/darktable_autoretouch_" .. os.time()
-  if not df.mkdir(export_dir) then
-    dt.print(_("Failed to create temp directory: " .. export_dir))
-    return
-  end
+  -- 0. Reuse the kept export of exactly this selection when nothing but
+  --    retouch changed since (re-running right after an apply): the clean,
+  --    un-healed scan would be byte-identical, and a full-res export is slow.
+  local frames = reuse_frames(images)
+  local export_dir, why_not = dtu.find_reusable_export(EXPORT_INDEX, frames, ".jpg")
+  local filename_to_image
 
-  -- 1. Disable ALL retouch so the export is the clean, un-healed scan.
-  local restore_records = disable_all_retouch_for_export(images)
+  if export_dir then
+    filename_to_image = filename_to_image_sel
+    -- refresh flip/crop/ashift + source manifests (cheap, from the XMPs)
+    write_frame_manifests(filename_to_image, export_dir)
+    -- The previous session's results/decisions must never be re-read as this
+    -- run's, and its detection is dropped so the UI re-detects (current
+    -- algorithm/preset) and captures this run's import baseline.
+    for i, fr in ipairs(frames) do
+      os.remove(export_dir .. "/" .. fr.stem .. "_debug_spots.json")
+    end
+    for i, name in ipairs({ "close_choices.txt", "dust_results.txt",
+                            "import_changed.txt", "import_baseline.json" }) do
+      os.remove(export_dir .. "/" .. name)
+    end
+    dt.print(string.format(
+      _("Reusing the existing export of these %d frames (edits unchanged): %s"),
+      #images, export_dir))
+    dlog.msg(dlog.info, "export_import_and_edit", "Reusing export dir " .. export_dir)
+  else
+    dlog.msg(dlog.info, "export_import_and_edit", "Fresh export: " .. tostring(why_not))
+    -- Temp folder is KEPT (becomes calibration GT).
+    local temp_dir = os.getenv("TEMP") or os.getenv("TMP") or "/tmp"
+    export_dir = temp_dir .. "/darktable_autoretouch_" .. os.time()
+    if not df.mkdir(export_dir) then
+      dt.print(_("Failed to create temp directory: " .. export_dir))
+      return
+    end
 
-  -- 2. Export clean frames + transform/source manifests.
-  dt.print(string.format(_("Exporting %d images to %s (clean, un-healed)"), #images, export_dir))
-  local exported_files, filename_to_image = export_frames(images, export_dir)
+    -- 1. Disable ALL retouch so the export is the clean, un-healed scan.
+    local restore_records = disable_all_retouch_for_export(images)
 
-  -- 3. Restore the user's retouch immediately (Python reads the real masks from
-  --    the restored XMP; the clean export is already on disk).
-  restore_xmps(restore_records)
+    -- 2. Export clean frames + transform/source manifests.
+    dt.print(string.format(_("Exporting %d images to %s (clean, un-healed)"), #images, export_dir))
+    local exported_files
+    exported_files, filename_to_image = export_frames(images, export_dir)
 
-  if not exported_files then
-    dt.print(_("Export failed; nothing to edit"))
-    return
+    -- 3. Restore the user's retouch immediately (Python reads the real masks from
+    --    the restored XMP; the clean export is already on disk).
+    restore_xmps(restore_records)
+
+    if not exported_files then
+      dt.print(_("Export failed; nothing to edit"))
+      return
+    end
+
+    -- Record what each JPEG was rendered from + index the dir for reuse.
+    local exported = {}
+    for i, fr in ipairs(frames) do
+      if filename_to_image[fr.stem] then exported[#exported + 1] = fr end
+    end
+    if not dtu.record_export(EXPORT_INDEX, export_dir, exported) then
+      dlog.msg(dlog.warn, "export_import_and_edit", "Could not record export for reuse")
+    end
   end
 
   -- 4. source_xmp.txt: dust/sensor labels + stem -> original sidecar path.
@@ -1337,7 +1421,31 @@ end
 -- Plugin registration
 -- ===================================================================
 
+-- Open the calibration manager (tests/calibration_ui.py) in the background: it is
+-- a long-lived window that queues runs as subprocesses, so darktable must not
+-- block on it. Needs no selection.
+local function open_calibration_ui()
+  dlog.log_level(dlog.info)
+  local script = script_dir .. "tests/calibration_ui.py"
+  if not df.check_if_file_exists(script) then
+    dt.print(string.format(_("Calibration UI not found: %s"), script))
+    return
+  end
+  local temp_dir = os.getenv("TEMP") or os.getenv("TMP") or "/tmp"
+  local scratch = temp_dir .. "/darktable_autoretouch_calibration_ui"
+  df.mkdir(scratch)
+  local log_file = scratch .. "/calibration_ui.log"
+  local command = string.format('%s -u "%s"', dtu.python_command(script_dir), script)
+  if dtu.launch_detached(command, scratch, log_file) then
+    dt.print(string.format(_("Opening the retouch calibration manager (log: %s)"), log_file))
+  else
+    dt.print(_("Failed to launch the calibration manager"))
+  end
+end
+
 local function destroy()
+    dt.gui.libs.image.destroy_action("AutoRetouch_Calibration")
+    pcall(dt.destroy_event, "AutoRetouch_Calibration", "shortcut")
     dt.gui.libs.image.destroy_action("AutoRetouch")
     dt.gui.libs.image.destroy_action("AutoRetouch_SensorDust")
     dt.gui.libs.image.destroy_action("AutoRetouch_Apply_From_Folder")
@@ -1403,6 +1511,21 @@ dt.register_event(
     "shortcut",
     function(event, shortcut) edit_sensor_dust() end,
     "AutoRetouch_SensorDust"
+)
+
+-- Calibration manager (configs / run queue / results + review), non-blocking.
+dt.gui.libs.image.register_action(
+    "AutoRetouch_Calibration",
+    _("Auto retouch calibration manager"),
+    function() open_calibration_ui() end,
+    _("Open the dust-detection calibration manager: edit calibration configs, queue runs, browse results and review sessions (no selection needed)")
+)
+
+dt.register_event(
+    "AutoRetouch_Calibration",
+    "shortcut",
+    function(event, shortcut) open_calibration_ui() end,
+    "AutoRetouch_Calibration"
 )
 
 script_data.destroy = destroy
