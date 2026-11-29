@@ -8,3 +8,4 @@ __pycache__/
 # regenerate locally from darktable; see auto_negadoctor/tests/fixtures/rolls/README.md.
 # Each annotated roll keeps its TIFFs alongside its committed annotations.
 auto_negadoctor/tests/fixtures/rolls/**/*.tif
+.claude/settings.local.json
