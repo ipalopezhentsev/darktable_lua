@@ -47,6 +47,20 @@
       Dmin/film-base is NOT reconstructed (an annotation carries a patch rect,
       not a Dmin vector) — it's left to the fresh auto re-derivation, reliably
       ~identical for the roll.
+   **The XMP decides whether a saved edit is still valid (2026-11-29).**
+   `persist_durable_annotations` stamps each sidecar with `xmp_negadoctor` =
+   the negadoctor params hex its XMP will carry after Lua finishes (the
+   `applied_results.txt` blob when the close dialog chose apply, else the
+   session-start state from `applied_state.txt`, `""` = none). The seed uses
+   the sidecar only while the CURRENT XMP state equals that stamp, so
+   **Remove → re-run starts fresh** and a darkroom tweak of negadoctor falls
+   through to (2) instead of being overridden by an old sidecar; unapplied
+   work on a still-clean frame still resumes. A legacy unstamped sidecar is
+   trusted only while the frame is still inverted. The seed also DELETES any
+   `{stem}_annotations.json` already in the session dir first (a reused export
+   folder holds the previous session's), and the Lua reuse branch deletes the
+   stale `applied_state.txt` (only rewritten when some frame is inverted).
+   Guarded by `tests/test_continuous_edit.py` (fixture-free).
    Rects are normalized [0,1] (export-resolution-independent). Reconstructed/
    loaded annotations are OVERRIDES applied on top of the fresh clean-negative
    auto analysis, so a re-edit = "continue from the current look."
@@ -476,8 +490,10 @@ and every fingerprint matches the CURRENT XMP. Applying our own edits doesn't
 change the fingerprint (negadoctor/crop/lens are excluded), so apply → re-run
 reuses; touching any other module (exposure, WB, retouch, …) or deleting the temp
 folder forces a fresh export. On reuse, stale `close_choices.txt` /
-`applied_results.txt` are deleted first and `applied_state.txt` is rebuilt
-read-only (`collect_applied_state`); the UI still RE-ANALYZES (picks up algorithm
+`applied_results.txt` / `applied_state.txt` are deleted first and
+`applied_state.txt` is rebuilt read-only (`collect_applied_state`) — the export
+is reusable after a Remove, the previous session's EDITS are not (see the
+`xmp_negadoctor` stamp in Data Flow §1); the UI still RE-ANALYZES (picks up algorithm
 changes; it's the export that was slow). Verified against the user's two sessions
 of the same roll: 35/37 TIFFs bit-identical, the rest ≤0.002 — the re-export was
 pure waste. auto_retouch's unified action uses the same shared helpers (see
@@ -1013,6 +1029,10 @@ behavior (and self-test non-trivial checkers).
   near-neutral render) but keeps the orange roll colour, that `off` refuses the
   fallback and `on` forces it, and `make_params(bw=)` stamps film_stock. See the
   "Black & white film" section.
+- `tests/test_continuous_edit.py` — continuous-edit annotation seeding follows
+  the darktable state (fixture-free): apply → re-run continues the edit; apply →
+  Remove → re-run on the reused folder starts fresh; a darkroom negadoctor tweak
+  beats the old sidecar; unapplied work resumes; legacy unstamped sidecars.
 - `tests/test_calibration_runner.py` — self-tests for the spec-05 calibration
   runner: the optimizers find a synthetic minimum, the crop over-trim metric is
   correct (delegates to `run_quality_tests.selftest_crop_overtrim`), the

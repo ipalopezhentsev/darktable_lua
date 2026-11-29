@@ -438,22 +438,57 @@ def _annotation_from_applied(nega_hex, crop_hex=None):
     return ann
 
 
+# Field stamped into the durable sidecar: the negadoctor params hex the frame's
+# XMP carries for this saved edit ("" = no active negadoctor). The sidecar is
+# only trusted while the XMP still matches — the XMP is the source of truth, so
+# a Remove (or a darkroom tweak of negadoctor) since the save invalidates it.
+DURABLE_XMP_STATE_KEY = "xmp_negadoctor"
+
+
+def _xmp_nega_hex(applied_state, stem):
+    """The frame's active negadoctor params hex per applied_state ("" = none)."""
+    return ((applied_state.get(stem) or {}).get("negadoctor") or "").lower()
+
+
+def _durable_matches_xmp(data, xmp_hex):
+    """True when a durable sidecar's stamped XMP state equals the current one.
+    A legacy sidecar (no stamp) is trusted only while the frame is still
+    inverted — after a Remove it would resurrect the removed edit."""
+    recorded = data.get(DURABLE_XMP_STATE_KEY)
+    if recorded is None:
+        return bool(xmp_hex)
+    return str(recorded).lower() == xmp_hex
+
+
 def seed_session_annotations(stem_to_src, applied_state, session_dir):
     """Seed the debug session's {stem}_annotations.json for continuous edit.
     Precedence per frame: the durable sidecar next to the source raw (richest —
-    carries patches/notes) if present, else reconstruct from the already-applied
-    XMP params (`applied_state`), else nothing (fresh auto-detection)."""
-    n_durable = n_xmp = 0
+    carries patches/notes) if it still matches the XMP's negadoctor state, else
+    reconstruct from the already-applied XMP params (`applied_state`), else
+    nothing (fresh auto-detection). Any annotation file already in session_dir
+    (a REUSED export folder holds the previous session's) is dropped first, so
+    it can never outlive the darktable state it was made for."""
+    n_durable = n_xmp = n_stale = 0
     for stem in set(stem_to_src) | set(applied_state):
         dest = Path(session_dir) / f"{stem}_annotations.json"
+        try:
+            dest.unlink(missing_ok=True)
+        except OSError as e:
+            print(f"  Warning: could not clear old session annotations for {stem}: {e}")
+        xmp_hex = _xmp_nega_hex(applied_state, stem)
         src = stem_to_src.get(stem)
         durable = _durable_ann_path(src, stem) if src else None
         if durable and durable.exists():
             try:
-                shutil.copyfile(durable, dest)
-                n_durable += 1
-                continue
-            except OSError as e:
+                with open(durable, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if _durable_matches_xmp(data, xmp_hex):
+                    with open(dest, "w", encoding="utf-8") as f:
+                        json.dump(data, f, indent=2)
+                    n_durable += 1
+                    continue
+                n_stale += 1
+            except (OSError, ValueError) as e:
                 print(f"  Warning: could not load saved annotations for {stem}: {e}")
         st = applied_state.get(stem)
         if st and st.get("negadoctor"):
@@ -465,25 +500,58 @@ def seed_session_annotations(stem_to_src, applied_state, session_dir):
                 n_xmp += 1
             except Exception as e:
                 print(f"  Warning: could not reconstruct annotations for {stem}: {e}")
-    if n_durable or n_xmp:
+    if n_durable or n_xmp or n_stale:
         print(f"Continuous edit: seeded {n_durable} frame(s) from saved "
-              f"annotations, {n_xmp} from the applied XMP")
+              f"annotations, {n_xmp} from the applied XMP; ignored {n_stale} "
+              f"saved edit(s) no longer matching darktable (e.g. after Remove)")
     return n_durable, n_xmp
 
 
-def persist_durable_annotations(stem_to_src, session_dir):
+def _close_applied_params(session_dir):
+    """{stem: params hex} the Lua apply step is about to write into the XMPs —
+    the UI's applied_results.txt, but only when the close dialog chose apply.
+    Mirrors the Lua parse_applied_results acceptance (152-char hex)."""
+    choices = Path(session_dir) / "close_choices.txt"
+    try:
+        if "apply=1" not in choices.read_text(encoding="utf-8").split():
+            return {}
+        lines = (Path(session_dir) / "applied_results.txt").read_text(
+            encoding="utf-8").splitlines()
+    except OSError:
+        return {}
+    out = {}
+    for line in lines:
+        parts = line.strip().split("|")
+        if len(parts) >= 3 and parts[0] == "OK" and parts[2].startswith("params="):
+            hx = parts[2][len("params="):]
+            if len(hx) == 152:
+                out[parts[1]] = hx.lower()
+    return out
+
+
+def persist_durable_annotations(stem_to_src, session_dir, applied_state=None):
     """Copy the debug UI's {stem}_annotations.json from session_dir back to the
     durable sidecar next to each source raw, so the NEXT annotate-apply run
-    starts from these corrections."""
+    starts from these corrections. Each copy is stamped with the negadoctor
+    state its XMP will carry once Lua finishes (the applied params when the
+    user chose apply, else the state at session start), so the next seed can
+    tell whether darktable still reflects this edit."""
+    applied_state = applied_state or {}
+    will_apply = _close_applied_params(session_dir)
     saved = 0
     for stem, src in stem_to_src.items():
         produced = Path(session_dir) / f"{stem}_annotations.json"
         if not produced.exists():
             continue
         try:
-            shutil.copyfile(produced, _durable_ann_path(src, stem))
+            with open(produced, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            data[DURABLE_XMP_STATE_KEY] = will_apply.get(
+                stem, _xmp_nega_hex(applied_state, stem))
+            with open(_durable_ann_path(src, stem), "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2)
             saved += 1
-        except OSError as e:
+        except (OSError, ValueError) as e:
             print(f"  Warning: could not save annotations for {stem}: {e}")
     if saved:
         print(f"Continuous edit: saved annotations for {saved} frame(s)")
@@ -2479,7 +2547,7 @@ def main():
                   f"{debug_ui_script}", flush=True)
             subprocess.run(ui_cmd)
             # Save the corrections durably for the next continuous-edit run.
-            persist_durable_annotations(stem_to_src, output_dir)
+            persist_durable_annotations(stem_to_src, output_dir, applied_state)
             print("APPLIED_RESULTS_READY", flush=True)
         else:
             print(f"Launching debug UI: {debug_ui_script}", flush=True)

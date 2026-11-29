@@ -889,6 +889,9 @@ local function export_and_detect(images, debug_ui_mode, ai_tune, annotate_apply)
     -- this run's (e.g. if the UI crashes before writing new ones).
     os.remove(export_dir .. "/close_choices.txt")
     os.remove(export_dir .. "/applied_results.txt")
+    -- applied_state.txt is only rewritten below when some frame is still
+    -- inverted; after a Remove a stale copy would re-seed the removed look.
+    os.remove(export_dir .. "/applied_state.txt")
     dt.print(string.format(
       _("Reusing the existing export of these %d frames (pipeline unchanged): %s"),
       #images, export_dir))
@@ -1095,6 +1098,10 @@ local function export_and_detect(images, debug_ui_mode, ai_tune, annotate_apply)
 
   -- Foreground run with PROGRESS streaming
   local log_handle = io.open(log_file, "w")
+  if log_handle then
+    log_handle:write("COMMAND: " .. dtu.shell_command(command .. " 2>&1") .. "\n")
+    log_handle:flush()
+  end
   local pipe = io.popen(dtu.shell_command(command .. " 2>&1"))
   if not pipe then
     if log_handle then log_handle:close() end
@@ -1118,6 +1125,7 @@ local function export_and_detect(images, debug_ui_mode, ai_tune, annotate_apply)
   local result = (ok or exit_code == 0) and 0 or exit_code
 
   if result ~= 0 then
+    dtu.append_launch_diagnostics(log_file, script_dir)
     dt.print(string.format(_("Negadoctor analysis failed with code: %d. Check log: %s"), result, log_file))
     return nil, nil, nil
   end

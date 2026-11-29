@@ -92,6 +92,47 @@ function M.python_command(script_dir)
   return 'uv run --project "' .. root .. '" python'
 end
 
+--[[
+Append launch diagnostics to `log_file` after a Python run failed: what the venv
+interpreter, the base interpreter named in pyvenv.cfg (`home`), and the child
+process environment look like FROM INSIDE darktable. Written because a uv venv
+launcher failure ("uv trampoline failed to spawn Python child process") did not
+reproduce from an outside shell with darktable's own environment block.
+]]
+function M.append_launch_diagnostics(log_file, script_dir)
+  local log = io.open(log_file, "a")
+  if not log then return end
+  local function run(label, cmd)
+    log:write("---- DIAG " .. label .. ": " .. cmd .. "\n")
+    local p = io.popen(M.shell_command(cmd .. " 2>&1"))
+    if p then
+      log:write(p:read("*a") or "")
+      local ok, why, code = p:close()
+      log:write(string.format("[exit ok=%s %s %s]\n", tostring(ok), tostring(why), tostring(code)))
+    else
+      log:write("[io.popen returned nil]\n")
+    end
+  end
+  local root = script_dir .. ".."
+  log:write("---- DIAG script_dir: " .. script_dir .. "\n")
+  local cfg = io.open(root .. "/.venv/pyvenv.cfg", "r")
+  local home = nil
+  if cfg then
+    local text = cfg:read("*a")
+    cfg:close()
+    log:write("---- DIAG pyvenv.cfg:\n" .. text .. "\n")
+    home = text:match("home%s*=%s*([^\r\n]+)")
+  end
+  run("venv python", M.python_command(script_dir) .. ' -c "import sys; print(sys.executable)"')
+  if home then
+    run("base python", '"' .. home .. '\\python.exe" -c "import sys; print(sys.executable)"')
+    run("base dir", 'dir "' .. home .. '"')
+  end
+  run("cd", "cd")
+  run("set", "set")
+  log:close()
+end
+
 -- A random lowercase-hex string of `length` nibbles (darktable mask / module ids).
 function M.generate_random_hex(length)
   local hex = ""
