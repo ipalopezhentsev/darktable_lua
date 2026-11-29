@@ -441,7 +441,7 @@ def main():
         # then darker returns BOTH black and exposure to the originals.
         def brighten():
             saved = dict(app.annotations[stem]["print_overrides"])  # restore after
-            base = app._corrected_params(img) or app._variant_params(img)
+            base = app._corrected_params(img) or img.get("params")
             blk0, exp0 = float(base["black"]), float(base["exposure"])
             lin = app._neg_lin(img)
             content = app._brighten_content_pixels(img, lin)
@@ -886,7 +886,7 @@ def main():
                 if loaded is not None:
                     thumbs.append(app._render_thumb_from_lin(loaded[1], fr["params"]))
             frames, roll = app._call_process_roll(
-                None, False, lambda d, t: prog.append((d, t)), on_frame_done=on_fr)
+                None, lambda d, t: prog.append((d, t)), on_frame_done=on_fr)
             assert prog, "no progress ticks emitted"
             good = [s for s in seen if s]
             assert len(good) == len(app.images), \

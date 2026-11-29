@@ -1,3 +1,8 @@
+> **REMOVED 2026-11-29.** This LLM layer did not work well and its code was
+> stripped from the repo (recover it from git history if needed). This spec is
+> kept only as the record of what was tried and why it failed. Files, flags
+> and actions named below no longer exist.
+
 I annotated whole roll auto_negadoctor\tests\fixtures\annotations\2026-06-13_wb_print_roll with what I think white balance and exposure parameters should be and gave it to you to fine tune the algo so that it reproduces values closer to my preferred markings. You tried to do this, improved it a bit, but still there are some errors and in general the task stays on - I want futher improvement of the algo so it's closer to my manual markings.
 
 Probably we reached some dead wall of purely analytical methods. Where general method works 'fine' but there are outliers of unclear nature with no easy way to detect them with conventional analysis.

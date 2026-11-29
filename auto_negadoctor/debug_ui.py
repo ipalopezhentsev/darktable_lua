@@ -416,9 +416,8 @@ class NegadoctorDebugUI(DebugUIBase):
     # Run mode (Lua launches the UI with --run): the UI runs the WHOLE analysis
     # itself on startup, behind a progress popup, instead of loading a session
     # the caller pre-computed — so the window opens immediately and shows progress
-    # while even the first inversion runs. ai_tune / start_preset come from argv.
+    # while even the first inversion runs. start_preset comes from argv.
     run_mode = False
-    ai_tune = False
     start_preset = None
     # colour vs black-and-white film: "auto" (detect — no orange base => B&W),
     # "on" (force B&W), "off" (force colour). From argv (--bw-mode); the Film-type
@@ -603,16 +602,16 @@ class NegadoctorDebugUI(DebugUIBase):
 
         try:
             frames, roll = self._call_process_roll(
-                self.start_preset, self.ai_tune, progress, on_frame_done=on_frame)
+                self.start_preset, progress, on_frame_done=on_frame)
             wall = time.perf_counter() - self._init_wall_t0
-            an.write_results(frames, roll, self.session_dir, ai_tune=self.ai_tune)
+            an.write_results(frames, roll, self.session_dir)
             # Stamp the start preset's full constant block + name into the
             # session so a freshly-run roll is already self-contained (a later
             # preset switch re-stamps it via _persist_active_session).
             an.write_debug_sessions(frames, roll, self.session_dir, wall_time_s=wall,
                                     cfg=self._cfg_for_preset(self.start_preset),
                                     preset=self.start_preset)
-            # canonical reload = analytical + any AI variant + the constants dict
+            # canonical reload = the session dicts + the constants dict
             images, constants = an.load_debug_nega_dir(self.session_dir)
             q.put(("done", images, constants))
         except Exception as e:
@@ -675,8 +674,8 @@ class NegadoctorDebugUI(DebugUIBase):
                    else "no frames could be analyzed (source negatives missing?)")
             QtWidgets.QMessageBox.critical(self.root, "Analysis failed", f"Could not analyze the roll:\n{msg}")
             return
-        # Swap to the canonical session dicts (picks up the AI variant + the
-        # constants), keeping the existing rows/order (same stems, same order).
+        # Swap to the canonical session dicts (picks up the constants),
+        # keeping the existing rows/order (same stems, same order).
         self.constants = constants or self.constants
         self.data["constants"] = self.constants
         if images and len(images) == len(self.images):
@@ -744,8 +743,7 @@ class NegadoctorDebugUI(DebugUIBase):
                 return str(p)
         return os.path.join(str(self.session_dir), "exif_params.txt")
 
-    def _call_process_roll(self, preset_name, ai_tune, progress_cb,
-                           on_frame_done=None):
+    def _call_process_roll(self, preset_name, progress_cb, on_frame_done=None):
         """Run auto_negadoctor.process_roll under `preset_name` (None / the
         '(as exported)' sentinel → DEFAULT_TUNING). Returns (frames, roll).
         `on_frame_done(fr, roll)` streams each finalized frame. No Tk access —
@@ -756,8 +754,7 @@ class NegadoctorDebugUI(DebugUIBase):
         if not image_paths:
             raise RuntimeError("no source negatives for this session")
         exif = an.parse_exif_params(self._find_exif_params(image_paths))
-        return an.process_roll(image_paths, exif, progress_cb, ai_tune=ai_tune,
-                               session_dir=str(self.session_dir), cfg=cfg,
+        return an.process_roll(image_paths, exif, progress_cb, cfg=cfg,
                                on_frame_done=on_frame_done,
                                bw_mode=getattr(self, "bw_mode", "auto"))
 
@@ -973,17 +970,11 @@ class NegadoctorDebugUI(DebugUIBase):
         (fused render + sRGB + quantize in one parallel pass)."""
         return Image.fromarray(nm.render_negadoctor_srgb8(lin, params))
 
-    def _variant_params(self, img_dict):
-        """The active base-variant params (AI when selected, else analytical)."""
-        if self.variant == "ai" and img_dict.get("params_ai"):
-            return img_dict["params_ai"]
-        return img_dict.get("params")
-
     def _load_display_pil(self, img_dict):
-        """Live analytical/AI inversion from the source negative — there is no
+        """Live analytical inversion from the source negative — there is no
         baked {stem}_inverted.jpg to fall back to."""
         lin = self._neg_lin(img_dict)
-        params = self._variant_params(img_dict)
+        params = img_dict.get("params")
         if lin is None or not params:
             raise FileNotFoundError(
                 f"source negative unavailable for {img_dict.get('stem', '?')}")
@@ -1002,7 +993,7 @@ class NegadoctorDebugUI(DebugUIBase):
         import auto_negadoctor
         import cv2
         path = img_dict.get("negative_path")
-        params = self._variant_params(img_dict)
+        params = img_dict.get("params")
         if not path or not Path(path).exists() or not params:
             raise FileNotFoundError("no source negative")
         lin = auto_negadoctor.load_frame(path, img_dict.get("vignette"))[1]
@@ -1037,7 +1028,7 @@ class NegadoctorDebugUI(DebugUIBase):
         if params is None:
             if idx not in baked:
                 return                       # plain auto thumbnail already right
-            params = self._variant_params(img_dict)   # corrections cleared: revert
+            params = img_dict.get("params")   # corrections cleared: revert
             baked.discard(idx)
         else:
             baked.add(idx)
@@ -1267,10 +1258,6 @@ class NegadoctorDebugUI(DebugUIBase):
         the auto analysis (auto where the user added none). Crop is `none` when
         there is no usable box. Read back by the Lua apply step.
 
-        The fallback base is the ACTIVE variant (`_variant_params`), so when the
-        AI variant is on screen (key A) its params are what gets applied — this
-        is what the kept 'AI' action relies on (the old AI_InPlace).
-
         Frames are re-derived IN PARALLEL (a corrected crop re-runs the print
         tune on the full negative), each worker with its own negative loader;
         progress goes to the close overlay."""
@@ -1280,8 +1267,7 @@ class NegadoctorDebugUI(DebugUIBase):
 
         def one(img):
             with self._private_neg_loader():
-                return (self._corrected_params(img) or self._variant_params(img)
-                        or img["params"])
+                return self._corrected_params(img) or img["params"]
 
         finals = {}
         total = len(todo)
@@ -1357,17 +1343,16 @@ class NegadoctorDebugUI(DebugUIBase):
         params = None if self.compare_default else self._corrected_params(img_dict)
         corrected = params is not None
         if params is None:
-            # No corrections: render the active variant's params live so the
-            # preview is ALWAYS a fresh algorithmic inversion (AI variant uses
-            # params_ai, otherwise the analytical params).
-            params = self._variant_params(img_dict)
+            # No corrections: render the analytical params live so the
+            # preview is ALWAYS a fresh algorithmic inversion.
+            params = img_dict.get("params")
         lin = self._neg_lin(img_dict) if params else None
         if lin is None or not params:
             # nothing to render honestly (no source negative / no params) —
             # leave the current display untouched, no baked-file fallback.
             return
         # the badge ("RE-RENDERED FROM CORRECTIONS") is only meaningful when the
-        # render came from user corrections, not the plain analytical/AI preview.
+        # render came from user corrections, not the plain analytical preview.
         self._live_rendered = corrected
         self._set_display_image(self._invert_pil(lin, params))
 
@@ -1434,8 +1419,8 @@ class NegadoctorDebugUI(DebugUIBase):
         # ({source_stem, print:{name:val}, wb:{shadows/highlights:[r,g,b]}}).
         # Session-scoped (not persisted); None until something is copied.
         self.params_clipboard = None
-        # Per-frame look snapshots: {stem: {"fields": {...}, "params": {...},
-        # "variant": str}}. "fields" is a deep copy of the SNAPSHOT_FIELDS
+        # Per-frame look snapshots: {stem: {"fields": {...}, "params": {...}}}.
+        # "fields" is a deep copy of the SNAPSHOT_FIELDS
         # annotation slots (the editable look, with annotated values already
         # taking precedence over auto); "params" is the EFFECTIVE negadoctor
         # params frozen at snapshot time so the compare render is exact and
@@ -1445,7 +1430,6 @@ class NegadoctorDebugUI(DebugUIBase):
         self._showing_snapshot = False  # last live render came from a snapshot
         self.view_negative = False
         self.compare_default = False
-        self.variant = "analytical"  # "analytical" | "ai"; PERSISTS across frames
         self.mask_view = 0           # 0=normal, 1=tint areas, 2=hide rejected
         self.show_histogram = True
         self._hist_data = None
@@ -1564,10 +1548,6 @@ class NegadoctorDebugUI(DebugUIBase):
             self._update_snapshot_btn()
 
     def update_counts(self):
-        # apply the persistent AI/analytical variant to this frame's params
-        # before anything reads them (wheels, info, items, live render)
-        self._apply_variant_to_current()
-        self._update_variant_btn()
         self._update_count_label()
         # capture the freshly loaded image as the undecorated display base
         # and re-apply the persistent mask view to the new frame
@@ -1645,7 +1625,6 @@ class NegadoctorDebugUI(DebugUIBase):
         "  D           compare snapshot render with the current one\n"
         "  V           inverted preview / raw negative\n"
         "  X           corrected render / algorithm default\n"
-        "  A           variant: analytical / AI (LLM)\n"
         "  N           vignette correction on / off\n"
         "  R           review source: fitted / GT / live (review sessions)\n"
         "  M           cycle analysis-crop view (tint / hide rejected)\n"
@@ -1678,9 +1657,6 @@ class NegadoctorDebugUI(DebugUIBase):
         self.menu_check(view, "Algorithm default render (vs corrected)",
                         self._mv_default, self._toggle_compare, "X")
         view.addSeparator()
-        self._mv_variant_ai = Var(self.variant == "ai")
-        self.menu_check(view, "AI (LLM) scene-tuned variant", self._mv_variant_ai,
-                        self._toggle_variant, "A")
         self._mv_vignette = Var(self.vignette_on)
         self.menu_check(view, "Vignette correction", self._mv_vignette,
                         self._toggle_vignette, "N")
@@ -1775,7 +1751,7 @@ class NegadoctorDebugUI(DebugUIBase):
 
         sep()
         # Every toggle button shows the CURRENT state (not the target it switches
-        # to), consistent with the variant / vignette / histogram / clip / review
+        # to), consistent with the vignette / histogram / clip / review
         # buttons — the _update_*_btn helpers below set the live text + colour. The
         # tooltip describes what the button DOES (the label can't, since it's the
         # state), with the keyboard shortcut in parentheses.
@@ -1792,9 +1768,6 @@ class NegadoctorDebugUI(DebugUIBase):
         self._update_compare_btn()
         self._update_snapshot_btn()
         sep()
-        self.variant_btn = btn("Analytical", self._toggle_variant,
-                               tip="Switch the active variant: analytical vs the "
-                                   "AI/LLM scene-tuned params (A)")
         self.vignette_btn = btn("Vignette ✓", self._toggle_vignette,
                                 tip="Apply or remove the roll vignette correction "
                                     "in the preview, before/after (N)")
@@ -2115,8 +2088,7 @@ class NegadoctorDebugUI(DebugUIBase):
         self._apply_review_source()
         self._orig_images = copy.deepcopy(self.images)
         self._restore_global_base_override()
-        # Stem-keyed caches + the AI variant belong to the old roll — drop them.
-        self.variant = "analytical"
+        # Stem-keyed caches belong to the old roll — drop them.
         self._neg_cache_key = None
         self._neg_cache = None
         self._amask_cache_stem = None
@@ -2346,7 +2318,7 @@ class NegadoctorDebugUI(DebugUIBase):
 
         result = {"preset": preset_name, "images": None, "error": None}
         try:
-            frames, roll = self._call_process_roll(preset_name, False, progress)
+            frames, roll = self._call_process_roll(preset_name, progress)
             by_stem = {}
             for fr in frames:
                 data = an.frame_session_dict(fr, roll)
@@ -2392,9 +2364,8 @@ class NegadoctorDebugUI(DebugUIBase):
 
     def _after_reanalysis(self, applied_label):
         """Swap-in done: every frame's params/border/vignette changed, so all
-        stem-keyed caches and the AI variant are stale. Drop them, re-render the
-        thumbnails, and reload the current frame through the normal path."""
-        self.variant = "analytical"
+        stem-keyed caches are stale. Drop them, re-render the thumbnails, and
+        reload the current frame through the normal path."""
         self._neg_cache_key = None
         self._neg_cache = None
         self._amask_cache_stem = None
@@ -2708,8 +2679,6 @@ class NegadoctorDebugUI(DebugUIBase):
         self.bind_key("<Z>", lambda e: self._restore_snapshot())
         self.bind_key("<d>", lambda e: self._toggle_snapshot_compare())
         self.bind_key("<D>", lambda e: self._toggle_snapshot_compare())
-        self.bind_key("<a>", lambda e: self._toggle_variant())
-        self.bind_key("<A>", lambda e: self._toggle_variant())
         self.bind_key("<n>", lambda e: self._toggle_vignette())
         self.bind_key("<N>", lambda e: self._toggle_vignette())
         self.bind_key("<r>", lambda e: self._toggle_review_source())
@@ -2756,8 +2725,6 @@ class NegadoctorDebugUI(DebugUIBase):
                          else "base→ovr")
         elif fb.get("is_global_winner"):
             flags.append("★base")
-        if img_dict.get("params_ai"):
-            flags.append("AI" + ("•" if self.variant == "ai" else ""))
         flags.append("vig" if img_dict.get("vignette") else "no-vig")
         if flags:
             lines.append(" ".join(flags))
@@ -2792,15 +2759,6 @@ class NegadoctorDebugUI(DebugUIBase):
                      f"gamma {self._fmt_print('gamma', p.get('gamma'))}  "
                      f"gloss {self._fmt_print('soft_clip', p.get('soft_clip'))}  "
                      f"exp {self._fmt_print('exposure', p.get('exposure'))}")
-        sc = img_dict.get("scene")
-        if sc:
-            d.append(f"scene (LLM): {sc.get('scene')}/{sc.get('mood')}/"
-                     f"{sc.get('warmth')}/{sc.get('contrast')}")
-            if sc.get("rationale"):
-                d.append(f"  “{sc['rationale']}”")
-        if img_dict.get("params_ai"):
-            d.append("→ AI variant ACTIVE (A)" if self.variant == "ai"
-                     else "AI variant available (A)")
         v = img_dict.get("vignette")
         d.append(f"vignette: s={v['strength']:.2f} r={v['radius']:.2f} "
                  f"st={v['steepness']:.2f}" if v else "vignette: none")
@@ -3507,11 +3465,10 @@ class NegadoctorDebugUI(DebugUIBase):
         img_dict = self.images[self.current_idx]
         stem = img_dict["stem"]
         ann = self.annotations[stem]
-        params = self._corrected_params(img_dict) or self._variant_params(img_dict)
+        params = self._corrected_params(img_dict) or img_dict.get("params")
         self.snapshots[stem] = {
             "fields": {k: copy.deepcopy(ann.get(k)) for k in SNAPSHOT_FIELDS},
             "params": copy.deepcopy(params) if params else None,
-            "variant": self.variant,
         }
         # leaving compare mode (if it was on) so the user sees what they just
         # snapshotted, not the now-identical frozen copy
@@ -3582,61 +3539,6 @@ class NegadoctorDebugUI(DebugUIBase):
             text=label,
             fg="#ffff88" if on else ("white" if has else "#888888"))
 
-    # ------------------------------------------------------------------
-    # AI variant switch (spec 03)
-    # ------------------------------------------------------------------
-
-    def _frame_has_ai(self, img_dict=None):
-        img_dict = img_dict or self.images[self.current_idx]
-        return bool(img_dict.get("params_ai"))
-
-    def _apply_variant_to_current(self):
-        """Swap the active frame's render base ('params') to the chosen variant.
-        Everything (render, info, items, wheels, histogram) reads img_dict
-        ['params'], so this single swap makes the whole UI reflect the variant.
-        params_analytical / params_ai are preserved so the swap is reversible."""
-        img_dict = self.images[self.current_idx]
-        # ensure the analytical baseline is always available to restore from
-        img_dict.setdefault("params_analytical", img_dict.get("params"))
-        if self.variant == "ai" and img_dict.get("params_ai"):
-            base = img_dict["params_ai"]
-            base_hex = img_dict.get("params_ai_hex")
-        else:
-            base = img_dict.get("params_analytical")
-            base_hex = img_dict.get("params_hex")
-        if base is not None:
-            img_dict["params"] = base
-            if base_hex is not None:
-                img_dict["params_hex"] = base_hex
-
-    def _toggle_variant(self):
-        """A: flip the render base between the analytical algorithm and the
-        vision-LLM AI variant. No-op on frames without an AI variant."""
-        if not self._frame_has_ai():
-            self._update_variant_btn()   # snap the menu checkmark back (no-op)
-            self._set_info_text("No AI variant for this frame (run with "
-                                "--ai-tune / the AI action to compute one).")
-            return
-        self.variant = "ai" if self.variant == "analytical" else "analytical"
-        self._apply_variant_to_current()
-        self._update_variant_btn()
-        self._sync_wheels()
-        self._populate_items_list()
-        self._update_info_from_selection()
-        self._redraw_markers()
-        self._schedule_live_render(delay_ms=10)
-
-    def _update_variant_btn(self):
-        if not hasattr(self, "variant_btn"):
-            return
-        has_ai = self._frame_has_ai()
-        is_ai = self.variant == "ai" and has_ai
-        label = "AI (LLM)" if is_ai else "Analytical"
-        widget_config(self.variant_btn, 
-            text=label,
-            fg="#9fff9f" if is_ai else ("white" if has_ai else "#888888"))
-        self._set_menu_var("_mv_variant_ai", is_ai)
-
     def _toggle_vignette(self):
         """N: apply / remove the roll's vignette correction in the preview so its
         effect is visible (before/after). Reloads the negative (the correction is
@@ -3682,7 +3584,6 @@ class NegadoctorDebugUI(DebugUIBase):
             if kind == "inversion":
                 if src.get("params") is not None:
                     img["params"] = src["params"]
-                    img["params_analytical"] = src["params"]
                 if src.get("params_hex") is not None:
                     img["params_hex"] = src["params_hex"]
             elif kind == "crop":
@@ -4173,7 +4074,7 @@ class NegadoctorDebugUI(DebugUIBase):
         import auto_negadoctor as anp
         img_dict = self.images[self.current_idx]
         stem = img_dict["stem"]
-        base = self._corrected_params(img_dict) or self._variant_params(img_dict)
+        base = self._corrected_params(img_dict) or img_dict.get("params")
         lin = self._neg_lin(img_dict)
         if not base or lin is None:
             self._set_info_text("Brighter/darker needs the source negative and "
@@ -4885,7 +4786,6 @@ def main():
     # dir, so consume every flag (and --preset's value) out of argv first.
     #   --apply    : write applied_results.txt on close (annotate-apply flow)
     #   --run      : the UI runs the analysis itself on startup (progress popup)
-    #   --ai-tune  : also compute the vision-LLM alternate variant
     #   --preset N : run the first analysis under preset N (name or path)
     if "--apply" in sys.argv:
         NegadoctorDebugUI.apply_mode = True
@@ -4894,8 +4794,6 @@ def main():
     if "--run" in sys.argv:
         NegadoctorDebugUI.run_mode = True
         NegadoctorDebugUI.ALLOW_EMPTY_SESSION = True   # populate progressively
-    if "--ai-tune" in sys.argv:
-        NegadoctorDebugUI.ai_tune = True
     if "--choose-dir" in sys.argv:
         # pop a native folder picker (apply-from-folder flow); the session dir
         # is then the user's chosen ground-truth folder, not a positional arg.
@@ -4920,14 +4818,14 @@ def main():
             skip = True
         elif a.startswith("--bw-mode="):
             NegadoctorDebugUI.bw_mode = a.split("=", 1)[1]
-        elif a in ("--apply", "--run", "--ai-tune", "--choose-dir"):
+        elif a in ("--apply", "--run", "--choose-dir"):
             continue
         else:
             argv.append(a)
     sys.argv = argv
     NegadoctorDebugUI.run_main(
         usage="Usage: debug_ui.py <session_dir> "
-              "[--run] [--apply] [--ai-tune] [--choose-dir] "
+              "[--run] [--apply] [--choose-dir] "
               "[--preset NAME] [--bw-mode auto|on|off]")
 
 

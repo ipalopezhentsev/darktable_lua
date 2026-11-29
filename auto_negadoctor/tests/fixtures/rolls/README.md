@@ -7,7 +7,6 @@ roll together:
 ```
 fixtures/rolls/<roll_id>/
     exif_params.txt                 (tracked)  per-frame EXIF for exposure comp
-    scene_labels.json               (tracked)  frozen LLM scene labels (AI gate)
     DSC_0001.tif ... DSC_00NN.tif   (gitignored) linear-Rec2020 float exports
     <session>/                                 one or more annotation sessions
         DSC_0001_annotations.json   (tracked)
@@ -26,8 +25,8 @@ fixtures. Annotation sessions may be dated subfolders (multiple per stem, e.g.
 
 The linear-Rec2020 float TIFFs are heavy (~1.2 GB/roll at 2000px; float photo
 data does not compress) and are **regenerable from the source raws**, so
-`*.tif` under `fixtures/rolls/` is `.gitignore`d. Only the annotations,
-`exif_params.txt`, and `scene_labels.json` are tracked.
+`*.tif` under `fixtures/rolls/` is `.gitignore`d. Only the annotations and
+`exif_params.txt` are tracked.
 
 Detection is **resolution-independent** (every size-dependent constant is a
 fraction of the frame; annotation coords are normalized fractions), so any

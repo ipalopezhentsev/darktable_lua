@@ -107,15 +107,12 @@
    inside them — coarse frame-level parallelism, no nested thread oversubscription.
    Output is bit-identical to serial (verified: params_hex match; ~3.7x on a
    37-frame roll). Each frame's decoded `(enc_f, lin)` is cached on its dict by
-   `_get_loaded` so stages A/B1/B2 (+AI) share ONE TIFF decode instead of
+   `_get_loaded` so stages A/B1/B2 share ONE TIFF decode instead of
    re-reading it per stage; `process_roll` strips `_loaded` before the dicts are
    serialized. The buffers stay resident from stage A to run end (~tens of MB ×
    frames), so `NEGA_FRAME_CACHE=0` disables it for a smaller peak RSS on
    big/high-res rolls. `_vignette_field_cached` is lock-guarded so workers don't
-   all rebuild the same field. The opt-in **AI/vision-LLM stage stays serial**
-   (`NEGA_AI_WORKERS`, default 1): it's GPU-bound (one Ollama model) and its
-   `scene_cache.json` is a whole-file read-modify-write, so concurrency would
-   only queue on the GPU and race the cache.
+   all rebuild the same field.
    - roll-wide **vignette estimation** (stage 0): lens + backlight/holder
      vignetting darkens corners of the negative (inverted: corners too
      bright, levels skewed). Nothing ON film is lighter than unexposed
@@ -225,8 +222,7 @@
      **Annotation fixtures are ROLL-SCOPED BY DIRECTORY** (stems collide across
      rolls — every roll has a DSC_0013): each roll lives in its own
      `tests/fixtures/rolls/<roll_id>/` folder holding its images
-     (gitignored TIFFs + `exif_params.txt`), its `scene_labels.json`, and its
-     annotation sessions, so `run_quality_tests.discover_rolls()` hands each
+     (gitignored TIFFs + `exif_params.txt`) and its annotation sessions, so `run_quality_tests.discover_rolls()` hands each
      roll only its own fixtures (no `roll.txt` anymore — the roll id is the
      folder name). Reference roll = `2512-2601-1`; second roll = `2510-11-1`
      (crop-correction fixtures, dormant until that roll's TIFFs are repopulated
@@ -271,7 +267,8 @@
      param proxy is non-unique — the user reaches the same brighter picture via
      low exposure + strongly POSITIVE black + high gamma). Per-frame GT gamma
      4.55–7.8 is irreducible aesthetic intent — fog→soft/low, forest→punch/high —
-     NOT image-derivable, needs the `categorize_frame()` scene hook. Re-derive
+     NOT image-derivable (a vision-LLM scene layer was tried and REMOVED
+     2026-11-29 — see "AI / LLM layer — removed" below). Re-derive
      PRINT_GAMMA with `tests/calibrate_histogram_match.py` if the rolls/export
      change. P_LOW=2.0: the user's crop
      annotation proved the densest 0.5-2% were edge junk, so the dense-side
@@ -407,9 +404,9 @@ canvas of an all-errored (empty) session — now guarded.
 
 CONSOLIDATED (2026-07-02): the old Debug / InPlace / InPlace_KeepTemp / AI_Debug /
 AI_InPlace / Annotate_Apply six-action set collapsed into ONE unified
-continuous-edit action (+ a kept AI variant). The "debug vs apply vs keep-temp" and
-"analytical vs AI-apply" choices are now the close dialog + the active variant.
-Surviving actions: **AutoNegadoctor**, **AutoNegadoctor_AI**,
+continuous-edit action; the "debug vs apply vs keep-temp" choice is now the close
+dialog. (The kept `AutoNegadoctor_AI` action was removed with the LLM layer,
+2026-11-29.) Surviving actions: **AutoNegadoctor**,
 **AutoNegadoctor_Apply_From_Folder**, **AutoNegadoctor_Remove**, plus
 **AutoNegadoctor_Calibration** (opens the calibration manager).
 
@@ -418,7 +415,7 @@ NOTE (2026-06-22): for the debug-UI actions, `main()` no longer runs `process_ro
 progress bar** (see the Debug UI "Self-run + progress" note). The analysis algorithm
 is unchanged; only the launch point moved.
 
-- **AutoNegadoctor** (`export_and_edit(false)`) — the unified continuous-edit
+- **AutoNegadoctor** (`export_and_edit()`) — the unified continuous-edit
   action. Always: export + analyze + open the debug UI **BLOCKING** (the
   continuous-edit / clean-export path, so it NEVER aborts on already-inverted
   frames — always passes `annotate_apply=true` to `export_and_detect`). On close
@@ -427,8 +424,7 @@ is unchanged; only the launch point moved.
   `close_choices.txt` and — only when apply is chosen — the base hook
   `write_apply_results` (was `_write_applied_results`) writes `applied_results.txt`
   (`OK|stem|params=<hex>|crop=L,T,R,B`, params = `_corrected_params` over the auto
-  analysis — with the ACTIVE variant as fallback base, so the AI variant applies
-  if it's on screen; crop = the user's crop annotation else the auto content
+  analysis; crop = the user's crop annotation else the auto content
   border, normalized [0,1]). Lua reads `close_choices.txt`; if apply, it applies
   per frame: vignette (`apply_lens_in_place`), crop (`apply_crop_new_item`, crop
   module modversion 3, same 4-float+8-zero encoding as auto_crop — positions are
@@ -440,11 +436,6 @@ is unchanged; only the launch point moved.
   negadoctor insert via the shared `insert_history_entry` (history_end-protected).
   Guarded by `tests/smoke_debug_ui.py` (sets `CLOSE_DIALOG` + `CLOSE_DIALOG_AUTOCONFIRM`,
   verifies `applied_results.txt` + `close_choices.txt` on close).
-- **AutoNegadoctor_AI** (`export_and_edit(true)`) — the same continuous-edit flow
-  plus the spec-03 vision-LLM ALTERNATE variant (`--ai-tune`); the debug UI switches
-  Analytical↔AI with key **A**, and whichever variant is active on close is what
-  `write_apply_results` applies (this replaces the old AI_InPlace). The full
-  analytical pipeline still runs first, unchanged.
 - **AutoNegadoctor_Apply_From_Folder** (`export_apply_from_folder`) — apply
   SAVED annotations from a user-picked ground-truth folder (NO export/analyze).
   Launches `debug_ui.py --choose-dir --apply` foreground: the base
@@ -510,84 +501,32 @@ session). Worker threads must not use the single-slot GUI `_neg_lin` cache:
 `_private_neg_loader()` installs a per-thread loader (`_neg_tls`) that `_neg_lin`
 honors, and the base's `close_work_context()` hook wraps the report the same way.
 
-### AI scene tuning (spec 03 — `scene_tuner.py`)
+### AI / LLM layer — removed (2026-11-29)
 
-An OPT-IN additive layer (`--ai-tune` flag / the two AI actions above) that
-nudges the FINAL analytical params toward the user's per-scene aesthetic — the
-"irreducible taste" residual (fog→soft gamma, forest→punch, museum→warm/dark)
-that pixel math can't reach. **It never touches cropping / vignette / film-base
-detection**; the analytical pipeline runs first and unchanged, and with AI off
-the output is byte-for-byte identical.
-
-- `categorize_scene()` POSTs the already-inverted preview (downscaled to ≤512px
-  JPEG, base64) to **Ollama** (`/api/generate`, default model `moondream`,
-  `format`=JSON schema) via stdlib urllib — NO new dependency. Returns
-  `{scene, mood, warmth, contrast, rationale}` over a fixed small label
-  vocabulary, or `None` on ANY failure (caller keeps analytical). Model/host/
-  context via `NEGA_OLLAMA_MODEL` / `NEGA_OLLAMA_HOST` / `NEGA_OLLAMA_NUM_CTX`.
-  Responses cached per model+stem+image-hash in `scene_cache.json` (cache key
-  includes the model, so switching models re-queries). **Speed (benchmarked on a
-  6GB RTX 3060 laptop)**: the bottleneck is the vision-encoder PREFILL per
-  distinct image, NOT generation. `gemma3:4b` prefills the SigLIP tower on CPU
-  (~14s/frame, ~30 tok/s); `moondream` does ~2.4s/frame (~6x) with comparably
-  varied labels, so it's the default. `llava-phi3` is also ~2.4s but its labels
-  were repetitive in benchmarking. `num_ctx=4096` (vs the 128k default) keeps the
-  model 100% GPU. NO `confidence` field — small models emit a stock value (not
-  real calibration), so it was dropped. The LLM preview is rendered from a
-  downscaled frame (`_downscale_for_llm`), not the full 2000px (image is fixed at
-  256 vision tokens regardless of input size, so smaller input doesn't help).
-- `apply_scene_tuning()` maps the labels via interpretable, hand-auditable
-  constants (NOT a learned model), **calibrated against the 2026-06-13 GT roll
-  (2026-06-14)**. The big GT gap turned out to be SYSTEMATIC, not per-scene
-  taste: analytical exposure ~0.25 too high and black ~0.16 too negative on
-  nearly every frame (the clip-boundary tuner vs the user's lower, lifted-black
-  print). So the AI variant **re-targets the print tune from inside scene_tuner**
-  (analytical path untouched): `AI_HI_CEIL` 0.72 (vs analytical `PRINT_HI_CEIL`
-  0.99) halves the exposure delta, `AI_BLACK_LIFT` +0.10 halves the black delta,
-  both clip-safe. On top, the LLM labels add only the residual: `SCENE_GAMMA`
-  (gamma keyed on the **scene** label — night/indoor higher grade, daylight/snow
-  lower; the `contrast` label was degenerate, 36/37 `soft`) and `MOOD_CEIL_BIAS`
-  (lowers the ceiling further on dark/moody). `CONTRAST_GAMMA` and `WARMTH_SHIFT`
-  are **kept but zeroed** — those labels carried no usable per-frame signal on
-  this roll (warmth even ran counter-intuitive to the GT wb cast), so any nonzero
-  value regressed the gate; re-enable on a roll where they discriminate. The
-  hard-clip guard inside `tune_print_params` (takes `hi_ceil`) plus a re-run
-  `_clip_guard` after the black lift keep **the AI variant clip-safe** (worst
-  ~0.23%) — gated by `tests/test_scene_tuner.py` and `check_ai_variant`.
-- `categorize_frame()` is the wired-up hook (was the `None` stub). The
-  `--ai-tune` pass (`run_scene_tuning`) stores `params_ai`/`params_ai_hex`/
-  `scene` alongside the untouched analytical `params`; `write_results` applies
-  the AI blob in the `OK|` line + a `DETAIL_AI|` line; the debug session JSON
-  carries both variants for the key-A A/B switch.
-- Calibrate the label→offset constants with
-  `tests/calibrate_scene_tuning.py` (offline, not a gate; needs Ollama): groups
-  the GT params by the LLM's labels, prints per-category medians (gamma by
-  **scene** now), and reports AI-vs-analytical GT-delta. The committed gate uses
-  each roll's own `fixtures/rolls/<roll_id>/scene_labels.json` (the LLM's labels
-  from the user's `--ai-tune` run, stem-keyed) so `check_ai_variant` reproduces
-  offline WITHOUT Ollama — re-capture it from a fresh run's `scene_cache.json`
-  when the prompt/model/vocabulary changes.
-- **Deferred (Phase 2, after 2 more annotated rolls) — learned taste-residual**:
-  the 2026-06-14 label-enrichment experiment (spec 03) established that the
-  remaining per-frame gamma/exposure error is IRREDUCIBLE darkroom taste, not a
-  labeling gap — even gemma3:12b, which labels the scene ACCURATELY (weather/
-  season/scene; moondream:1b hallucinates the same enriched prompt and is the
-  bottleneck), cannot predict the spread WITHIN ordinary scenes, and the LLM's
-  numeric self-ratings are stock values. So Phase 2 is a small regularized
-  model (ridge / GBT, sklearn) predicting the per-frame RESIDUAL
-  `GT − analytical` from gemma3:12b CATEGORICAL labels + analytical image
-  metrics, with leave-one-ROLL-out validation, deployed as a fast function (a
-  third "learned" variant). Full plan + milestones in spec 03; this roll's
-  gemma3:12b features are saved as
-  `fixtures/rolls/2512-2601-1/scene_labels_gemma3_12b_enriched.json`.
-  RL/from-scratch nets
-  stay infeasible at ~110 frames.
+Two vision-LLM experiments were built on top of the analytical pipeline and
+both are now STRIPPED from the code (user: "it works bad"); git history has them.
+- **Spec 03 scene tuner** (`scene_tuner.py`, moondream/gemma3 via Ollama,
+  `--ai-tune`, the `AutoNegadoctor_AI` action, debug-UI key **A**
+  Analytical↔AI variant, the `check_ai_variant` gate, `test_scene_tuner.py`,
+  `calibrate_scene_tuning.py`, `calibrate_ai_histogram.py`). Finding: small local
+  VLMs give degenerate labels (36/37 `soft`), and the per-frame residual is
+  darkroom taste the labels can't predict; most of its apparent "win" was a
+  systematic print bias later fixed analytically by spec 04.
+- **Spec 06 AI critic** (`critic_corrections.py`, `calibrate_ai_critic.py`,
+  `critic_llm_eval.py`). The direction-only architecture worked offline with
+  oracle signs (+40–72%), but local VLMs could not perceive the cast/tone
+  errors, so it was shelved.
+The specs (03, 06) stay as the record of what was tried. NOT removed: the
+non-LLM learned-residual probes (`tests/build_residual_dataset.py` /
+`learn_residual.py`) and `tune_print_params(hi_ceil=)` (used by
+`calibrate_histogram_match.py`). Old session JSONs may still carry `scene` /
+`scene_tuning` keys; nothing reads them.
 
 ### Debug UI
 
 `NegadoctorDebugUI` (subclass of `common/debug_ui_base.py`) shows each frame
 ALREADY INVERTED, rendered **live** from the source negative + the session's
-analytical/AI params (`_invert_pil`/`_load_display_pil`; the base class calls
+analytical params (`_invert_pil`/`_load_display_pil`; the base class calls
 the `_load_display_pil`/`_load_thumb_pil` hooks instead of opening a file).
 There are **no baked preview/mask/overlay images** — `write_debug_sessions`
 emits only `{stem}_debug_nega.json`, and the UI renders the inversion and the
@@ -596,8 +535,8 @@ the current algorithm. **DISPLAY COLOR (critical — 2026-06-21):** `render_nega
 emits in the WORKING profile (linear Rec2020), exactly like darktable's
 negadoctor. The display path MUST then run darktable's colorout —
 `nega_model.working_to_srgb` = Rec2020→sRGB primaries matrix (`REC2020_TO_SRGB`)
-+ display-gamut clip + sRGB OETF — used by `render_negadoctor_srgb8`, the
-negative-view, and the LLM preview (`render_preview_srgb`). Feeding Rec2020
++ display-gamut clip + sRGB OETF — used by `render_negadoctor_srgb8` and the
+negative-view. Feeding Rec2020
 straight into `linear_to_srgb` (the old bug) desaturates saturated oranges/reds
 toward YELLOW — the "leaves look yellow in the debug UI but orange in darktable"
 mismatch (user-reported; was R −8/B +8 vs a real darktable sRGB export, now
@@ -773,7 +712,7 @@ gained optional `build_menus`/`build_toolbar` hooks (no-op for crop/dust) and an
 `ITEM_PANEL_WIDTH` knob (negadoctor 360, for bigger color wheels).
 **Self-run + progress + preset dropdown (toolbar, 2026-06-22):**
 - **The debug UI runs the analysis ITSELF** (run mode). Lua/`main()` launch it
-  with `--run` (+ `--ai-tune` / `--apply` / `--preset NAME`) and NO longer
+  with `--run` (+ `--apply` / `--preset NAME`) and NO longer
   pre-compute the session — so the FULL window opens IMMEDIATELY (empty, with a
   centered "Analyzing roll…" overlay + a progress bar **drawn ON the canvas** so
   it stays visible at any window size and re-centers on resize — see
@@ -793,7 +732,7 @@ gained optional `build_menus`/`build_toolbar` hooks (no-op for crop/dust) and an
   `("progress", d, t)` → `_set_analyzing_pct` (canvas overlay); `("frame",
   session_dict, thumb)` → `add_image` + `_apply_stream_thumb` (the FIRST frame
   also loads into the canvas); `("done", images, constants)` → swap to the
-  canonical reload (picks up the AI variant + the constants dict), capture
+  canonical reload (picks up the constants dict), capture
   `_orig_images`, restore any seeded global-base override. **Progressive
   appearance is bounded by the roll-wide reductions:** no frame finalizes until
   stage 0/A/B1 + the global film base + roll-median wb are done, so frames stream
@@ -820,8 +759,7 @@ gained optional `build_menus`/`build_toolbar` hooks (no-op for crop/dust) and an
   in one burst only after analysis freed the CPU. Streaming is wired through
   `process_roll(on_frame_done=)` → a new `_map_frames(on_result=)` that fires per
   finalized item in order, on the caller's thread; the `roll` dict is built
-  BEFORE B2 so streamed frames carry full roll context (analytical params only —
-  the AI variant is added after B2, hence the canonical reload on done). The progress callback also prints
+  BEFORE B2 so streamed frames carry full roll context. The progress callback also prints
   `PROGRESS|d|t` so the Lua foreground (annotate-apply) flow streams it. The UI
   writes `negadoctor_results.txt` (the vignette the Lua apply step still reads) +
   the debug sessions itself. `main()` for debug-UI modes now ONLY launches the UI
@@ -850,8 +788,7 @@ gained optional `build_menus`/`build_toolbar` hooks (no-op for crop/dust) and an
   `write_debug_sessions`) builds the per-frame session dict in memory so the swap
   reuses the exact write/load shape. User annotations (keyed by stem) carry over
   and re-apply on top of the new params; `(as exported)` restores a pristine
-  deepcopy of the original session (`_orig_images`). Re-analysis is analytical
-  only (AI variant reset).
+  deepcopy of the original session (`_orig_images`).
 - **The active preset is BAKED into the on-disk session (`_persist_active_session`,
   2026-06-28).** Selecting a preset (or "(as exported)") and closing the window
   both re-write every `{stem}_debug_nega.json` from `self.images` via
@@ -918,7 +855,7 @@ behavior (and self-test non-trivial checkers).
   EVERYTHING for that roll together (see `fixtures/rolls/README.md`): its
   linear-Rec2020 float TIFF exports (**NOT committed** — `*.tif` is
   `.gitignore`d, ~1.2GB/roll at 2000px, regenerated from the source raws), its
-  tracked `exif_params.txt` and `scene_labels.json`, and its annotation
+  tracked `exif_params.txt`, and its annotation
   session subfolders. The roll id is the folder name — **no `roll.txt`**.
   Detection is resolution-independent (size constants are fractions of the
   frame), so any export width works. Annotation sessions are dated subfolders
@@ -947,12 +884,7 @@ behavior (and self-test non-trivial checkers).
   wheel/print annotations within strict tolerances `TOL_GT_*`; per-stem
   field-level last-writer-wins across sessions; prints a per-param aggregate
   median/max-delta dashboard — FAILS by design: the strict per-frame gate is
-  irreducible taste, NOT a tuning bug, so this stays RED) + **AI-variant HARD
-  gate** (`check_ai_variant`: builds the spec-03 scene_tuner variant from the
-  roll's committed `scene_labels.json` and FAILs only if it REGRESSES any
-  param's aggregate median vs analytical or clips beyond `CLIP_MAX_FRAC` — a
-  net-improvement guard that is currently GREEN; prints the analytical→AI
-  dashboard) + **histogram-match gate** (`check_histogram_match`, spec 04,
+  irreducible taste, NOT a tuning bug, so this stays RED) + **histogram-match gate** (`check_histogram_match`, spec 04,
   self-tested: renders the production params and the GT-params (annotation
   `corrected` over production Dmin/D_max/offset/soft_clip) over the content crop
   **as FLOAT at 14-bit bins with a denser sample** (HIST_BINS=16384,
@@ -996,19 +928,8 @@ behavior (and self-test non-trivial checkers).
   leading bins are the flat centre plateau, not a corner leak. Roll 2511-12-1
   now fits 0.25/0.125/0.825 (~29% falloff). Plus a synthetic corner-leak case
   proving the OUTER tail is still cut.
-- `tests/test_scene_tuner.py` — pure-math + MOCKED-LLM (no network) gate for
-  the spec-03 AI layer: `apply_scene_tuning` keeps gamma in the GT range,
-  re-normalizes wb, mood ordering (moody ≤ bright midtone), and **the AI
-  variant never clips more than `PRINT_CLIP_BUDGET`** across all mood×contrast;
-  plus `categorize_scene` returns None when Ollama is unreachable and honours a
-  pre-populated cache without a network call.
-- `tests/calibrate_scene_tuning.py` — OFFLINE calibration helper (NOT a gate;
-  needs local TIFFs + Ollama): groups the GT params by the LLM's labels, prints
-  per-category medians to set `scene_tuner` constants, and reports AI-vs-
-  analytical GT-delta. Runs the FIRST roll under `fixtures/rolls/` and caches in
-  that roll's `scene_cache.json`.
 - `tests/calibrate_histogram_match.py` — OFFLINE spec-04 instrument (NOT a gate;
-  needs local TIFFs, no Ollama). Per GT frame over EVERY roll: renders production
+  needs local TIFFs). Per GT frame over EVERY roll: renders production
   vs GT params over the content crop and prints the histogram EMD (total/luma/
   signed-luma/color + near-white mass), aggregate medians, a brightness-vs-color
   gap verdict, and a `PRINT_HI_CEIL` sweep. `--write-baseline` writes each roll's
@@ -1265,8 +1186,7 @@ not a function of the candidate preset); fitted stays frozen too. `_review_paylo
       flat/optimal-at-0.99, but the tuner over-pushed P99.9 to 0.99 vs the GT's
       lower top. `PRINT_HI_CEIL` 0.99→**0.97** cut median |ΔP99.9| ~33%
       (0.0162→0.0108) and total EMD ~16% (0.0599→0.0505) over all 4 rolls, centred
-      brightness (signed −0.029→−0.002). Both clip-safe (<0.3%), AI gate still
-      green. `soft_clip` is NOT a lever (cancels between the two renders). The
+      brightness (signed −0.029→−0.002). Both clip-safe (<0.3%). `soft_clip` is NOT a lever (cancels between the two renders). The
       residual is irreducible per-frame taste. Guarded by `check_histogram_match`
       (regression guard on total EMD + highlight |hi999| vs committed
       `histogram_baseline.json`). Rebuilt
@@ -1281,9 +1201,9 @@ not a function of the candidate preset); fitted stays frozen too. `_review_paylo
       tonally invariant (median brightness 0.03–0.87 by design — mood is
       preserved), GT exposure⊥black are a -0.95 manifold the user picks a point
       on, and per-frame gamma (fog→4.55 soft, forest→7.8 punch) has ~0 corr with
-      any contrast metric. Closing the residual needs SCENE UNDERSTANDING, not
-      more pixel math → the `categorize_frame()` LLM hook (day/night, fog,
-      foliage, indoor-tungsten) feeding wb-fallback + gamma + brightness intent.
+      any contrast metric. Closing the residual would need SCENE UNDERSTANDING,
+      not more pixel math — the local-VLM attempts (specs 03/06) failed and were
+      removed 2026-11-29.
       Remaining derivable headroom is small (wb_low B channel, warm-frame
       wb_high R — both partly taste). The gate stays RED by design; do NOT relax
       `TOL_GT_*`.
@@ -1307,21 +1227,8 @@ not a function of the candidate preset); fitted stays frozen too. `_review_paylo
       Per-frame GT gamma 4.55–7.8 is aesthetic intent, not derivable. soft_clip
       stays at 0.75. (The old WB_PRIOR_WEIGHT taste-prior blend was removed in the
       2026-06-13 wb rebuild; wb is now region-cast based.)
-- [x] LLM scene categorization hook (`categorize_frame()`) — IMPLEMENTED
-      (spec 03, `scene_tuner.py`, moondream via Ollama). Wired as an opt-in
-      ALTERNATE variant (`--ai-tune` / AI_Debug / AI_InPlace actions, debug-UI
-      key A), nudging gamma/wb-warmth/brightness per scene. Analytical path
-      unchanged.
-- [x] Calibrate the scene_tuner label→offset table against the 2026-06-13 GT
-      roll (2026-06-14, spec 03 "Calibration pass"). Finding: the LLM labels are
-      degenerate (36/37 `soft`, 25/37 `forest`), so the big GT gap is the
-      SYSTEMATIC exposure/black bias, not per-scene taste → AI variant re-targets
-      the print tune (`AI_HI_CEIL` 0.72, `AI_BLACK_LIFT` +0.10) halving both
-      deltas, clip-safe; gamma moved to `SCENE_GAMMA` (scene-keyed); degenerate
-      `CONTRAST_GAMMA`/`WARMTH_SHIFT` zeroed. Guarded by `check_ai_variant`
-      (net-improvement gate, green) using the roll's `scene_labels.json`. The
-      strict per-frame `check_ground_truth` stays RED by design. FOLLOW-UP for
-      better per-frame match: a stronger vision model / enriched prompt+vocab.
+- [x] LLM scene tuning (spec 03) + AI critic (spec 06) — tried, did not work
+      well with local VLMs, REMOVED 2026-11-29 (see "AI / LLM layer — removed").
 - [ ] Live darktable re-verify after the bpp=32 switch: Debug mode, then
       InPlace KeepTemp, check darkroom result, Remove, re-run; confirm
       history doesn't grow on re-apply.

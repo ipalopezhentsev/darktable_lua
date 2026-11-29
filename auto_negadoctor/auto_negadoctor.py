@@ -6,13 +6,7 @@ negatives (negadoctor absent / disabled in the history). The export width is
 set Lua-side and analysis is resolution-independent (size-dependent constants
 are fractions of the frame dimension):
 
-    python auto_negadoctor.py [--debug-ui] [--ai-tune] img1.tif ...
-
---ai-tune (spec 03): after the full analytical pipeline, add an ALTERNATE
-per-scene variant nudged by a local vision LLM (gemma3 via Ollama; see
-scene_tuner.py) — applied params become the AI variant, and the debug session
-carries both for A/B switching. Off by default; the analytical path is
-unchanged.
+    python auto_negadoctor.py [--debug-ui] img1.tif ...
 
 Input formats:
   - 16-bit TIFF in linear Rec2020 (what the Lua side exports; REQUIRED for
@@ -79,13 +73,10 @@ import tuning as _tuning
 # Worker threads are NAMED with nega_model's pool prefix, which makes the
 # per-pixel render parallelism (render_negadoctor / linear_to_srgb) run INLINE
 # inside them — coarse frame-level parallelism instead of nested oversubscription.
-# Override the analytical width with NEGA_PROC_WORKERS. The AI/vision-LLM stage
-# is GPU-bound (Ollama) and shares one model + one JSON cache, so it stays at a
-# low default (NEGA_AI_WORKERS, default 1 = serial) to avoid thrashing the GPU.
+# Override the analytical width with NEGA_PROC_WORKERS.
 _PROC_WORKERS_ENV = int(os.environ.get("NEGA_PROC_WORKERS", "0"))
-_AI_WORKERS = max(1, int(os.environ.get("NEGA_AI_WORKERS", "1")))
 # Cache each frame's decoded (enc_f, lin) on its dict so the analytical stages
-# (A/B1/B2 + AI) share ONE TIFF decode instead of re-reading it per stage.
+# (A/B1/B2) share ONE TIFF decode instead of re-reading it per stage.
 # process_roll strips it before the dicts are serialized. Disable with
 # NEGA_FRAME_CACHE=0 to trade the speedup for a much smaller peak RSS (the cache
 # holds every frame's float buffers resident from stage A until the run ends).
@@ -1242,17 +1233,6 @@ def find_neutral_patch(preview, lin, enc_f, border, win, band_pct, kind,
     }
 
 
-def categorize_frame(preview_srgb, cache_path=None, cache_key=None):
-    """Scene categorization hook (spec 03): a local vision LLM (gemma3 via
-    Ollama) judges the already-inverted preview to steer the per-scene param
-    nudge. Delegates to scene_tuner; returns the label dict or None on any
-    failure (the caller then keeps the analytical params). Only invoked on the
-    opt-in --ai-tune path."""
-    import scene_tuner
-    return scene_tuner.categorize_scene(preview_srgb, cache_path=cache_path,
-                                        cache_key=cache_key)
-
-
 # ---------------------------------------------------------------------------
 # Per-frame parameter assembly
 # ---------------------------------------------------------------------------
@@ -1321,14 +1301,6 @@ def make_params(dmin, d_max, offset, wb_low, wb_high, picked_min, picked_max,
     }
 
 
-def render_preview_srgb(lin, params):
-    # working-profile linear Rec2020 -> display sRGB (darktable's colorout), so
-    # the preview the vision-LLM sees matches what darktable renders. See
-    # nega_model.working_to_srgb.
-    out = nm.render_negadoctor(lin, params)
-    return (nm.working_to_srgb(out) * 255.0 + 0.5).astype(np.uint8)
-
-
 def tune_print_params(lin, params, border, dmin, hi_ceil=None,
                       cfg=DEFAULT_TUNING):
     """Push brightness to the clip boundary (the user's process): exposure pins
@@ -1346,9 +1318,9 @@ def tune_print_params(lin, params, border, dmin, hi_ceil=None,
     space, which leaves full-range scans flat and dark; this closes the loop on
     the actual rendered output instead. Works on a subsampled frame.
 
-    hi_ceil overrides PRINT_HI_CEIL (the pin target); the AI scene-tuner
-    (scene_tuner.apply_scene_tuning) lowers it on dark/moody scenes so they
-    stay dark. The hard-clip guard is unconditional regardless of hi_ceil.
+    hi_ceil overrides PRINT_HI_CEIL (the pin target; used by the
+    calibrate_histogram_match ceiling sweep). The hard-clip guard is
+    unconditional regardless of hi_ceil.
     Returns (tuned params, tuning info dict).
     """
     ceil = cfg.PRINT_HI_CEIL if hi_ceil is None else hi_ceil
@@ -1392,67 +1364,6 @@ def tune_print_params(lin, params, border, dmin, hi_ceil=None,
             break
         p["exposure"] = nm.clamp(p["exposure"] * 0.97, ec)
     return p, info
-
-
-def _downscale_for_llm(lin, max_side=512):
-    """Shrink a linear frame so its longest side is <= max_side (area-averaged),
-    for the LLM preview only. No-op if already small."""
-    h, w = lin.shape[:2]
-    scale = max_side / max(h, w)
-    if scale >= 1.0:
-        return lin
-    return cv2.resize(lin, (max(1, int(w * scale)), max(1, int(h * scale))),
-                      interpolation=cv2.INTER_AREA)
-
-
-def run_scene_tuning(frames, session_dir=None):
-    """Opt-in (--ai-tune) ALTERNATE variant: a local vision LLM reads each
-    frame's already-rendered inverted preview and nudges the analytical params
-    per scene (scene_tuner.apply_scene_tuning). Stores fr["scene"],
-    fr["params_ai"], fr["params_ai_hex"] WITHOUT touching the analytical
-    fr["params"]. Degrades silently to the analytical params per frame whenever
-    the LLM is unavailable. The cropping/vignette/film-base stages already ran."""
-    import scene_tuner
-    cache_path = (os.path.join(str(session_dir), "scene_cache.json")
-                  if session_dir else None)
-    print(f"AI scene tuning: vision LLM ({scene_tuner.OLLAMA_MODEL}) per frame "
-          f"(workers={_AI_WORKERS})...", flush=True)
-
-    # GPU-bound (one Ollama model) and the response cache is a whole-file
-    # read-modify-write, so this stays serial by default (NEGA_AI_WORKERS=1) —
-    # raising it past 1 only queues on the GPU and risks racing the cache.
-    def tune_one(fr):
-        if fr.get("error") or "params" not in fr:
-            return fr
-        try:
-            enc_f, lin = _get_loaded(fr)
-            # The LLM only needs a ~512px image (scene_tuner downscales to that
-            # anyway), so render the preview from a DOWNSCALED frame — rendering
-            # the full 2000px frame for the LLM is wasted CPU per frame.
-            llm_lin = _downscale_for_llm(lin)
-            preview = render_preview_srgb(llm_lin, fr["params"])
-            scene = categorize_frame(preview, cache_path=cache_path,
-                                     cache_key=fr["stem"])
-            fr["scene"] = scene
-            params_ai, info = scene_tuner.apply_scene_tuning(
-                fr["params"], scene, lin, fr["border"])
-            fr["params_ai"] = params_ai
-            fr["scene_tuning"] = info
-            fr["params_ai_hex"] = nm.encode_negadoctor_params(params_ai)
-            tag = (f"{scene['scene']}/{scene['mood']}/{scene['warmth']}/"
-                   f"{scene['contrast']}" if scene else "no-scene (analytical)")
-            print(f"  {fr['stem']}: {tag}", flush=True)
-        except Exception as e:
-            fr["scene"] = None
-            fr["scene_tuning"] = {"tuned": False, "error": str(e)}
-            # fall back to the analytical params for this frame
-            fr["params_ai"] = dict(fr["params"])
-            fr["params_ai_hex"] = fr["params_hex"]
-            print(f"  {fr['stem']}: AI tuning failed ({e}); using analytical",
-                  flush=True)
-        return fr
-
-    _map_frames(tune_one, frames, _AI_WORKERS)
 
 
 # ---------------------------------------------------------------------------
@@ -1986,8 +1897,8 @@ def process_roll_prefix(image_paths, exif_by_stem, progress=None,
             "bw": bw_active}
 
 
-def process_roll(image_paths, exif_by_stem, progress=None, ai_tune=False,
-                 session_dir=None, cfg=DEFAULT_TUNING, prep=None,
+def process_roll(image_paths, exif_by_stem, progress=None,
+                 cfg=DEFAULT_TUNING, prep=None,
                  on_frame_done=None, bw_mode="auto"):
     """Run the full analysis. Returns list of per-frame result dicts.
 
@@ -1998,13 +1909,7 @@ def process_roll(image_paths, exif_by_stem, progress=None, ai_tune=False,
 
     on_frame_done(fr, roll): optional, fired (on the caller's thread) as each
     frame's params finalize in stage B2 — for streaming the result to a
-    progressive UI. `roll` is complete by then (the AI variant, if any, is added
-    afterward, so streamed frames carry analytical params only).
-
-    ai_tune: after the analytical params are computed, add a vision-LLM
-    per-scene nudge as an ALTERNATE variant (params_ai / params_ai_hex on each
-    frame; analytical params untouched). session_dir holds the LLM response
-    cache. See run_scene_tuning().
+    progressive UI. `roll` is complete by then.
 
     cfg: the Tuning object supplying every fittable constant (DEFAULT_TUNING =
     the module globals → byte-identical to before). The calibration runner passes
@@ -2210,10 +2115,6 @@ def process_roll(image_paths, exif_by_stem, progress=None, ai_tune=False,
                          on_done=lambda: prog.tick(_PROG_W_B2),
                          on_result=stream)
 
-    # ---- Stage C (opt-in): vision-LLM per-scene nudge (alternate variant) ----
-    if ai_tune:
-        run_scene_tuning(frames, session_dir)
-
     # release the per-frame decode cache (large float buffers, not serializable)
     for fr in frames:
         fr.pop("_loaded", None)
@@ -2229,10 +2130,9 @@ def fmt3(v):
     return ",".join(f"{x:.6f}" for x in v)
 
 
-def write_results(frames, roll, output_dir, ai_tune=False):
-    """Write negadoctor_results.txt. When ai_tune, the applied `params=` blob is
-    the AI variant (params_ai_hex) — that's what the AI Lua action writes into
-    the XMPs — and a DETAIL_AI line records the scene + analytical comparison."""
+def write_results(frames, roll, output_dir):
+    """Write negadoctor_results.txt (`OK|stem|params=<hex>` per frame — what the
+    Lua side writes into the XMPs; `DETAIL|` lines are for humans)."""
     path = os.path.join(str(output_dir), RESULTS_FILENAME)
     with open(path, "w", encoding="utf-8") as f:
         if roll and roll.get("vignette"):
@@ -2248,10 +2148,7 @@ def write_results(frames, roll, output_dir, ai_tune=False):
                 f.write(f"ERR|{fr['stem']}|{fr['error']}\n")
                 continue
             p = fr["params"]
-            # AI mode applies the LLM-nudged variant; analytical otherwise
-            applied_hex = (fr.get("params_ai_hex") if ai_tune
-                           else None) or fr["params_hex"]
-            f.write(f"OK|{fr['stem']}|params={applied_hex}\n")
+            f.write(f"OK|{fr['stem']}|params={fr['params_hex']}\n")
             fb = int(fr["fallback_wb_low"]) + 2 * int(fr["fallback_wb_high"])
             base_rect = fr["base"]["rect"] if fr["base"] else [-1, -1, 0, 0]
             f.write(
@@ -2264,17 +2161,6 @@ def write_results(frames, roll, output_dir, ai_tune=False):
                 f"|base_rect={','.join(str(v) for v in base_rect)}"
                 f"|fallback_wb={fb}\n"
             )
-            if ai_tune and fr.get("params_ai"):
-                pa = fr["params_ai"]
-                sc = fr.get("scene") or {}
-                tag = (f"{sc.get('scene')}/{sc.get('mood')}/{sc.get('warmth')}/"
-                       f"{sc.get('contrast')}" if sc else "none")
-                f.write(
-                    f"DETAIL_AI|{fr['stem']}|scene={tag}"
-                    f"|wb_low={fmt3(pa['wb_low'])}|wb_high={fmt3(pa['wb_high'])}"
-                    f"|black={pa['black']:.4f}|exposure={pa['exposure']:.4f}"
-                    f"|gamma={pa['gamma']:.4f}\n"
-                )
     print(f"\nResults written to: {path}")
     return path
 
@@ -2339,13 +2225,6 @@ def frame_session_dict(fr, roll, wall_time_s=None):
         "vignette_info": (roll or {}).get("vignette_info"),
         "params": fr["params"],
         "params_hex": fr["params_hex"],
-        # spec 03: alternate vision-LLM variant (present only with --ai-tune).
-        # The UI switches its render base between these (key A).
-        "params_analytical": fr["params"],
-        "params_ai": fr.get("params_ai"),
-        "params_ai_hex": fr.get("params_ai_hex"),
-        "scene": fr.get("scene"),
-        "scene_tuning": fr.get("scene_tuning"),
         "processing_time_s": round(fr.get("time_a", 0) + fr.get("time_b", 0), 2),
     }
     if wall_time_s is not None:
@@ -2452,12 +2331,10 @@ def load_debug_nega_dir(directory):
 
 def main():
     if len(sys.argv) < 2:
-        print("Usage: auto_negadoctor.py [--debug-ui] [--ai-tune] "
-              "<image> [image2 ...]")
+        print("Usage: auto_negadoctor.py [--debug-ui] <image> [image2 ...]")
         sys.exit(1)
 
     debug_ui = "--debug-ui" in sys.argv
-    ai_tune = "--ai-tune" in sys.argv
     # Annotate-and-apply: open the debug UI and BLOCK until it closes, so the
     # caller can read the applied_results.txt the UI writes from the user's
     # corrections. Implies --debug-ui.
@@ -2525,8 +2402,6 @@ def main():
     if debug_ui:
         debug_ui_script = Path(__file__).parent / "debug_ui.py"
         ui_cmd = [sys.executable, str(debug_ui_script), str(output_dir), "--run"]
-        if ai_tune:
-            ui_cmd.append("--ai-tune")
         if preset:
             ui_cmd += ["--preset", preset]
         if bw_mode != "auto":
@@ -2560,7 +2435,6 @@ def main():
 
     wall_t0 = time.perf_counter()
     frames, roll = process_roll(image_paths, exif_by_stem, progress,
-                                ai_tune=ai_tune, session_dir=output_dir,
                                 cfg=DEFAULT_TUNING, bw_mode=bw_mode)
     wall_time = time.perf_counter() - wall_t0
 
@@ -2573,7 +2447,7 @@ def main():
         if fr["error"]:
             print(f"  ERR {fr['stem']}: {fr['error']}")
 
-    write_results(frames, roll, output_dir, ai_tune=ai_tune)
+    write_results(frames, roll, output_dir)
 
     if err > 0:
         sys.exit(1)

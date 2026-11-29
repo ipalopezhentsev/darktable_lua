@@ -1,3 +1,8 @@
+> **REMOVED 2026-11-29.** This LLM layer did not work well and its code was
+> stripped from the repo (recover it from git history if needed). This spec is
+> kept only as the record of what was tried and why it failed. Files, flags
+> and actions named below no longer exist.
+
 # Spec 06 — AI as a perceptual CRITIC (directional corrections)
 
 ## Motivation

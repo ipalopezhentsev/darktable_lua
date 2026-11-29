@@ -850,7 +850,7 @@ end
 -- film-base color is out of sRGB gamut) and restored afterwards.
 -- Returns: nega_results, filename_to_image, export_dir (or nil on failure /
 --   detached debug launch)
-local function export_and_detect(images, debug_ui_mode, ai_tune, annotate_apply)
+local function export_and_detect(images, debug_ui_mode, annotate_apply)
   if not preflight_check(images, annotate_apply) then
     return nil, nil, nil
   end
@@ -1060,10 +1060,9 @@ local function export_and_detect(images, debug_ui_mode, ai_tune, annotate_apply)
   -- so we can read the applied_results.txt the UI writes when it closes.
   local debug_flag = (debug_ui_mode or annotate_apply) and " --debug-ui" or ""
   local annotate_flag = annotate_apply and " --annotate-apply" or ""
-  local ai_flag = ai_tune and " --ai-tune" or ""
-  local command = string.format('%s -u "%s"%s%s%s%s',
+  local command = string.format('%s -u "%s"%s%s%s',
                                  dtu.python_command(script_dir),
-                                 python_script, debug_flag, annotate_flag, ai_flag, file_args)
+                                 python_script, debug_flag, annotate_flag, file_args)
 
   -- Debug-only (no apply): launch Python detached so darktable isn't blocked
   -- while the UI is open. The annotate+apply flow stays in the foreground.
@@ -1161,9 +1160,8 @@ end
 -- frames). On close the UI's finish dialog decides what happens: if "apply" is
 -- checked, write the user's corrections (auto where none) into the XMPs -
 -- vignette (lens), crop, and negadoctor as a NEW history item; if "delete temp"
--- is checked, remove the temp folder. ai_tune adds the vision-LLM variant
--- (spec 03), switchable in the UI with key A and applied if it's the active one.
-local function export_and_edit(ai_tune)
+-- is checked, remove the temp folder.
+local function export_and_edit()
   dlog.log_level(dlog.info)
   math.randomseed(os.time() + os.clock() * 1000)
 
@@ -1177,7 +1175,7 @@ local function export_and_edit(ai_tune)
   -- annotate_apply = true: blocking foreground run; results (if the user chose
   -- to apply) come from the UI's applied_results.txt on close.
   local applied_results, filename_to_image, export_dir, vignette =
-    export_and_detect(images, false, ai_tune, true)
+    export_and_detect(images, false, true)
   if not export_dir then
     return   -- export / analysis / launch failed
   end
@@ -1452,12 +1450,10 @@ local function destroy()
     dt.gui.libs.image.destroy_action("AutoNegadoctor_Calibration")
     pcall(dt.destroy_event, "AutoNegadoctor_Calibration", "shortcut")
     dt.gui.libs.image.destroy_action("AutoNegadoctor")
-    dt.gui.libs.image.destroy_action("AutoNegadoctor_AI")
     dt.gui.libs.image.destroy_action("AutoNegadoctor_Apply_From_Folder")
     dt.gui.libs.image.destroy_action("AutoNegadoctor_Remove")
     -- pcall: darktable throws if the event is already gone (e.g. double-destroy on reload)
     pcall(dt.destroy_event, "AutoNegadoctor", "shortcut")
-    pcall(dt.destroy_event, "AutoNegadoctor_AI", "shortcut")
     pcall(dt.destroy_event, "AutoNegadoctor_Apply_From_Folder", "shortcut")
     pcall(dt.destroy_event, "AutoNegadoctor_Remove", "shortcut")
 end
@@ -1468,32 +1464,15 @@ end
 dt.gui.libs.image.register_action(
     "AutoNegadoctor",
     _("Auto negadoctor (edit in debug UI, apply on close)"),
-    function() export_and_edit(false) end,
+    function() export_and_edit() end,
     _("Export, analyze the roll, and open the debug UI; on close choose whether to apply your annotations (negadoctor new history item, crop, vignette) and whether to delete the temp folder")
 )
 
 dt.register_event(
     "AutoNegadoctor",
     "shortcut",
-    function(event, shortcut) export_and_edit(false) end,
+    function(event, shortcut) export_and_edit() end,
     "AutoNegadoctor"
-)
-
--- Spec 03: AI variant — same continuous-edit flow, plus the vision-LLM
--- (gemma3/Ollama) alternate variant in the session; switch Analytical<->AI in
--- the UI with key A. If AI is the active variant on close, its params are applied.
-dt.gui.libs.image.register_action(
-    "AutoNegadoctor_AI",
-    _("Auto negadoctor AI (vision-LLM variant, edit in debug UI)"),
-    function() export_and_edit(true) end,
-    _("Like the main action, but also computes the vision-LLM per-scene variant for A/B comparison (slower); the active variant on close is applied")
-)
-
-dt.register_event(
-    "AutoNegadoctor_AI",
-    "shortcut",
-    function(event, shortcut) export_and_edit(true) end,
-    "AutoNegadoctor_AI"
 )
 
 -- Mode 6: apply annotations from a SAVED ground-truth folder (no export/analyze).
