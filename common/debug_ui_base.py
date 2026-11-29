@@ -1504,10 +1504,33 @@ class _ThumbList(QtWidgets.QListWidget):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setVerticalScrollMode(QtWidgets.QAbstractItemView.ScrollPerPixel)
         self.setSpacing(1)
+        self._wheel_accum = 0
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self.doItemsLayout()        # row heights depend on the width
+
+    def wheelEvent(self, e):
+        """One mouse-wheel notch = one thumbnail row (Qt's default scrolls
+        wheelScrollLines=3 steps per notch, i.e. 3 thumbnails). Touchpad
+        pixel-precise scrolling keeps Qt's default handling."""
+        if not e.pixelDelta().isNull() or self.count() == 0:
+            super().wheelEvent(e)
+            return
+        self._wheel_accum += e.angleDelta().y()
+        notches = int(self._wheel_accum / 120)    # truncates toward zero
+        if notches:
+            self._wheel_accum -= notches * 120
+            # Row pitch as laid out (row height + spacing), measured from the
+            # view itself — the delegate's height follows the viewport width.
+            r0 = self.visualRect(self.model().index(0, 0))
+            if self.count() > 1:
+                pitch = self.visualRect(self.model().index(1, 0)).y() - r0.y()
+            else:
+                pitch = r0.height()
+            bar = self.verticalScrollBar()
+            bar.setValue(bar.value() - notches * pitch)
+        e.accept()
 
 
 class _ThumbBridge(QtCore.QObject):
