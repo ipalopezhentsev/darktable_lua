@@ -1,0 +1,126 @@
+{
+  "spec": [
+    [
+      "wb_low",
+      "wbchroma",
+      -0.5,
+      0.5
+    ],
+    [
+      "wb_high",
+      "wbchroma",
+      -0.5,
+      0.5
+    ],
+    [
+      "D_max",
+      "log",
+      -0.4,
+      0.4
+    ],
+    [
+      "offset",
+      "add",
+      -0.15,
+      0.15
+    ],
+    [
+      "black",
+      "add",
+      -0.3,
+      0.3
+    ],
+    [
+      "exposure",
+      "log",
+      -0.5,
+      0.5
+    ],
+    [
+      "gamma",
+      "log",
+      -0.5,
+      0.5
+    ],
+    [
+      "soft_clip",
+      "add",
+      -0.45,
+      0.25
+    ]
+  ],
+  "feature_groups": [
+    "analytic",
+    "render",
+    "roll"
+  ],
+  "n_in": 59,
+  "n_out": 12,
+  "hidden": [
+    32
+  ],
+  "dropout": 0.3,
+  "in_dropout": 0.2,
+  "agree_kappa": 1.0,
+  "base_preset": "default_better_crop_and_inversion",
+  "embedding": null,
+  "trained_on_rolls": [
+    "2506-1",
+    "2510-11-1",
+    "2511-12-1",
+    "2512-2601-1"
+  ],
+  "n_frames": 150,
+  "git_commit": "db21516",
+  "created": "2026-11-29T19:16:30",
+  "verdict": {
+    "adopt": true,
+    "wins": 4,
+    "folds": 4,
+    "needed": 3,
+    "new_clip_frames": 0,
+    "mean_holdout_delta": -0.005160973631490159
+  },
+  "train_options": {
+    "base_preset": "default_better_crop_and_inversion",
+    "epochs": 80,
+    "batch_frames": 16,
+    "pixels_per_frame": 16384,
+    "lr": 0.002,
+    "weight_decay": 0.1,
+    "dropout": 0.3,
+    "in_dropout": 0.2,
+    "hidden": [
+      32
+    ],
+    "ensemble": 5,
+    "agree_kappa": 1.0,
+    "shrink": 0.5,
+    "ema": 0.99,
+    "warmup_frac": 0.05,
+    "features": [
+      "analytic",
+      "render",
+      "roll"
+    ],
+    "embedding": "",
+    "embed_dims": 16,
+    "seed": 0,
+    "device": "cuda",
+    "eval_every": 50,
+    "model": "",
+    "oracle_steps": 400,
+    "tolerances": {
+      "clip_max_frac": 0.01,
+      "w_total": 1.0,
+      "w_luma": 0.5,
+      "w_color": 0.5,
+      "w_hi999": 0.25,
+      "w_pixel": 0.0,
+      "w_clip": 5.0,
+      "clip_budget": 0.003
+    }
+  },
+  "format": 1,
+  "feature_version": 1
+}

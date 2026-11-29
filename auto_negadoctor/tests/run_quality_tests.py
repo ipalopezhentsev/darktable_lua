@@ -548,10 +548,20 @@ def report_annotated_frames(frames, fixtures):
                   f"rect {auto_rect} (holder detection tuning signal)")
 
 
+# Every scalar negadoctor param the user can annotate in the debug UI's print
+# table (`print_overrides`) and that therefore belongs to the GT PICTURE.
+# soft_clip (paper gloss) was missing until 2026-11-29: the user edits it on ~60%
+# of frames (median 0.59 vs the 0.75 default), but the GT render silently used the
+# base 0.75 — the old "soft_clip cancels between the two renders" note was an
+# artifact of that omission, not a property of the metric.
+GT_PRINT_PARAMS = ("D_max", "offset", "black", "exposure", "gamma", "soft_clip")
+
+
 def _load_ground_truth(fixtures):
     """Per-stem, field-level last-writer-wins map of the user's hand-tuned
     target params, gathered from one roll's annotation sessions. Wheel-picked
-    `wb_overrides` -> wb_low/wb_high; `print_overrides` -> black/exposure/gamma.
+    `wb_overrides` -> wb_low/wb_high; `print_overrides` -> GT_PRINT_PARAMS
+    (D_max/offset/black/exposure/gamma/soft_clip).
     Later dated sessions (e.g. 2026-06-13_wb_print_roll) override earlier ones
     (e.g. 2026-06-11_taste) for the same stem+field. Returns {stem: gt}."""
     gt_by_stem = {}
@@ -566,7 +576,7 @@ def _load_ground_truth(fixtures):
             if corrected:
                 gt[key] = [float(v) for v in corrected]
                 touched = True
-        for name in ("D_max", "offset", "black", "exposure", "gamma"):
+        for name in GT_PRINT_PARAMS:
             entry = (data.get("print_overrides") or {}).get(name) or {}
             corrected = entry.get("corrected")
             if corrected is not None:
@@ -722,8 +732,9 @@ def gt_params_for_frame(fr, gt, base=None):
     the base params with ONLY the annotated fields overridden. Annotations are
     PARTIAL (some frames carry wb only), so a wb-only frame's GT picture is the
     base tone with the user's wb — never the base replaced by defaults.
-    Dmin/soft_clip stay = base (not annotated; offset and D_max ARE annotatable
-    now). Pure copy; does not mutate the inputs.
+    Only Dmin stays = base (never annotated as a value — a film-base patch rect is
+    re-derived, not stored); every GT_PRINT_PARAMS field incl. soft_clip is
+    overridden when annotated. Pure copy; does not mutate the inputs.
 
     `base` (optional) is the FIXED stored GT-folder auto base (`_load_gt_base`) —
     the ground-truth settings the GT histogram is rendered from. When None, falls
@@ -733,10 +744,52 @@ def gt_params_for_frame(fr, gt, base=None):
         p["wb_low"] = [float(v) for v in gt["wb_low"]]
     if gt.get("wb_high"):
         p["wb_high"] = [float(v) for v in gt["wb_high"]]
-    for k in ("D_max", "offset", "black", "exposure", "gamma"):
+    for k in GT_PRINT_PARAMS:
         if gt.get(k) is not None:
             p[k] = float(gt[k])
     return p
+
+
+def _load_gt_crops(fixtures):
+    """Per-stem HAND-DRAWN content crop (normalized [x, y, w, h]) from any of the
+    roll's annotation sessions (`crop_correction.corrected` — the correct-crops
+    session, plus the few frames whose crop was fixed during an inversion
+    session). Last-writer-wins over the sorted fixtures, like _load_ground_truth.
+    Returns {stem: rect}."""
+    crops = {}
+    for f in fixtures:
+        try:
+            data = json.loads(f.read_text())
+        except Exception:
+            continue
+        rect = (data.get("crop_correction") or {}).get("corrected")
+        if rect:
+            stem = data.get("stem") or f.name.replace("_annotations.json", "")
+            crops[stem] = [float(v) for v in rect]
+    return crops
+
+
+def score_border(fr, gt_crop, shape=None):
+    """The (l, t, r, b) px margins the PICTURE-MATCH metric renders over: the
+    user's hand-drawn crop when the frame has one, else the auto content border.
+
+    WHY (2026-11-29): the auto crop keeps a thin strip outside the user's crop on
+    ~1/3 of the annotated frames (up to ~1% of an edge). That strip is holder /
+    rebate / penumbra — the opaque holder inverts to near-WHITE, exactly where the
+    P99.9 highlight term and the clip check look — so scoring over the auto crop
+    partly measured how the HOLDER renders. Both renders share the region, so this
+    changes the metric's numbers, not its fairness. The hand-drawn crop is the
+    ground truth for 'photo content'. `shape` = the buffer the border indexes
+    (defaults to the frame's width/height); the normalized rect is resolution-
+    independent so it is denormalized onto whatever buffer is scored."""
+    if shape is not None:
+        h, w = shape[:2]
+    else:
+        w, h = fr["width"], fr["height"]
+    if not gt_crop:
+        return tuple(fr["border"])
+    x, y, cw, ch = _rect_to_px(gt_crop, w, h)
+    return (max(0, x), max(0, y), max(0, w - x - cw), max(0, h - y - ch))
 
 
 def _render_crop_rows(lin, border, params, frac=None):
@@ -768,7 +821,8 @@ HIST_TERMS = ("total", "luma", "color", "hi999", "hi9999",
 
 def histogram_per_frame(frames, fixtures):
     """Per-frame picture-vs-picture histogram distance (production render vs the
-    user's GT-param render, over each GT-annotated frame's content crop). The
+    user's GT-param render, over each GT-annotated frame's SCORING region — the
+    hand-drawn crop when present, see score_border). The
     algorithm-INDEPENDENT 'look' metric: it compares two RENDERED images, never
     the params that made them. Returns a list of {stem, <HIST_TERMS>}; hi999/
     hi9999 are stored as |signed| magnitudes (top-end gap size). Shared single
@@ -776,6 +830,7 @@ def histogram_per_frame(frames, fixtures):
     by the calibration runner (run_calibration.py)."""
     gt_by_stem = _load_ground_truth(fixtures)
     gt_base = _load_gt_base(fixtures)
+    gt_crops = _load_gt_crops(fixtures)
     by_stem = {fr["stem"]: fr for fr in frames}
     records = []
     for stem, gt in sorted(gt_by_stem.items()):
@@ -787,10 +842,12 @@ def histogram_per_frame(frames, fixtures):
         except Exception:
             continue
         # GT picture = FIXED stored GT-folder settings + annotations; the
-        # candidate picture = the current production params.
-        gt_f = _render_crop_rows(lin, fr["border"],
+        # candidate picture = the current production params. Both over the SAME
+        # scoring region (the user's crop: photo content only).
+        sb = score_border(fr, gt_crops.get(stem), lin.shape)
+        gt_f = _render_crop_rows(lin, sb,
                                  gt_params_for_frame(fr, gt, gt_base.get(stem)))
-        prod_f = _render_crop_rows(lin, fr["border"], fr["params"])
+        prod_f = _render_crop_rows(lin, sb, fr["params"])
         if gt_f is None or prod_f is None:
             continue
         d = nm.histogram_distance(prod_f, gt_f, bins=HIST_BINS)
@@ -878,6 +935,38 @@ def check_histogram_match(frames, fixtures, roll):
     print(f"  baseline total {baseline['total']:.4f} -> now {med['total']:.4f} "
           f"({'REGRESSED' if vios else 'ok'})")
     return vios
+
+
+def selftest_gt_picture():
+    """Test for the GT-picture reconstruction (2026-11-29 fix): every annotated
+    print param — incl. soft_clip — overrides the base; Dmin never does; and the
+    scoring region is the user's hand-drawn crop (else the auto border)."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        f = Path(td) / "X_annotations.json"
+        f.write_text(json.dumps({
+            "stem": "X",
+            "print_overrides": {"soft_clip": {"applied": 0.75, "corrected": 0.5},
+                                "gamma": {"applied": 5.0, "corrected": 6.0}},
+            "wb_overrides": {"shadows": {"corrected": [1.0, 0.9, 0.8]}},
+            "crop_correction": {"corrected": [0.1, 0.2, 0.7, 0.6]},
+        }))
+        gt = _load_ground_truth([f])["X"]
+        crops = _load_gt_crops([f])
+    assert gt["soft_clip"] == 0.5 and gt["gamma"] == 6.0, gt
+    base = {"Dmin": [0.8, 0.3, 0.2], "wb_low": [1, 1, 1], "wb_high": [1, 1, 1],
+            "D_max": 2.0, "offset": 0.0, "black": 0.0, "gamma": 5.0,
+            "soft_clip": 0.75, "exposure": 1.0}
+    p = gt_params_for_frame({"params": base}, gt, base)
+    assert p["soft_clip"] == 0.5, "GT picture must carry the user's soft_clip"
+    assert p["Dmin"] == base["Dmin"] and p["wb_low"] == [1.0, 0.9, 0.8]
+    fr = {"width": 1000, "height": 500, "border": (5, 5, 5, 5)}
+    assert score_border(fr, crops["X"]) == (100, 100, 200, 100), \
+        score_border(fr, crops["X"])
+    assert score_border(fr, None) == (5, 5, 5, 5), "no user crop -> auto border"
+    # denormalized onto a 2x buffer (resolution-independent rect)
+    assert score_border(fr, crops["X"], (1000, 2000, 3)) == (200, 200, 400, 200)
+    print("GT-picture reconstruction self-test: OK")
 
 
 def selftest_histogram_match():
@@ -1039,6 +1128,7 @@ def run_roll(roll_info):
 def main():
     selftest_invariants()
     selftest_ground_truth()
+    selftest_gt_picture()
     selftest_histogram_match()
     selftest_crop_overtrim()
 

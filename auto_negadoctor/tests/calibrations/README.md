@@ -21,6 +21,19 @@ and its own history index (`INDEX_<kind>.md`). They are never mixed in one table
 | `crop` | **total over-trim** = Σ over annotated frames of the *fraction of frame area* of content the detected crop removed **inside** the user's hand-drawn rect. Per-edge over-trim reported as a fraction of the edge dimension — **never pixels**. | **containment** (configurable, see below): the detected crop must not extend outside the user rect. |
 | `inversion` | median **histogram EMD** between the algorithm's render and the user's GT-param render over the content crop — `nega_model.histogram_distance`, a pure *picture-vs-picture* comparison (luma/color/highlight), **independent of how the params were derived**. `luma`/`color`/`hi999` also reported. | rendered hard-clip fraction ≤ `tolerances.clip_max_frac` (else `+1e6` per clipping frame). |
 
+| `inversion_nn` | the SAME picture metric + pixels as `inversion`, scored on the **NN-corrected** render (spec 07). With `cross_validate` every frame is scored by a model trained WITHOUT its roll, next to the analytical result on the same frames → an ADOPT / DON'T verdict. | same clip constraint; ADOPT needs a win on ≥¾ held-out rolls and 0 new clipping frames. |
+
+`inversion_nn` is a TRAINER kind: instead of fitted constants it writes a trained
+model to `<session>/model/` (adopt = copy it to `auto_negadoctor/presets/<name>/`).
+Methods: `train` (+ the cross-validate / cv-final-fit toggles), `evaluate`,
+`oracle` (per-frame direct optimization — the floor the correction ranges allow).
+In the calibration manager, the selected method is described next to the method
+box, every field has a hover tooltip, and **Guide…** opens the full explanation
+([../../docs/calibration_inversion_nn.md](../../docs/calibration_inversion_nn.md)).
+Needs `uv sync --group nn`. Note (2026-11-29): the `inversion` GT picture now
+includes the user's soft_clip edits and is scored over the hand-drawn crop, so
+`inversion` sessions before that date are not directly comparable to later ones.
+
 These compare the *rendered output / detected geometry / fitted envelope* against
 the *annotation/data* — never the inversion math — so they stay valid as the
 algorithm evolves (the whole point of spec 05).

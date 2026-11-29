@@ -21,8 +21,39 @@ dependencies = [
     "pyside6>=6.12.0",
 ]
 
+# OPTIONAL neural-network stack for auto_negadoctor's NN inversion mode
+# (auto_negadoctor/specs/07_nn_inversion.md): training (calibration kind
+# `inversion_nn`) and running a trained model. ~3 GB with CUDA, so it is NOT in the
+# default environment — install it with
+#     uv sync --group nn
+# NOTE a later plain `uv sync` is EXACT and removes the group again; re-run with
+# `--group nn` (or `uv run` scripts, which never remove packages). Everything else
+# — darktable's actions, the analytical pipeline, the calibration manager's other
+# kinds — imports torch lazily and works without it.
+[dependency-groups]
+nn = [
+    "torch>=2.14",
+    "torchvision>=0.29",
+]
+
 # Not an installable package — this repo is a collection of scripts (auto_*/*.py,
 # common/*.py) that darktable's Lua side runs directly out of the working tree.
 # `package = false` tells uv to build only the environment, never the project.
 [tool.uv]
 package = false
+
+# CUDA builds of torch come from PyTorch's own index (PyPI ships CPU-only wheels
+# for Windows). cu130 = CUDA 13.0 — any NVIDIA driver reporting CUDA >= 13.0 runs
+# it. macOS has no CUDA, so there torch resolves from PyPI (CPU/MPS) instead.
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cu130", marker = "sys_platform == 'win32' or sys_platform == 'linux'" },
+]
+torchvision = [
+    { index = "pytorch-cu130", marker = "sys_platform == 'win32' or sys_platform == 'linux'" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true

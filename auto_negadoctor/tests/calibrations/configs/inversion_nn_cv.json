@@ -1,0 +1,21 @@
+{
+  "kind": "inversion_nn",
+  "rolls": [],
+  "comment": "NN inversion (the swept default regime): leave-one-roll-out verdict + the final model trained on all rolls. Compact features, no image embedding.",
+  "fit": {
+    "method": "train",
+    "cross_validate": true,
+    "cv_final_fit": true,
+    "params": "all",
+    "base_preset": "default_better_crop_and_inversion",
+    "epochs": 80,
+    "ensemble": 5,
+    "features": "analytic,render,roll",
+    "hidden": "32",
+    "dropout": 0.3,
+    "in_dropout": 0.2,
+    "weight_decay": 0.1,
+    "shrink": 0.5,
+    "embedding": ""
+  }
+}

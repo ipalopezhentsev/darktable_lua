@@ -1,0 +1,20 @@
+{
+  "kind": "inversion_nn",
+  "rolls": [],
+  "comment": "Reference: a single GLOBAL correction learned for all frames (no inputs) \u2014 the NN analogue of re-calibrating constants. The per-frame model must beat this to be worth it.",
+  "fit": {
+    "method": "train",
+    "cross_validate": true,
+    "cv_final_fit": false,
+    "params": "all",
+    "base_preset": "default_better_crop_and_inversion",
+    "epochs": 60,
+    "ensemble": 5,
+    "features": "none",
+    "hidden": "",
+    "dropout": 0.0,
+    "in_dropout": 0.0,
+    "weight_decay": 0.1,
+    "shrink": 0.5
+  }
+}

@@ -106,7 +106,14 @@
    (`render_negadoctor`/`linear_to_srgb`, which checks that prefix) runs INLINE
    inside them — coarse frame-level parallelism, no nested thread oversubscription.
    Output is bit-identical to serial (verified: params_hex match; ~3.7x on a
-   37-frame roll). Each frame's decoded `(enc_f, lin)` is cached on its dict by
+   37-frame roll). **BLAS is capped to 1 thread process-wide (2026-11-29,
+   `nega_model._single_thread_blas`, via threadpoolctl):** OpenBLAS's own thread
+   pool INSIDE each matmul, nested under our frame threads, crashed
+   intermittently on numpy 2.5 / scipy-openblas 0.3.34 / Python 3.14 (access
+   violations in several threads at once, or corrupted values → an "impossible"
+   np.histogram IndexError) — reproduced on the inversion-calibration prep, 2/3
+   runs; single-threaded BLAS: clean and BIT-IDENTICAL. Our matmuls are tiny-K
+   (N×3 @ 3×3), so nothing is lost. `NEGA_BLAS_THREADS=<n>` overrides (0 = off). Each frame's decoded `(enc_f, lin)` is cached on its dict by
    `_get_loaded` so stages A/B1/B2 share ONE TIFF decode instead of
    re-reading it per stage; `process_roll` strips `_loaded` before the dicts are
    serialized. The buffers stay resident from stage A to run end (~tens of MB ×
@@ -954,6 +961,17 @@ behavior (and self-test non-trivial checkers).
   the darktable state (fixture-free): apply → re-run continues the edit; apply →
   Remove → re-run on the reused folder starts fresh; a darkroom negadoctor tweak
   beats the old sidecar; unapplied work resumes; legacy unstamped sidecars.
+- `tests/test_nega_torch.py` — the differentiable render + loss of the NN mode
+  (spec 07): torch == numpy render/colorout (f64 ~1e-15, f32 <2e-5), batched
+  params, sorted-W1 == binned histogram EMD, NaN-free gradients at every kink,
+  float64 gradcheck, and an oracle recovering a target picture. SKIPs w/o torch.
+- `tests/test_nn_model.py` — NN model layer (fixture-free): correction spec
+  validation, s=0 == analytical exactly / range ends / wb normalization, zero-init
+  + ensemble shrink, save/load, and `process_roll(model=…)` end-to-end on a
+  synthetic roll (untrained model ⇒ params_hex BYTE-IDENTICAL; corrections land +
+  provenance recorded; B&W skips the model). SKIPs w/o torch.
+- `run_quality_tests.selftest_gt_picture` — the GT picture carries soft_clip and
+  is scored over the hand-drawn crop (`score_border`).
 - `tests/test_calibration_runner.py` — self-tests for the spec-05 calibration
   runner: the optimizers find a synthetic minimum, the crop over-trim metric is
   correct (delegates to `run_quality_tests.selftest_crop_overtrim`), the
@@ -978,8 +996,9 @@ both (its pickers/wb/print tune run INSIDE the content crop and on
 vignette-corrected data), so tune it only once crop and vignette are settled, and
 re-run it whenever either is re-tuned.
 
-Three independent KINDS, each with its OWN algorithm-INDEPENDENT metric and its
-own history index (never mixed):
+Three independent optimizer KINDS (+ the `inversion_nn` TRAINER kind — see "NN
+inversion mode (spec 07)" below), each with its OWN algorithm-INDEPENDENT metric
+and its own history index (never mixed):
 - **crop** — objective = total **over-trim** (fraction of frame AREA of content
   the detected crop removed inside the user's hand-drawn rect; per-edge as a
   fraction of the edge — never pixels), with **containment** (never extend
@@ -993,8 +1012,16 @@ own history index (never mixed):
   `test_calibration_runner.test_crop_fields_split_identical`).
 - **inversion** — objective = median **histogram EMD** (`nega_model.
   histogram_distance`) between the algorithm's render and the user's GT-param
-  render over the content crop (picture-vs-picture; the GT render is FIXED per
-  trial), with rendered hard-clip > `clip_max_frac` a hard constraint. **GT
+  render over the **user's hand-drawn crop** (`rqt.score_border`; the auto border
+  only for a frame without one — the algorithm itself still tunes inside its own
+  auto border; the clip constraint is measured over the same region) (picture-vs-
+  picture; the GT render is FIXED per trial), with rendered hard-clip >
+  `clip_max_frac` a hard constraint. **GT PICTURE FIXES (2026-11-29):** the GT now
+  carries the user's **soft_clip** edits (`rqt.GT_PRINT_PARAMS`; it was silently
+  0.75 on all 90 frames the user edited it on) and is scored over the hand crop
+  (the auto crop kept an inverted-white holder/rebate strip on 53/150 frames).
+  Both shift the metric's numbers — old inversion sessions are not directly
+  comparable to newer ones. **GT
   SETTINGS ARE FIXED + STORED (2026-06-28):** the GT picture is rendered from the
   GT folder's *stored* auto base — `rqt._load_gt_base(fixtures)` reads each
   `<stem>_debug_nega.json`'s `params` (the self-contained baked-preset base the
@@ -1086,7 +1113,11 @@ flat preset); `DEFAULT_TUNING = tuning.load($NEGA_PRESET or
 "default")` and is mirrored back onto the module globals (so the registry's
 getattr/setattr utilities still resolve). `presets/default.json` is byte-identical
 to the old hardcoded constants. Select a preset with `--preset NAME|PATH` /
-`NEGA_PRESET`; the source holds NO hardcoded tuning values (only structural
+`NEGA_PRESET`; **darktable runs** (no flag, no env) use `presets/active.txt` — one
+dropdown label (`default_better_…` or `nn: NAME`), read by `main()` only
+(`read_active_preset`) on every run, so switching needs no darktable restart and
+`DEFAULT_PRESET` (calibration/tests) is never moved by it. Precedence: flag > env >
+active.txt > `default`. The source holds NO hardcoded tuning values (only structural
 correctness facts like `CLIP_SRGB_THR` / byte offsets stay inline). Adopting a
 calibration result = drop in its `fitted_preset.json` (no editing `auto_negadoctor.py`).
 See `presets/README.md`. The analysis functions (`process_roll`,
@@ -1144,6 +1175,63 @@ not a function of the candidate preset); fitted stays frozen too. `_review_paylo
 / `_review_run` build the payloads; the UI side is `_apply_review_source` /
 `_toggle_review_source` (3-cycle) / `_toggle_vignette` (smoke-tested).
 
+### NN inversion mode (spec 07) — `nega_torch.py` / `nn_spec.py` / `nn_model.py`
+
+A second, ADDITIVE way to reach negadoctor params (full design + results:
+`specs/07_nn_inversion.md`). The analytical pipeline runs as always under a BASE
+preset; a trained model then predicts per-frame, tanh-BOUNDED CORRECTIONS of the
+8 user-annotated params (wb_low/wb_high/D_max/offset/black/exposure/gamma/
+soft_clip; catalog + ranges in `nn_spec.PARAM_CATALOG`). Zero-initialised head ⇒
+an untrained model is BYTE-IDENTICAL to analytical. Trained THROUGH a torch
+transcription of negadoctor + darktable's colorout (`nega_torch.py`, equivalence-
+tested) against the same picture metric as the `inversion` kind (sorted-W1 = the
+histogram EMD), on the same pixels (the user's hand crop).
+- **Files.** `nega_torch.py` (render + loss), `nn_spec.py` (TORCH-FREE: catalog,
+  training defaults, model discovery (`presets/<name>/` folders), `nn: NAME` labels — so the
+  manager + dropdown work without torch), `nn_model.py` (features shared by
+  training AND inference, `NegaNet`, `Backbone` (frozen torchvision encoder),
+  `NNModel` save/load/predict), `tests/nn_dataset.py` (per-roll training cache in
+  `tests/nn_cache/`, gitignored, auto-rebuilt on any preset/annotation/TIFF change;
+  `--embedding-check`), `tests/nn_train.py` (train / leave-one-roll-out /
+  evaluate / oracle; the scoring reuses the inversion metric).
+- **Calibration kind `inversion_nn`** is a TRAINER kind of the shared runner
+  (`CalibrationAdapter.trainers` etc. — see root CLAUDE.md). Methods `train`
+  (+ cross-validate → ADOPT/DON'T verdict: beat analytical on ≥¾ held-out rolls,
+  0 new clip frames; + cv final fit → `<session>/model/`), `evaluate`, `oracle`.
+  Their in-manager help (method descriptions, every knob/tolerance/toggle
+  tooltip) is `nn_spec.METHOD_DOCS` / `KNOB_DOCS` / `TOLERANCE_DOCS` /
+  `TOGGLE_DOCS`, and the Guide… page is `docs/calibration_inversion_nn.md` —
+  update them with any knob/method change (a test pins that every knob has text).
+- **Adopt** = copy `<session>/model/` → `presets/<name>/` (models live beside the
+  `*.json` presets because the dropdown offers them as presets); it shows in the
+  debug UI dropdown as `nn: <name>` (analysis on the model's base preset +
+  corrections; `_cfg_for_preset` / `_nn_model_for`). CLI `--model NAME` /
+  `NEGA_MODEL`; darktable default = `nn: <name>` in `presets/active.txt`; a
+  missing torch stops `main()` with a "uv sync --group nn" message.
+  **Frozen base copy**: training writes `<model>/base_preset.json` (byte copy of
+  the base preset) and every consumer runs the model on it via
+  `nn_spec.base_source` (`main()`, `_cfg_for_preset`, the calibration review,
+  `evaluate`'s default base) — parent edits/deletion can't touch a model;
+  `model.json`'s `base_preset` is provenance. `nn_spec.base_status` → parent /
+  frozen / parent_state (same | changed — canonical-JSON digest vs the copy |
+  missing) / usable. The dropdown (`_preset_catalog`) lists each model UNDER its
+  parent as `nn: X  (base: P)` ("as of training" when the parent moved on) via
+  the shared combobox's `display` / `item_tips` / `disabled` (labels stay the
+  identifiers). Legacy models without a copy run on the parent by name; a missing
+  parent greys them out + stops `main()`.
+  `process_roll(model=)` corrects in B2 after the print tune (streaming intact),
+  stores `params_analytical` + `nn` in the session files, skips B&W rolls.
+- **Evidence so far (4 rolls; spec 07 "Results"):** held-out median EMD 0.0480 →
+  0.0433 (4/4 rolls, ADOPT) with the DEFAULT regime = free global bias + penalized
+  per-frame deviation, COMPACT features (analytic+render+roll), hidden 32, 80
+  epochs, ensemble 5. The 101 density-histogram dims and the image embedding both
+  made it OVERFIT (embedding: +0.0006, 1/4 rolls). Judge NN changes ONLY by
+  leave-one-roll-out — the final model looks ~2x better in-sample.
+- **Needs** `uv sync --group nn` (torch 2.14.1+cu130 from PyTorch's index; a
+  later plain `uv sync` removes it again). A model records its FEATURE_VERSION —
+  bump `nn_model.FEATURE_VERSION` when feature code changes (old models then
+  refuse to load → retrain).
+
 ## Known Bugs / TODOs
 
 - [x] TIFF fixtures repo weight — RESOLVED by decommitting:
@@ -1186,7 +1274,10 @@ not a function of the candidate preset); fitted stays frozen too. `_review_paylo
       flat/optimal-at-0.99, but the tuner over-pushed P99.9 to 0.99 vs the GT's
       lower top. `PRINT_HI_CEIL` 0.99→**0.97** cut median |ΔP99.9| ~33%
       (0.0162→0.0108) and total EMD ~16% (0.0599→0.0505) over all 4 rolls, centred
-      brightness (signed −0.029→−0.002). Both clip-safe (<0.3%). `soft_clip` is NOT a lever (cancels between the two renders). The
+      brightness (signed −0.029→−0.002). Both clip-safe (<0.3%). (The old note
+      "`soft_clip` is NOT a lever — cancels between the two renders" was a BUG
+      artifact: the GT render ignored the user's soft_clip edits until
+      2026-11-29 — see "GT picture fixes" in the spec-07 section.) The
       residual is irreducible per-frame taste. Guarded by `check_histogram_match`
       (regression guard on total EMD + highlight |hi999| vs committed
       `histogram_baseline.json`). Rebuilt

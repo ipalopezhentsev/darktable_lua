@@ -6,6 +6,11 @@
   needed, installs the locked versions)
 - Dependencies: Python 3.14, OpenCV, NumPy, SciPy, Pillow, scikit-learn,
   scikit-image, cma, markdown, PySide6
+- OPTIONAL dependency group `nn` (torch + torchvision, CUDA builds from
+  PyTorch's own index via `[tool.uv.sources]`, cu130): `uv sync --group nn`.
+  Only auto_negadoctor's NN inversion mode needs it; import torch LAZILY (never at
+  the top of a module the analytical path / darktable actions import). A plain
+  `uv sync` is exact and REMOVES the group again — re-run with `--group nn`.
 - **GUI toolkit = PySide6 (Qt 6)** for every debug UI and the calibration manager
   (ported from tkinter 2026-11-29). Do not add tkinter code back.
 - **Python 3.14** (`requires-python = ">=3.14,<3.15"` + `.python-version`).

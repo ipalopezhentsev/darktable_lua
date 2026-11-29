@@ -22,6 +22,7 @@ needs (kinds, param ranges, param docs, rolls, calib dir, review) comes off that
 adapter — the same surface the runner already uses.
 """
 import json
+import math
 import os
 import queue
 import signal
@@ -63,14 +64,78 @@ TOLERANCE_FIELDS = {
     "stroke": [("w_fp", float), ("w_miss", float)],
 }
 
+# Built-in help for the GENERIC optimizer methods / their knobs / the advanced
+# toggles. A kind can add or override any of it via CalibrationAdapter.docs
+# (a trainer kind brings its own methods' text there).
+METHOD_DOCS = {
+    "none": "No fitting: scores the current values once — the baseline of this "
+            "kind on the chosen rolls.",
+    "grid": "Exhaustive grid over every selected param's [lo, hi] in grid_step "
+            "steps. Explodes combinatorially — fine for 1–3 params.",
+    "coordinate_descent": "One param at a time: a ± line search with a shrinking "
+                          "step; repeats full cycles until a cycle improves by "
+                          "less than epsilon (or max_iters cycles). A good default "
+                          "for a few params.",
+    "random_search": "n_trials points sampled uniformly inside the ranges; keeps "
+                     "the best. Trials run in parallel (num workers). A robust "
+                     "first look at many params.",
+    "cmaes": "CMA-ES: a derivative-free evolutionary optimizer that adapts a full "
+             "covariance, so it copes with correlated params. Searches in "
+             "range-normalized coordinates; each generation runs in parallel.",
+    "spsa": "SPSA: stochastic gradient descent from 2 evaluations per step, "
+            "however many params (all perturbed at once). Cheap for many params; "
+            "noisy, and the gains a / c need tuning to the objective's scale.",
+}
+KNOB_DOCS = {
+    "epsilon": "coordinate_descent: stop when a full cycle improves the objective "
+               "by less than this.",
+    "max_iters": "Iteration cap — coordinate_descent: full cycles; cmaes: "
+                 "generations; spsa: steps.",
+    "init_step": "coordinate_descent: starting step (empty = range/8; a param's "
+                 "own init_step wins).",
+    "step_min": "coordinate_descent: smallest step before moving to the next "
+                "param (empty = range/256).",
+    "step_shrink": "coordinate_descent: step multiplier after a failed ± probe "
+                   "(0.5 = halve).",
+    "n_trials": "random_search: number of random points to evaluate.",
+    "seed": "Random seed — the same seed reproduces the run.",
+    "sigma": "cmaes: initial search spread, as a fraction of each param's range.",
+    "popsize": "cmaes: candidates per generation (0 = auto: 4 + 3·ln N).",
+    "a": "spsa: step-size gain, a_k = a / (k+1+A)^alpha (range-normalized units).",
+    "c": "spsa: perturbation size, c_k = c / (k+1)^gamma (range-normalized).",
+    "alpha": "spsa: step-size decay exponent (Spall's 0.602).",
+    "gamma": "spsa: perturbation decay exponent (Spall's 0.101).",
+    "A": "spsa: stability constant of the step-size schedule (empty = 10% of "
+         "max_iters).",
+}
+TOGGLE_DOCS = {
+    "pca": "After the fit, compute the principal components of the metric's "
+           "curvature at the optimum (which param combinations matter). O(N²) "
+           "extra evaluations.",
+    "cross_validate": "Leave-one-roll-out: fit on all rolls but one, score the "
+                      "fitted constants on the held-out roll vs the current preset "
+                      "→ the ADOPT / skip verdict + each constant's stability "
+                      "across folds. Needs ≥2 rolls and a search method.",
+    "cv_final_fit": "Cross-validation: also fit once on ALL rolls and write the "
+                    "adoptable fitted_preset.json (adopt it only if the verdict is "
+                    "ADOPT). Off = verdict + stability only.",
+    "downsample": "INVERSION only: re-derive params per trial on an N× "
+                  "downsampled buffer for ~N× faster trials (the score is still "
+                  "measured full-res; small param drift — validate full-res). "
+                  "Empty/1 = off.",
+}
+
 FILTER_HINT = "header: sort (asc/desc/off) · funnel ⧩ or right-click: filter"
 
 
 def _conv(s, typ):
-    """A trimmed entry string -> `typ` (int rounds a float literal), or None if blank."""
+    """A trimmed entry string -> `typ` (int rounds a float literal; str kept as
+    text), or None if blank."""
     s = s.strip()
     if s == "":
         return None
+    if typ is str:
+        return s
     return int(round(float(s))) if typ is int else float(s)
 
 
@@ -436,7 +501,9 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         self.script_path = Path(script_path).resolve()
         self.configs_dir = Path(configs_dir)
         self.calib_dir = Path(adapter.calib_dir)
-        self.kinds = list(adapter.evaluators)
+        self.kinds = (adapter.kinds() if hasattr(adapter, "kinds")
+                      else list(adapter.evaluators))
+        self.trainer_methods = getattr(adapter, "trainer_methods", {}) or {}
 
         self.setWindowTitle(f"Calibration manager — {self.script_path.parent.parent.name}")
         avail = QtGui.QGuiApplication.primaryScreen().availableGeometry()
@@ -482,12 +549,76 @@ class CalibManagerUI(QtWidgets.QMainWindow):
             return []
 
     def _doc_for(self, name):
+        spec_doc = (self.param_defaults.get(name) or {}).get("doc")
+        if spec_doc:
+            return spec_doc
         base = name.split("[")[0]
         fields = getattr(self.adapter.schema, "FIELDS", {})
         f = fields.get(base)
         return getattr(f, "doc", "") if f else ""
 
+    # -- trainer kinds (a kind that trains a model: own methods + params) ----
+    def _is_trainer(self, kind=None):
+        return (kind or self._kind()) in self.trainer_methods
+
+    def _methods_for(self, kind):
+        if kind in self.trainer_methods:
+            return list(self.trainer_methods[kind])
+        return list(METHODS)
+
+    def _method_params_for(self, kind, method):
+        if kind in self.trainer_methods:
+            return self.trainer_methods[kind].get(method, [])
+        return METHOD_PARAMS.get(method, [])
+
+    def _tolerance_fields(self, kind):
+        return (TOLERANCE_FIELDS.get(kind)
+                or (getattr(self.adapter, "tolerance_fields", {}) or {}).get(kind)
+                or [])
+
+    # -- help text (CalibrationAdapter.docs, else the built-in generic text) --
+    def _docs(self, section, kind=None):
+        """{name: text} of one section ("methods" | "knobs" | "tolerances" |
+        "toggles") for a kind: the adapter's text over the built-in generic one."""
+        generic = {"methods": METHOD_DOCS, "knobs": KNOB_DOCS,
+                   "toggles": TOGGLE_DOCS}.get(section, {})
+        own = ((getattr(self.adapter, "docs", {}) or {}).get(kind or self._kind())
+               or {}).get(section) or {}
+        if self._is_trainer(kind) and section in ("methods", "knobs"):
+            return dict(own)    # a trainer's methods/knobs are its own
+        return {**generic, **own}
+
+    def _guide(self, kind=None):
+        return ((getattr(self.adapter, "docs", {}) or {}).get(kind or self._kind())
+                or {}).get("guide") or ""
+
+    def _show_guide(self):
+        """The kind's guide (markdown) in a non-modal window; one per kind."""
+        kind = self._kind()
+        md = self._guide(kind)
+        if not md:
+            return
+        wins = self.__dict__.setdefault("_guide_wins", {})
+        win = wins.get(kind)
+        if win is None:
+            win = QtWidgets.QWidget(self, Qt.Window)
+            win.setWindowTitle(f"Guide — {kind}")
+            lay = QtWidgets.QVBoxLayout(win)
+            lay.setContentsMargins(0, 0, 0, 0)
+            view = _MarkdownView()
+            lay.addWidget(view)
+            win._view = view
+            win.resize(900, 900)
+            wins[kind] = win
+        win._view.render(md)
+        win.show()
+        win.raise_()
+        win.activateWindow()
+
     def _default_value(self, name):
+        spec = self.param_defaults.get(name, {})
+        if "default" in spec:
+            return spec["default"]
         try:
             return self.adapter.registry.current(name)
         except Exception:         # noqa: BLE001
@@ -542,15 +673,26 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         self.kind_cb.activated.connect(lambda _i: self._on_kind_selected())
         top.addWidget(self.kind_cb, 0, 1)
         self.metric_lbl = _hint("")
+        self.metric_lbl.setWordWrap(True)
         top.addWidget(self.metric_lbl, 0, 2)
-        top.addWidget(QtWidgets.QLabel("method"), 1, 0)
+        # the kind's guide page (CalibrationAdapter.docs[kind]["guide"])
+        self.guide_btn = QtWidgets.QPushButton("Guide…")
+        self.guide_btn.setToolTip("How this kind works: its methods, what the "
+                                  "numbers mean, the workflow.")
+        self.guide_btn.clicked.connect(self._show_guide)
+        top.addWidget(self.guide_btn, 0, 3)
+        top.addWidget(QtWidgets.QLabel("method"), 1, 0, Qt.AlignTop)
         self.method_cb = QtWidgets.QComboBox()
         self.method_cb.addItems(METHODS)
         self.method_cb.activated.connect(lambda _i: self._rebuild_hyper())
-        top.addWidget(self.method_cb, 1, 1)
+        top.addWidget(self.method_cb, 1, 1, Qt.AlignTop)
+        # what the selected method does (updated with the method / kind)
+        self.method_doc_lbl = _hint("")
+        self.method_doc_lbl.setWordWrap(True)
+        top.addWidget(self.method_doc_lbl, 1, 2, 1, 2)
         top.addWidget(QtWidgets.QLabel("comment"), 2, 0)
         self.comment_edit = QtWidgets.QLineEdit()
-        top.addWidget(self.comment_edit, 2, 1, 1, 2)
+        top.addWidget(self.comment_edit, 2, 1, 1, 3)
         top.setColumnStretch(2, 1)
         body.addLayout(top)
 
@@ -652,6 +794,28 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         return self.method_cb.currentText()
 
     def _on_kind_selected(self):
+        # the method list depends on the kind (a trainer kind has its own)
+        methods = self._methods_for(self._kind())
+        cur = self.method_cb.currentText()
+        if [self.method_cb.itemText(i) for i in range(self.method_cb.count())] \
+                != methods:
+            self.method_cb.clear()
+            self.method_cb.addItems(methods)
+            self.method_cb.setCurrentText(cur if cur in methods else methods[0])
+            self._rebuild_hyper()
+        trainer = self._is_trainer()
+        # optimizer-only knobs mean nothing to a trainer kind
+        for w in (self.pca_cb, self.downsample_edit, self.workers_edit):
+            w.setEnabled(not trainer)
+        self.cvfinal_cb.setText("cv final fit (adoptable model)" if trainer
+                                else "cv final fit (adoptable preset)")
+        toggles = self._docs("toggles")
+        for w, key in ((self.pca_cb, "pca"), (self.cv_cb, "cross_validate"),
+                       (self.cvfinal_cb, "cv_final_fit"),
+                       (self.downsample_edit, "downsample")):
+            w.setToolTip(toggles.get(key, ""))
+        self.guide_btn.setVisible(bool(self._guide()))
+        self._update_method_doc()
         self._rebuild_tolerances()
         self._rebuild_params()
         self.metric_lbl.setText(self.adapter.metric_name.get(self._kind(), ""))
@@ -664,41 +828,63 @@ class CalibManagerUI(QtWidgets.QMainWindow):
             if w is not None:
                 w.deleteLater()
 
+    def _update_method_doc(self):
+        self.method_doc_lbl.setText(self._docs("methods").get(self._method(), ""))
+
     def _rebuild_hyper(self):
+        self._update_method_doc()
         self._clear_grid(self.hyper_grid)
         self.hyper_edits = {}
-        params = METHOD_PARAMS.get(self._method(), [])
+        params = self._method_params_for(self._kind(), self._method())
         if not params:
             self.hyper_grid.addWidget(_hint("(no method parameters)"), 0, 0)
             return
-        for i, (pname, _typ, default) in enumerate(params):
-            self.hyper_grid.addWidget(QtWidgets.QLabel(pname), i, 0)
+        knob_docs = self._docs("knobs")
+        # long lists (a trainer's knobs) flow into up to 3 label/edit column pairs
+        ncols = 1 if len(params) <= 8 else 3
+        per_col = math.ceil(len(params) / ncols)
+        for i, (pname, typ, default) in enumerate(params):
+            row, col = i % per_col, 2 * (i // per_col)
+            lab = QtWidgets.QLabel(pname)
+            self.hyper_grid.addWidget(lab, row, col)
             e = QtWidgets.QLineEdit()
-            e.setFixedWidth(110)
+            e.setFixedWidth(150 if typ is str else 110)
             if default is not None:
-                e.setToolTip(f"runner default: {default}")
-            self.hyper_grid.addWidget(e, i, 1)
+                e.setPlaceholderText(str(default))
+            dflt = (f"default: {default!r}" if default == ""
+                    else f"default: {default}" if default is not None else "")
+            tip = "\n\n".join(t for t in (knob_docs.get(pname, ""), dflt) if t)
+            lab.setToolTip(tip)
+            e.setToolTip(tip)
+            self.hyper_grid.addWidget(e, row, col + 1)
             self.hyper_edits[pname] = e
-        self.hyper_grid.setColumnStretch(2, 1)
+        self.hyper_grid.setColumnStretch(2 * ncols, 1)
 
     def _rebuild_tolerances(self):
         self._clear_grid(self.tol_grid)
         self.tol_edits = {}
-        fields = TOLERANCE_FIELDS.get(self._kind(), [])
+        fields = self._tolerance_fields(self._kind())
         if not fields:
             self.tol_grid.addWidget(_hint("(none for this kind)"), 0, 0)
             return
+        tol_docs = self._docs("tolerances")
         for i, (tname, _typ) in enumerate(fields):
-            self.tol_grid.addWidget(QtWidgets.QLabel(tname), i, 0)
+            lab = QtWidgets.QLabel(tname)
+            self.tol_grid.addWidget(lab, i, 0)
             e = QtWidgets.QLineEdit()
             e.setFixedWidth(110)
+            if tol_docs.get(tname):
+                lab.setToolTip(tol_docs[tname])
+                e.setToolTip(tol_docs[tname])
             self.tol_grid.addWidget(e, i, 1)
             self.tol_edits[tname] = e
         self.tol_grid.setColumnStretch(2, 1)
 
     def _rebuild_params(self):
         t = self.params_table
-        self.param_defaults = self.adapter.registry.fittable(self._kind())
+        self.param_defaults = (self.adapter.fittable(self._kind())
+                               if hasattr(self.adapter, "fittable")
+                               else self.adapter.registry.fittable(self._kind()))
         names = sorted(self.param_defaults)
         t.setRowCount(0)
         t.setRowCount(len(names))
@@ -781,7 +967,7 @@ class CalibManagerUI(QtWidgets.QMainWindow):
                     ov["grid_step"] = step
                 params[name] = ov
             fit["params"] = params
-        for pname, ptype, _d in METHOD_PARAMS.get(method, []):
+        for pname, ptype, _d in self._method_params_for(kind, method):
             v = _conv(self.hyper_edits[pname].text(), ptype)
             if v is not None:
                 fit[pname] = v
@@ -798,7 +984,7 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         if workers is not None:
             fit["workers"] = workers
         tol = {}
-        for tname, ttype in TOLERANCE_FIELDS.get(kind, []):
+        for tname, ttype in self._tolerance_fields(kind):
             v = _conv(self.tol_edits[tname].text(), ttype)
             if v is not None:
                 tol[tname] = v
@@ -822,7 +1008,8 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         fit = cfg.get("fit", {}) or {}
         self.kind_cb.setCurrentText(cfg.get("kind", self.kinds[0]))
         self._on_kind_selected()
-        self.method_cb.setCurrentText(fit.get("method", "none"))
+        self.method_cb.setCurrentText(
+            fit.get("method", self._methods_for(self._kind())[0]))
         self._rebuild_hyper()
         self.comment_edit.setText(cfg.get("comment", ""))
         # params
@@ -891,7 +1078,7 @@ class CalibManagerUI(QtWidgets.QMainWindow):
     def _new_config(self):
         self.kind_cb.setCurrentText(self.kinds[0])
         self._on_kind_selected()
-        self.method_cb.setCurrentText("none")
+        self.method_cb.setCurrentText(self._methods_for(self._kind())[0])
         self._rebuild_hyper()
         self.comment_edit.setText("")
         self.all_params_cb.setChecked(True)
@@ -1180,7 +1367,7 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         job.start_time = time.time()
         # Snapshot this kind's existing sessions so we can attribute the NEW one to
         # this job even when several same-kind jobs run in parallel.
-        job.pre_sessions = {str(p) for p in self.calib_dir.glob(f"*_{job.kind}*")}
+        job.pre_sessions = {str(p) for p in self._kind_sessions(job.kind)}
         try:
             job.popen = subprocess.Popen(
                 [sys.executable, str(self.script_path), "--config",
@@ -1223,12 +1410,23 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         self._refresh_job_row(job)
         self._refresh_results()
 
+    def _kind_sessions(self, kind):
+        """Session folders of exactly this kind (incl. its leave-one-roll-out
+        `<kind>_cv` sessions). Compares the WHOLE tag — kind names share
+        prefixes (inversion / inversion_nn), so a '*_<kind>*' glob would let an
+        inversion job claim an inversion_nn session."""
+        from common.calibration.runner import session_tag
+        if not self.calib_dir.is_dir():
+            return []
+        return [d for d in self.calib_dir.iterdir()
+                if session_tag(d.name) in (kind, f"{kind}_cv")]
+
     def _resolve_session(self, job):
         """The newest session dir for this kind that did NOT exist when the job
         started (so parallel same-kind jobs don't claim each other's sessions)."""
         pre = getattr(job, "pre_sessions", set())
         best = None
-        for d in self.calib_dir.glob(f"*_{job.kind}*"):
+        for d in self._kind_sessions(job.kind):
             if str(d) in pre or not d.is_dir() or not (d / "config.json").is_file():
                 continue
             if best is None or d.stat().st_mtime > best.stat().st_mtime:

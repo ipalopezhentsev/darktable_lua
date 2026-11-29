@@ -26,6 +26,34 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
+
+def _single_thread_blas():
+    """Cap numpy's BLAS (OpenBLAS) to ONE internal thread, process-wide.
+
+    OpenBLAS runs its own thread pool inside every matmul. The analysis already
+    parallelizes at the FRAME level (up to 8 Python threads, each doing per-frame
+    matmuls — load_frame's colour management, working_to_srgb, the histogram
+    luma). On numpy 2.5 / scipy-openblas 0.3.34 / Python 3.14 that nesting CRASHES
+    intermittently: access violations in several threads at once, or silently
+    corrupted values (an 'impossible' np.histogram IndexError). Reproduced
+    2026-11-29 on the inversion-calibration prep of roll 2511-12-1: 2 of 3 runs
+    crashed; with BLAS single-threaded 4/4 runs were clean and the result was
+    BIT-IDENTICAL. Our matmuls are tiny-K (N×3 @ 3×3) and memory-bound, so BLAS
+    threading buys nothing here. threadpoolctl (a scikit-learn dependency)
+    applies the cap even when numpy was imported first. Override with
+    NEGA_BLAS_THREADS=<n> (0 = leave OpenBLAS alone)."""
+    n = int(os.environ.get("NEGA_BLAS_THREADS", "1") or 0)
+    if n <= 0:
+        return
+    try:
+        from threadpoolctl import threadpool_limits
+        threadpool_limits(limits=n, user_api="blas")
+    except Exception:            # threadpoolctl missing: keep the default
+        pass
+
+
+_single_thread_blas()
+
 # darktable negadoctor THRESHOLD (2^-32)
 THR = 2.3283064365386963e-10
 

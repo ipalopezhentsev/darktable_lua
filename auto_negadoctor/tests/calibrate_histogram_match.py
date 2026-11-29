@@ -58,7 +58,7 @@ def _annotated(gt):
     tags = []
     if gt.get("wb_low") or gt.get("wb_high"):
         tags.append("wb")
-    if any(gt.get(k) is not None for k in ("black", "exposure", "gamma")):
+    if any(gt.get(k) is not None for k in ("black", "exposure", "gamma", "soft_clip")):
         tags.append("print")
     return "+".join(tags) or "?"
 
@@ -71,6 +71,7 @@ def run_roll(roll_info, write_baseline=False):
     by_stem = {fr["stem"]: fr for fr in frames if not fr.get("error")}
     gt_by_stem = rqt._load_ground_truth(fixtures)
     gt_base = rqt._load_gt_base(fixtures)   # FIXED stored GT-folder settings
+    gt_crops = rqt._load_gt_crops(fixtures)  # scoring region = user's crop
     if not gt_by_stem:
         print("  (no wb/print ground-truth annotations)")
         return
@@ -107,9 +108,12 @@ def run_roll(roll_info, write_baseline=False):
             print(f"  {stem}: load failed ({e})")
             continue
 
-        gt_u8 = _render_crop_rows(lin, fr["border"],
+        # scored over the user's hand-drawn crop (rqt.score_border); the tuner
+        # below still tunes inside its own auto border, as in production
+        sb = rqt.score_border(fr, gt_crops.get(stem), lin.shape)
+        gt_u8 = _render_crop_rows(lin, sb,
                                   gt_params_for_frame(fr, gt, gt_base.get(stem)))
-        prod_u8 = _render_crop_rows(lin, fr["border"], fr["params"])
+        prod_u8 = _render_crop_rows(lin, sb, fr["params"])
         if gt_u8 is None or prod_u8 is None:
             continue
         d = nm.histogram_distance(prod_u8, gt_u8, bins=HIST_BINS)
@@ -126,7 +130,7 @@ def run_roll(roll_info, write_baseline=False):
         for ceil in HI_CEIL_SWEEP:
             tp, _ = an.tune_print_params(lin, fr["params"], fr["border"],
                                          fr["dmin"], hi_ceil=ceil)
-            su8 = _render_crop_rows(lin, fr["border"], tp)
+            su8 = _render_crop_rows(lin, sb, tp)
             if su8 is None:
                 continue
             ds = nm.histogram_distance(su8, gt_u8, bins=HIST_BINS)

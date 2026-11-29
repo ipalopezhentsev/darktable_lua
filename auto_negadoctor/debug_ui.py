@@ -715,11 +715,31 @@ class NegadoctorDebugUI(DebugUIBase):
 
     def _cfg_for_preset(self, preset_name):
         """The Tuning cfg for a preset label. None / "(as exported)" -> the
-        live DEFAULT_TUNING (the un-switched export base)."""
+        live DEFAULT_TUNING (the un-switched export base). An NN model label
+        ("nn: NAME") -> the model's BASE preset (the analytical result the model
+        corrects)."""
         import auto_negadoctor as an
+        import nn_spec
+        model = nn_spec.label_to_model(preset_name)
+        if model:   # the model's frozen base copy (legacy: the parent by name)
+            base = nn_spec.base_source(model)
+            return an._tuning.load(base) if base else an.DEFAULT_TUNING
         if preset_name and preset_name != self._PRESET_AS_EXPORTED:
             return an._tuning.load(preset_name)
         return an.DEFAULT_TUNING
+
+    def _nn_model_for(self, preset_name):
+        """The loaded NN model for an "nn: NAME" label (cached per session; torch
+        is imported only here), else None."""
+        import nn_spec
+        name = nn_spec.label_to_model(preset_name)
+        if not name:
+            return None
+        cache = self.__dict__.setdefault("_nn_models", {})
+        if name not in cache:
+            import nn_model
+            cache[name] = nn_model.NNModel.load(name)
+        return cache[name]
 
     def _find_exif_params(self, image_paths=None):
         """Locate exif_params.txt for a (re)analysis. It lives next to the source
@@ -756,7 +776,8 @@ class NegadoctorDebugUI(DebugUIBase):
         exif = an.parse_exif_params(self._find_exif_params(image_paths))
         return an.process_roll(image_paths, exif, progress_cb, cfg=cfg,
                                on_frame_done=on_frame_done,
-                               bw_mode=getattr(self, "bw_mode", "auto"))
+                               bw_mode=getattr(self, "bw_mode", "auto"),
+                               model=self._nn_model_for(preset_name))
 
     def new_annotation_state(self, img_dict):
         return {
@@ -1815,14 +1836,20 @@ class NegadoctorDebugUI(DebugUIBase):
         # reflects. "(as exported)" maps to the precomputed live (= live_default,
         # the saved/baked base), so it's offered alongside the bundled presets and
         # is the safe fallback when a fitted preset is no longer bundled.
-        values = [self._PRESET_AS_EXPORTED] + self._preset_names()
+        names, info = self._preset_catalog()
+        values = [self._PRESET_AS_EXPORTED] + names
         if self._current_preset_label not in values:   # a start --preset path/name
             values.append(self._current_preset_label)
         # A long preset name stays readable: the shared helper sizes the box to
         # the longest name (capped), widens the drop-down list past that cap, and
-        # shows the full name as tooltip.
+        # shows the full name as tooltip. NN models show their base preset (and
+        # its state) in the entry text + a details tooltip; the var keeps the
+        # plain label.
         self.preset_combo = self.make_readonly_combobox(
-            pr, self.preset_var, values, on_select=self._on_preset_selected)
+            pr, self.preset_var, values, on_select=self._on_preset_selected,
+            display={k: t for k, (t, _tip, _ok) in info.items()},
+            item_tips={k: tip for k, (_t, tip, _ok) in info.items()},
+            disabled={k for k, (_t, _tip, ok) in info.items() if not ok})
         prl.addWidget(self.preset_combo)
         # In review mode the dropdown only drives 'live', so grey it out unless
         # 'live' is the source on screen (GT/fitted are unmovable).
@@ -2108,13 +2135,115 @@ class NegadoctorDebugUI(DebugUIBase):
     # ------------------------------------------------------------------
 
     def _preset_names(self):
-        """Sorted names of the bundled tuning presets (presets/*.json)."""
+        """The dropdown's entries in order: each tuning preset (presets/*.json,
+        sorted) directly followed by the adopted NN inversion models built on it
+        ("nn: <name>", presets/<name>/ folders) — choosing one re-runs the
+        analysis on that base preset + the model's per-frame corrections
+        (specs/07_nn_inversion.md). Models whose base preset is gone come last."""
+        return self._preset_catalog()[0]
+
+    def _preset_catalog(self):
+        """(ordered labels, {label: (shown text, tooltip, selectable)}) for the
+        preset dropdown. The labels stay the identifiers everything matches on
+        (active.txt, the session's baked preset, the preset cache); only the
+        SHOWN text says more. An NN model is corrections ON TOP of its base
+        preset's analytical result, so its entry sits under that (parent) preset
+        and names it; it runs on its own frozen copy of it, so the entry only
+        notes when the parent changed / was deleted since training. A legacy
+        model without a copy is greyed out when its parent is gone. The parent's
+        tooltip names the models built on it."""
         import auto_negadoctor as an
         try:
-            d = Path(an._tuning.PRESETS_DIR)
-            return sorted(p.stem for p in d.glob("*.json"))
+            names = sorted(p.stem for p in Path(an._tuning.PRESETS_DIR).glob("*.json"))
         except Exception:
-            return []
+            names = []
+        info = {}
+        try:
+            import nn_spec
+            models = nn_spec.list_models()
+        except Exception:
+            return names, info
+        children, orphans, legacy = {}, [], set()
+        for m in models:
+            label = nn_spec.model_label(m)
+            try:
+                meta = nn_spec.model_meta(m)
+                st = nn_spec.base_status(m)
+            except Exception as e:
+                info[label] = (f"{label}  (unreadable)",
+                               f"presets/{m}/model.json can't be read: {e}", False)
+                orphans.append(label)
+                continue
+            info[label] = self._nn_preset_entry(label, m, meta, st)
+            if not st["frozen"]:
+                legacy.add(label)
+            if st["parent"] in names:
+                children.setdefault(st["parent"], []).append(label)
+            else:
+                orphans.append(label)
+        ordered = []
+        for n in names:
+            ordered.append(n)
+            kids = children.get(n, [])
+            ordered += kids
+            if kids:
+                tip = [f"Tuning preset presets/{n}.json",
+                       f"Base preset of NN model(s): {', '.join(kids)}"]
+                if set(kids) - legacy:
+                    tip.append("Each model runs on its own frozen copy of this preset "
+                               "taken at training, so editing it doesn't change "
+                               "them — retrain them to build on new values.")
+                if set(kids) & legacy:
+                    tip.append(f"{', '.join(sorted(set(kids) & legacy))}: no frozen "
+                               "copy (older model) — it DOES depend on this file; "
+                               "keep it unchanged, or retrain the model.")
+                info[n] = (n, "\n".join(tip), True)
+        return ordered + orphans, info
+
+    @staticmethod
+    def _nn_preset_entry(label, name, meta, st):
+        """(shown text, tooltip, selectable) of one NN model's dropdown entry
+        (`st` = nn_spec.base_status)."""
+        import nn_spec
+        parent, state = st["parent"] or "?", st["parent_state"]
+        if not st["usable"]:
+            text = f"{label}  (base {parent} MISSING)"
+        elif st["frozen"] and state != "same":
+            text = f"{label}  (base: {parent} as of training)"
+        else:
+            text = f"{label}  (base: {parent})"
+        rolls = meta.get("trained_on_rolls") or []
+        v = meta.get("verdict")
+        lines = [f"NN model presets/{name}/",
+                 f"Base preset: {parent} — the analysis runs on it, then the model "
+                 "corrects each frame."]
+        if st["frozen"]:
+            lines.append(f"It runs on its OWN frozen copy of that preset "
+                         f"(presets/{name}/{nn_spec.BASE_SNAPSHOT}, taken at "
+                         f"training), so editing or deleting presets/{parent}.json "
+                         "doesn't affect it.")
+            if state == "changed":
+                lines.append(f"presets/{parent}.json has been edited since — this "
+                             "model keeps the values it was trained on. Retrain it "
+                             "(calibration kind inversion_nn) to build on the new ones.")
+            elif state == "missing":
+                lines.append(f"presets/{parent}.json has been deleted — this model "
+                             "still works on its copy.")
+        elif st["usable"]:
+            lines.append(f"No frozen copy (older model): it runs on presets/"
+                         f"{parent}.json AS IT IS NOW — keep that preset unchanged, "
+                         "or retrain the model.")
+        else:
+            lines.append(f"✖ No frozen copy (older model) and presets/{parent}.json "
+                         "is MISSING — this model can't run. Restore the preset or "
+                         "retrain the model.")
+        lines += [f"Trained on {len(rolls)} roll(s): {', '.join(rolls) or '?'} "
+                  f"({meta.get('n_frames', '?')} frames), "
+                  f"{str(meta.get('created') or '?')[:10]}",
+                  (f"Held-out verdict: {'ADOPT' if v.get('adopt') else 'DON’T ADOPT'} "
+                   f"(better on {v.get('wins')}/{v.get('folds')} unseen rolls)")
+                  if v else "No held-out verdict (trained without cross-validation)"]
+        return text, "\n".join(lines), st["usable"]
 
     def _defocus_preset_combo(self):
         """Move focus off the preset combo (back to the canvas) and clear its
@@ -2247,7 +2376,9 @@ class NegadoctorDebugUI(DebugUIBase):
         constants = None
         if named:
             try:
-                constants = an.frame_constants(an._tuning.load(label))
+                # an "nn: NAME" label bakes its BASE preset's constants (the
+                # params themselves are the model-corrected ones in self.images)
+                constants = an.frame_constants(self._cfg_for_preset(label))
             except Exception as e:   # preset deleted/unreadable since baking
                 print(f"WARN: preset '{label}' unreadable; baking saved "
                       f"constants instead: {e}")

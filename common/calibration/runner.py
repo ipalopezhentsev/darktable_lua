@@ -24,7 +24,10 @@ import json
 import math
 import os
 import random
+import re
+import shutil
 import statistics
+import tempfile
 import subprocess
 import sys
 import threading
@@ -60,6 +63,33 @@ class CalibrationAdapter:
                      where evaluate(overrides)->{objective, per_frame, per_roll, aggregate}
       metric_name    {kind: human description of the metric}
       description    CLI description string (optional)
+
+    TRAINER kinds (optional) — a kind that produces a trained MODEL instead of
+    fitted constants (e.g. negadoctor's `inversion_nn`). It is not an
+    optimizer-over-a-registry, so it bypasses `optimize`/`build_spec` and owns its
+    whole fit; the runner still records a normal session (config/results/report/
+    INDEX) so it lives in the same history and manager:
+      trainers         {kind: fn(rolls, config, session_dir, log) -> results}
+                       `results` = the usual {objective_initial, objective_final,
+                       aggregate, per_roll, per_frame, trace, trial_count,
+                       prep_seconds, prep_seconds_by_roll} plus optional
+                       `report_md` (inserted into report.md) and `method_desc`.
+                       The fn may write artifacts (e.g. model/) into session_dir.
+      trainer_methods  {kind: {method: [(name, type, default), ...]}} — the methods
+                       a trainer kind offers + their hyperparameters (the manager's
+                       method combo + "method parameters" panel).
+      tolerance_fields {kind: [(name, type), ...]} — free-form options shown in the
+                       manager's tolerances panel (stored under fit.tolerances).
+    and override `fittable(kind)` to list what its params table offers.
+
+    HELP (optional, any kind) — what the manager shows to explain a kind:
+      docs  {kind: {"methods": {method: text},    shown under the method box
+                    "knobs": {name: text},        method-parameter tooltips
+                    "tolerances": {name: text},   tolerance tooltips
+                    "toggles": {"cross_validate"|"cv_final_fit": text},
+                    "guide": markdown}}           the kind's "Guide…" page
+            Every key is optional; the manager has built-in text for the generic
+            optimizer methods and toggles.
     """
     registry = None
     schema = None
@@ -67,6 +97,19 @@ class CalibrationAdapter:
     evaluators = {}
     metric_name = {}
     description = "Recorded calibration sessions"
+    trainers = {}
+    trainer_methods = {}
+    tolerance_fields = {}
+    docs = {}
+
+    def kinds(self):
+        """Every calibration kind: evaluator kinds, then trainer kinds."""
+        return list(self.evaluators) + [k for k in self.trainers
+                                        if k not in self.evaluators]
+
+    def fittable(self, kind):
+        """{name: spec} the kind's params table offers (registry by default)."""
+        return self.registry.fittable(kind)
 
     # -- per-kind cosmetics ------------------------------------------------
     def worst_key(self, kind):
@@ -752,11 +795,26 @@ def _git_commit(cwd):
         return None
 
 
+_SESSION_RE = r"^\d{4}-\d{2}-\d{2}_\d{6}_(?P<tag>.+)_(?P<n>\d+)$"
+
+
+def session_tag(name):
+    """'2026-06-28_024823_inversion_cv_01' -> 'inversion_cv' (None if not a
+    session folder name). Kind names may share a prefix (inversion /
+    inversion_cv / inversion_nn), so callers must compare the WHOLE tag, never a
+    glob like '*_inversion*'."""
+    m = re.match(_SESSION_RE, name)
+    return m.group("tag") if m else None
+
+
 def _session_dir(calib_dir, kind, suffix=""):
     calib_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
     tag = f"{kind}_{suffix}" if suffix else kind
-    nn = sum(1 for p in calib_dir.glob(f"*_{tag}_*") if p.is_dir()) + 1
+    nums = [int(re.match(_SESSION_RE, p.name).group("n"))
+            for p in calib_dir.iterdir()
+            if p.is_dir() and session_tag(p.name) == tag]
+    nn = max(nums, default=0) + 1
     d = calib_dir / f"{stamp}_{tag}_{nn:02d}"
     d.mkdir(parents=True)
     return d
@@ -822,7 +880,6 @@ def _method_desc(fit):
 
 def _write_report(adapter, path, config, results):
     kind = config["kind"]
-    agg = results["aggregate"]
     lines = []
     lines.append(f"# Calibration session — {kind}\n")
     if config.get("comment"):
@@ -948,7 +1005,14 @@ def _write_report(adapter, path, config, results):
             lines.append(f"| {n} | {_fmt(results['init'][n])} | {_fmt(v)} |")
         lines.append("")
 
-    lines.append("## Aggregate (all rolls)\n")
+    lines.extend(_report_tail(adapter, kind, results))
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _report_tail(adapter, kind, results):
+    """The Aggregate / Per-roll / Worst-frames sections shared by every report."""
+    agg = results["aggregate"]
+    lines = ["## Aggregate (all rolls)\n"]
     for k, v in agg.items():
         lines.append(f"- {k}: {_fmt(v)}")
     lines.append("")
@@ -974,6 +1038,30 @@ def _write_report(adapter, path, config, results):
         lines.append("|" + "|".join("---" for _ in cols) + "|")
         for r in worst:
             lines.append("| " + " | ".join(_fmt(r.get(c)) for c in cols) + " |")
+    return lines
+
+
+def _write_trainer_report(adapter, path, config, results):
+    """report.md for a TRAINER kind: the common header, the trainer's own body
+    (`results['report_md']`), then the shared aggregate / per-roll / worst tail."""
+    kind = config["kind"]
+    fit = config["fit"]
+    lines = [f"# Calibration session — {kind}\n"]
+    if config.get("comment"):
+        lines.append(f"- comment: {config['comment']}")
+    lines.append(f"- created: {config['created']}")
+    lines.append(f"- git commit: {config.get('git_commit')}")
+    lines.append(f"- rolls: {', '.join(config['rolls'])}")
+    lines.append(f"- metric: {config['metric']}")
+    lines.append(f"- method: {results.get('method_desc') or fit.get('method')}")
+    lines.append(f"- wall time: {results['wall_seconds']}s "
+                 f"(prep {results['prep_seconds']}s)")
+    lines.append(f"- objective: {_fmt(results['objective_initial'])} (analytical "
+                 f"base) -> {_fmt(results['objective_final'])} (this session)\n")
+    if results.get("report_md"):
+        lines.append(results["report_md"])
+        lines.append("")
+    lines.extend(_report_tail(adapter, kind, results))
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -1008,8 +1096,68 @@ def _append_index(adapter, kind, config, results, session_name):
 # Driver
 # ---------------------------------------------------------------------------
 
+def run_trainer_session(adapter, config):
+    """Record a session for a TRAINER kind (see CalibrationAdapter). The trainer
+    owns the whole fit (incl. any leave-one-roll-out it does when
+    fit.cross_validate is set); this wraps it in the standard session lifecycle.
+
+    The trainer writes into a private STAGING folder; only after it SUCCEEDS is
+    the dated session folder created and the staged artifacts moved in — an
+    interrupted or failed run leaves nothing under calib_dir (same contract as
+    run_session: no session for an aborted run)."""
+    kind = config["kind"]
+    fit = config["fit"]
+    rolls = adapter.discover_rolls(config.get("rolls") or None)
+    if not rolls:
+        print(f"SKIP: no {kind} rolls with local source images. "
+              "See the feature's fixtures README to repopulate a roll.")
+        return None
+    config["rolls"] = [r["id"] for r in rolls]
+    config["metric"] = adapter.metric_name[kind]
+    config["created"] = datetime.now().isoformat(timespec="seconds")
+    config["git_commit"] = _git_commit(adapter.calib_dir)
+    config["command_line"] = " ".join(sys.argv)
+    print("=" * 70)
+    print(f"CALIBRATION  kind={kind}  method={fit.get('method')}"
+          f"{' + cross-validation' if fit.get('cross_validate') else ''}  "
+          f"rolls={len(rolls)} ({', '.join(config['rolls'])})")
+    print(f"  metric: {config['metric']}")
+    print("=" * 70, flush=True)
+
+    staging = Path(tempfile.mkdtemp(prefix=f"calib_{kind}_"))
+    t_wall = time.perf_counter()
+    try:
+        results = adapter.trainers[kind](rolls, config, staging,
+                                         lambda m: print(m, flush=True))
+        results["wall_seconds"] = round(time.perf_counter() - t_wall, 2)
+        session = _session_dir(adapter.calib_dir, kind)
+        for item in staging.iterdir():
+            shutil.move(str(item), str(session / item.name))
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+    (session / "config.json").write_text(json.dumps(config, indent=2))
+    (session / "results.json").write_text(json.dumps(
+        {k: v for k, v in results.items() if k != "report_md"}, indent=2))
+    _write_trainer_report(adapter, session / "report.md", config, results)
+    _append_index_row(
+        adapter.calib_dir, kind, session_name=session.name,
+        comment=config.get("comment"), rolls=config["rolls"],
+        method=results.get("method_desc") or fit.get("method"),
+        objective=results["objective_final"],
+        headline=adapter.headline(kind, results["aggregate"]),
+        wall=results["wall_seconds"], commit=config.get("git_commit"))
+    print(f"\nSession written: {session}")
+    print(f"  objective {_fmt(results['objective_initial'])} (analytical) -> "
+          f"{_fmt(results['objective_final'])} ({results['wall_seconds']}s)")
+    print(f"  {adapter.headline(kind, results['aggregate'])}")
+    return session
+
+
 def run_session(adapter, config):
     kind = config["kind"]
+    if kind in adapter.trainers:
+        return run_trainer_session(adapter, config)
     if kind not in adapter.evaluators:
         raise ValueError(f"unknown kind {kind!r}")
     reg = adapter.registry
@@ -1146,6 +1294,11 @@ def run_cross_validation(adapter, config):
     run_session: writes a session dir; the user adopts by hand only if the verdict says
     so."""
     kind = config["kind"]
+    if kind in adapter.trainers:
+        # a trainer runs its own leave-one-roll-out (it must refit its whole
+        # model per fold), driven by the same fit.cross_validate flag
+        config["fit"]["cross_validate"] = True
+        return run_trainer_session(adapter, config)
     if kind not in adapter.evaluators:
         raise ValueError(f"unknown kind {kind!r}")
     reg = adapter.registry
@@ -1426,11 +1579,17 @@ def load_config(adapter, args):
 def run_main(adapter):
     ap = argparse.ArgumentParser(description=adapter.description)
     ap.add_argument("--config", help="path to a session config JSON")
-    ap.add_argument("--kind", choices=list(adapter.evaluators),
+    ap.add_argument("--kind", choices=adapter.kinds(),
                     help="override / set the calibration kind")
+    trainer_methods = sorted({m for ms in adapter.trainer_methods.values()
+                              for m in ms})
     ap.add_argument("--method", choices=["none", "grid", "coordinate_descent",
-                                         "random_search", "cmaes", "spsa"],
-                    help="override the fitting method")
+                                         "random_search", "cmaes", "spsa"]
+                    + [m for m in trainer_methods if m not in (
+                        "none", "grid", "coordinate_descent", "random_search",
+                        "cmaes", "spsa")],
+                    help="override the fitting method (a trainer kind offers its "
+                         "own methods, e.g. inversion_nn: train / evaluate / oracle)")
     ap.add_argument("--rolls", nargs="+", help="restrict to these roll ids")
     ap.add_argument("--comment", help="a free-text note about this session "
                     "(stored in config.json, shown in report.md + INDEX_<kind>.md)")

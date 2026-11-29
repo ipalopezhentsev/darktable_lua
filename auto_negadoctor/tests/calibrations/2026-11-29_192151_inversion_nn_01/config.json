@@ -1,0 +1,30 @@
+{
+  "kind": "inversion_nn",
+  "rolls": [
+    "2506-1",
+    "2510-11-1",
+    "2511-12-1",
+    "2512-2601-1"
+  ],
+  "comment": "NN inversion (the swept default regime): leave-one-roll-out verdict + the final model trained on all rolls. Compact features, no image embedding.",
+  "fit": {
+    "method": "train",
+    "cross_validate": true,
+    "cv_final_fit": true,
+    "params": "all",
+    "base_preset": "default_better_crop_and_inversion",
+    "epochs": 80,
+    "ensemble": 5,
+    "features": "analytic,render,roll",
+    "hidden": "32",
+    "dropout": 0.3,
+    "in_dropout": 0.2,
+    "weight_decay": 0.1,
+    "shrink": 0.5,
+    "embedding": ""
+  },
+  "metric": "histogram_emd_total of the NN-CORRECTED render vs GT-render (the inversion metric + pixels; with cross-validation every frame is scored by a model that never saw its roll)",
+  "created": "2026-11-29T19:16:30",
+  "git_commit": "db21516",
+  "command_line": "run_calibration.py --config calibrations/configs/inversion_nn_cv.json"
+}

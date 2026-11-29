@@ -48,6 +48,7 @@ import auto_negadoctor as an          # noqa: E402
 import nega_model as nm               # noqa: E402
 import run_quality_tests as rqt       # noqa: E402
 import calibration_registry as reg    # noqa: E402
+import nn_spec                        # noqa: E402  (torch-free)
 from common.calibration import runner  # noqa: E402
 
 CALIB_DIR = TESTS_DIR / "calibrations"
@@ -74,6 +75,9 @@ METRIC_NAME = {
             "containment_weight set -> soft overtrim + W*undertrim)",
     "inversion": "histogram_emd_total (render vs GT-render, picture-vs-picture)",
     "vignette": "vignette_fit_rejected_count + median_residual",
+    "inversion_nn": "histogram_emd_total of the NN-CORRECTED render vs GT-render "
+                    "(the inversion metric + pixels; with cross-validation every "
+                    "frame is scored by a model that never saw its roll)",
 }
 
 
@@ -307,6 +311,7 @@ def _make_inversion_fast(rolls, clip_budget, downsample=1):
                                     progress=_proc_cb(roll["id"]))
         gt = rqt._load_ground_truth(roll["fixtures"])
         gt_base = rqt._load_gt_base(roll["fixtures"])
+        gt_crops = rqt._load_gt_crops(roll["fixtures"])
         by_stem = {fr["stem"]: fr for fr in frames if not fr.get("error")}
         prep_items = [(stem, by_stem[stem], g) for stem, g in gt.items()
                       if by_stem.get(stem) and "params" in by_stem[stem]
@@ -318,22 +323,25 @@ def _make_inversion_fast(rolls, clip_budget, downsample=1):
                 enc_f, lin = an.load_frame(fr["path"], fr.get("vignette"))
             except Exception:
                 return None
+            # The picture is SCORED over the user's hand-drawn crop (photo
+            # content only); the algorithm itself still tunes inside its own
+            # auto border, exactly as in production.
+            sb = rqt.score_border(fr, gt_crops.get(stem), lin.shape)
             # GT render = FIXED stored GT-folder settings + annotations (the
             # candidate render varies per trial). Trial-invariant: built once.
             gt_f = rqt._render_crop_rows(
-                lin, fr["border"],
-                rqt.gt_params_for_frame(fr, g, gt_base.get(stem)))
+                lin, sb, rqt.gt_params_for_frame(fr, g, gt_base.get(stem)))
             if gt_f is None:
                 return None
             # tune_print_params runs per trial; downsample the buffer it sees
             # (the wb/pickers are full-res-derived above and unchanged). The EMD
-            # render below still uses the full-res `lin`/`border`.
+            # render below still uses the full-res `lin`/score border.
             lin_tune = _downsample_lin(lin, downsample)
             border_tune = (_scale_border(fr["border"], lin.shape[1],
                                          lin_tune.shape[1])
                            if downsample > 1 else fr["border"])
             return stem, {
-                "lin": lin, "border": fr["border"], "dmin": fr["dmin"],
+                "lin": lin, "border": sb, "dmin": fr["dmin"],
                 "d_max": fr["d_max"], "offset": fr["offset"],
                 "wb_low": fr["wb_low"], "wb_high": fr["wb_high"],
                 "picked_min": fr["picked_min"], "picked_max": fr["picked_max"],
@@ -361,16 +369,19 @@ def _make_inversion_fast(rolls, clip_budget, downsample=1):
             p = an.make_params(c["dmin"], c["d_max"], c["offset"],
                                c["wb_low"], c["wb_high"],
                                c["picked_min"], c["picked_max"], cfg=cfg)
-            tuned, info = an.tune_print_params(c["lin_tune"], p, c["border_tune"],
-                                               c["dmin"], cfg=cfg)
+            tuned, _info = an.tune_print_params(c["lin_tune"], p, c["border_tune"],
+                                                c["dmin"], cfg=cfg)
             prod_f = rqt._render_crop_rows(c["lin"], c["border"], tuned)
             if prod_f is None:
                 return None
             d = nm.histogram_distance_to(prod_f, c["gt_stats"])
+            # clip is measured over the SAME scoring region as the histogram
+            # (the tuner's own info["clip"] is over its auto border, which may
+            # include an inverted-white holder strip)
             return {"roll": rid, "stem": stem,
                     "total": d["total"], "luma": d["luma"],
                     "color": d["color"], "hi999": abs(d["hi999"]),
-                    "clip": float(info.get("clip") or 0.0)}
+                    "clip": _clip_frac(c["lin"], c["border"], tuned)}
 
         return _inversion_result(_eval_frames(items, _one), clip_budget)
 
@@ -401,6 +412,7 @@ def _make_inversion_full(rolls, clip_budget, fit_params=(), downsample=1):
                                     cfg=an.DEFAULT_TUNING, prep=prefix)
         gt = rqt._load_ground_truth(roll["fixtures"])
         gt_base = rqt._load_gt_base(roll["fixtures"])
+        gt_crops = rqt._load_gt_crops(roll["fixtures"])
         by_stem = {fr["stem"]: fr for fr in frames if not fr.get("error")}
         prep_items = [(stem, by_stem[stem], g) for stem, g in gt.items()
                       if by_stem.get(stem) and "params" in by_stem[stem]
@@ -412,14 +424,15 @@ def _make_inversion_full(rolls, clip_budget, fit_params=(), downsample=1):
                 enc_f, lin = an.load_frame(fr["path"], fr.get("vignette"))
             except Exception:
                 return None
+            # scored over the user's hand-drawn crop (see rqt.score_border)
+            sb = rqt.score_border(fr, gt_crops.get(stem), lin.shape)
             # GT render = FIXED stored GT-folder settings + annotations (the
             # candidate render varies per trial). Trial-invariant: built once.
             gt_f = rqt._render_crop_rows(
-                lin, fr["border"],
-                rqt.gt_params_for_frame(fr, g, gt_base.get(stem)))
+                lin, sb, rqt.gt_params_for_frame(fr, g, gt_base.get(stem)))
             if gt_f is None:
                 return None
-            return stem, {"lin": lin, "border": fr["border"],
+            return stem, {"lin": lin, "border": sb,
                           "gt_stats": nm.histogram_b_stats(gt_f, rqt.HIST_BINS)}
 
         done = _map_frames_prep(roll["id"], "GT", _prep_one, prep_items)
@@ -576,6 +589,7 @@ EVALUATORS = {
 def _worst_key(kind):
     return {"crop": ("overtrim_area", True),
             "inversion": ("total", True),
+            "inversion_nn": ("total", True),
             "vignette": ("residual", True)}[kind]
 
 
@@ -589,6 +603,12 @@ def _headline(kind, agg):
     if kind == "inversion":
         return (f"EMD {runner._fmt(agg['median_total'])} "
                 f"clip {agg['frames_over_clip_budget']}")
+    if kind == "inversion_nn":
+        v = f" {agg['verdict']}" if agg.get("verdict") else ""
+        return (f"EMD {runner._fmt(agg['median_base_total'])}->"
+                f"{runner._fmt(agg['median_total'])} ({agg['scored']}; "
+                f"{agg['frames_improved']}/{agg['n_frames']} better) "
+                f"clip {agg['frames_over_clip_budget']}{v}")
     return (f"rejected {agg['rejected_rolls']} "
             f"resid {runner._fmt(agg['median_residual'])}")
 
@@ -602,11 +622,12 @@ def _review_payload(kind, fr, roll_meta):
     return {"params": fr["params"], "params_hex": fr["params_hex"]}  # inversion
 
 
-def _review_run(kind, roll, cfg, progress=None):
-    """Run the pipeline once with `cfg` and return {stem: payload} + roll_meta.
-    `progress(done, total)` (optional) is forwarded to process_roll."""
+def _review_run(kind, roll, cfg, progress=None, model=None):
+    """Run the pipeline once with `cfg` (+ an optional NN `model`) and return
+    {stem: payload} + roll_meta. `progress(done, total)` (optional) is forwarded
+    to process_roll."""
     frames, roll_meta = an.process_roll(roll["images"], roll["exif"], progress,
-                                        cfg=cfg)
+                                        cfg=cfg, model=model)
     out = {}
     for fr in frames:
         if fr.get("error") or "params" not in fr or not fr.get("border"):
@@ -687,17 +708,35 @@ def build_roll_review(session_dir, roll_id, review_dir, progress=None):
                 progress(lo + (hi - lo) * done / total)
         return cb if progress else None
 
-    live_payloads, live_frames, _ = _review_run(kind, roll, an.DEFAULT_TUNING,
+    # An inversion_nn session reviews exactly like inversion (its per-frame payload
+    # is params): FITTED = its model's corrected params on top of the model's base
+    # preset (or that base alone when the session trained no final model).
+    ui_kind = "inversion" if kind == "inversion_nn" else kind
+    live_payloads, live_frames, _ = _review_run(ui_kind, roll, an.DEFAULT_TUNING,
                                                 _phase(0, 48))
-    fit_payloads, frames, roll_meta = _review_run(kind, roll,
-                                                  reg.to_tuning(fitted),
-                                                  _phase(50, 98))
-    gt_payloads = _review_gt_payloads(kind, roll, live_frames)
+    if kind == "inversion_nn":
+        model, base_cfg = None, an.DEFAULT_TUNING
+        try:
+            import nn_model
+            model = nn_model.NNModel.load(session)
+            base_cfg = an._tuning.load(nn_spec.base_source(model.path))
+        except FileNotFoundError:
+            print("This inversion_nn session has no final model (cross-validation "
+                  "without cv_final_fit) — FITTED shows the analytical base.")
+            base_cfg = an._tuning.load(
+                (config.get("fit") or {}).get("base_preset") or an.DEFAULT_PRESET)
+        fit_payloads, frames, roll_meta = _review_run(ui_kind, roll, base_cfg,
+                                                      _phase(50, 98), model)
+    else:
+        fit_payloads, frames, roll_meta = _review_run(kind, roll,
+                                                      reg.to_tuning(fitted),
+                                                      _phase(50, 98))
+    gt_payloads = _review_gt_payloads(ui_kind, roll, live_frames)
 
     for fr in frames:
         if fr.get("error") or fr["stem"] not in fit_payloads:
             continue
-        fr["review_kind"] = kind
+        fr["review_kind"] = ui_kind
         review = {"fitted": fit_payloads[fr["stem"]],
                   "live": live_payloads.get(fr["stem"],
                                             fit_payloads[fr["stem"]])}
@@ -785,6 +824,28 @@ class NegaAdapter(runner.CalibrationAdapter):
 
     def review(self, session_dir, roll_id=None):
         return review_session(session_dir, roll_id)
+
+    # -- the NN inversion TRAINER kind (specs/07_nn_inversion.md) ----------
+    trainers = {"inversion_nn": lambda rolls, config, session_dir, log:
+                _train_nn(rolls, config, session_dir, log)}
+    trainer_methods = {"inversion_nn": nn_spec.method_params()}
+    tolerance_fields = {"inversion_nn": nn_spec.tolerance_fields()}
+    docs = {"inversion_nn": nn_spec.calibration_docs()}   # the manager's help
+
+    def fittable(self, kind):
+        if kind == "inversion_nn":
+            return nn_spec.fittable()
+        return reg.fittable(kind)
+
+
+def _train_nn(rolls, config, session_dir, log):
+    """The inversion_nn trainer (lazy: torch is only needed when it runs)."""
+    try:
+        import nn_train
+    except ImportError as e:
+        raise SystemExit("the inversion_nn kind needs the optional torch stack — "
+                         f"run `uv sync --group nn` ({e})")
+    return nn_train.train(rolls, config, session_dir, log)
 
 
 ADAPTER = NegaAdapter()

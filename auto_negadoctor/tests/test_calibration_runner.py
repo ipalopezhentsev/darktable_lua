@@ -369,6 +369,112 @@ def test_session_end_to_end_vignette():
           (before, after))
 
 
+def test_trainer_session():
+    """A TRAINER kind (inversion_nn's path) through the shared runner, with a fake
+    trainer (no torch, no TIFFs): the staged artifact lands in the session, the
+    report embeds the trainer's body, the INDEX row is written, cross-validation is
+    routed to the trainer with the flag set — and a FAILING trainer leaves no
+    session behind. Also: sessions are matched by EXACT kind tag."""
+    print("trainer kind session (fake trainer, no torch / TIFFs):")
+    from common.calibration import runner
+    seen = {}
+
+    def fake_disc(roll_ids=None):
+        return [{"id": "SYNTH", "images": ["x.tif"], "exif": {}, "fixtures": []}]
+
+    def fake_trainer(rolls, config, session_dir, log):
+        seen["cv"] = bool(config["fit"].get("cross_validate"))
+        if config["fit"].get("fail"):
+            raise RuntimeError("boom")
+        (Path(session_dir) / "model").mkdir()
+        (Path(session_dir) / "model" / "model.json").write_text("{}")
+        per_frame = [{"roll": "SYNTH", "stem": "A", "total": 0.04,
+                      "base_total": 0.05, "delta": -0.01}]
+        agg = {"median_total": 0.04, "median_base_total": 0.05, "scored": "x",
+               "frames_improved": 1, "n_frames": 1, "frames_over_clip_budget": 0}
+        return {"objective_initial": 0.05, "objective_final": 0.04,
+                "aggregate": agg, "per_roll": runner.per_roll_summary(per_frame,
+                                                                     "total"),
+                "per_frame": per_frame, "trace": {"method": "nn_train"},
+                "trial_count": 1, "prep_seconds": 0.0,
+                "prep_seconds_by_roll": {"SYNTH": 0.0},
+                "report_md": "## FAKE TRAINER BODY", "method_desc": "train(fake)"}
+
+    with tempfile.TemporaryDirectory() as tmp:
+        o_dir, o_disc = rc.CALIB_DIR, rc.discover_image_rolls
+        o_tr = dict(rc.NegaAdapter.trainers)
+        rc.CALIB_DIR = Path(tmp) / "calibrations"
+        rc.discover_image_rolls = fake_disc
+        rc.NegaAdapter.trainers["inversion_nn"] = fake_trainer
+        try:
+            cfg = {"kind": "inversion_nn", "rolls": [], "fit": {"method": "train"}}
+            session = rc.run_session(cfg)
+            cv_session = rc.run_cross_validation(
+                {"kind": "inversion_nn", "rolls": [], "fit": {"method": "train"}})
+            cv_flag = seen.get("cv")
+            failed = None
+            try:
+                rc.run_session({"kind": "inversion_nn", "rolls": [],
+                                "fit": {"method": "train", "fail": True}})
+            except RuntimeError as e:
+                failed = str(e)
+            sessions = sorted(p.name for p in rc.CALIB_DIR.iterdir() if p.is_dir())
+        finally:
+            rc.CALIB_DIR, rc.discover_image_rolls = o_dir, o_disc
+            rc.NegaAdapter.trainers.clear()
+            rc.NegaAdapter.trainers.update(o_tr)
+        check("trainer session folder created", session is not None and session.is_dir())
+        if not session:
+            return
+        check("staged artifact moved into the session",
+              (session / "model" / "model.json").is_file())
+        for fn in ("config.json", "results.json", "report.md"):
+            check(f"wrote {fn}", (session / fn).is_file())
+        report = (session / "report.md").read_text(encoding="utf-8")
+        check("report embeds the trainer's body + the shared tail",
+              "FAKE TRAINER BODY" in report and "## Per-roll" in report)
+        idx = (session.parent / "INDEX_inversion_nn.md").read_text(encoding="utf-8")
+        check("INDEX_inversion_nn.md row uses the trainer's method_desc",
+              "train(fake)" in idx)
+        check("cross-validation routed to the trainer with the flag set",
+              cv_session is not None and cv_flag is True)
+        check("a failing trainer raises and leaves NO session behind",
+              failed == "boom" and len(sessions) == 2, sessions)
+    check("session_tag compares the whole kind tag",
+          runner.session_tag("2026-06-28_024823_inversion_cv_01") == "inversion_cv"
+          and runner.session_tag("2026-11-29_101010_inversion_nn_03") == "inversion_nn"
+          and runner.session_tag("2026-11-29_101010_inversion_12") == "inversion"
+          and runner.session_tag("README.md") is None)
+
+
+def test_manager_docs_complete():
+    """Every method / knob / tolerance the calibration manager offers has help
+    text (shown next to the method box + as tooltips), and inversion_nn's Guide
+    page loads — so a new knob can't ship undocumented."""
+    print("\n[manager help text]")
+    import nn_spec
+    from common.calibration import calib_ui
+    d = rc.ADAPTER.docs.get("inversion_nn") or {}
+    check("inversion_nn: every method described",
+          set(d.get("methods", {})) == set(nn_spec.METHOD_KEYS),
+          set(nn_spec.METHOD_KEYS) ^ set(d.get("methods", {})))
+    knobs = {k for keys in nn_spec.METHOD_KEYS.values() for k in keys}
+    check("inversion_nn: every method parameter documented",
+          knobs <= set(d.get("knobs", {})), knobs - set(d.get("knobs", {})))
+    tols = {t for t, _ in nn_spec.tolerance_fields()}
+    check("inversion_nn: every tolerance documented",
+          tols <= set(d.get("tolerances", {})), tols - set(d.get("tolerances", {})))
+    check("inversion_nn: both CV toggles documented",
+          {"cross_validate", "cv_final_fit"} <= set(d.get("toggles", {})))
+    check("inversion_nn: Guide page loads",
+          "## The three methods" in (d.get("guide") or ""))
+    gen = {k for ps in calib_ui.METHOD_PARAMS.values() for k, _t, _d in ps}
+    check("generic: every optimizer method described",
+          set(calib_ui.METHODS) <= set(calib_ui.METHOD_DOCS))
+    check("generic: every optimizer knob documented",
+          gen <= set(calib_ui.KNOB_DOCS), gen - set(calib_ui.KNOB_DOCS))
+
+
 def test_to_tuning_builds_cfg():
     """reg.to_tuning builds an immutable Tuning from overrides: scalar, int
     coercion, indexed tuple element, and {} == DEFAULT_TUNING — the thread-safe
@@ -532,6 +638,8 @@ def main():
     test_build_spec_rejects_unknown()
     test_vignette_objective_penalizes_rejection()
     test_session_end_to_end_vignette()
+    test_trainer_session()
+    test_manager_docs_complete()
     print()
     if FAILURES:
         print(f"FAILED ({len(FAILURES)}): {', '.join(FAILURES)}")

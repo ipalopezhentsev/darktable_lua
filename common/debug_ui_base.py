@@ -2068,37 +2068,63 @@ class DebugUIBase:
         return b
 
     def make_readonly_combobox(self, parent, var, values, max_width=22,
-                               min_width=14, on_select=None):
+                               min_width=14, on_select=None, display=None,
+                               item_tips=None, disabled=()):
         """A readonly QComboBox bound to a Var that stays readable when an entry
         (e.g. a preset name) is LONGER than the box: the box is sized to the
-        longest value but capped at max_width characters so it stays COMPACT in
-        a crowded toolbar, the drop-down LIST is widened to fit the longest value
+        longest entry but capped at max_width characters so it stays COMPACT in
+        a crowded toolbar, the drop-down LIST is widened to fit the longest entry
         in full regardless of that cap, and the tooltip shows the full selected
-        value. on_select() runs after a USER selection (the var is already set).
+        entry. on_select() runs after a USER selection (the var is already set).
         `parent` is unused (kept for call-site symmetry) — add the returned
-        combo to a layout / toolbar row yourself."""
+        combo to a layout / toolbar row yourself.
+
+        Optional, per VALUE: `display` {value: shown text} lets an entry show
+        more than the value it stands for (the var always holds the VALUE —
+        callers keep matching on it); `item_tips` {value: text} is the entry's
+        hover tooltip in the list and the box's tooltip while selected; values
+        in `disabled` are listed greyed out and can't be picked."""
+        display = display or {}
+        item_tips = item_tips or {}
         combo = QtWidgets.QComboBox()
-        combo.addItems([str(v) for v in values])
-        longest = max((len(str(v)) for v in values), default=min_width)
+        for v in values:
+            combo.addItem(str(display.get(v, v)), str(v))
+        for i, v in enumerate(values):
+            if v in item_tips:
+                combo.setItemData(i, item_tips[v], Qt.ToolTipRole)
+            if v in disabled:
+                item = combo.model().item(i)
+                if item is not None:
+                    item.setEnabled(False)
+        longest = max((len(combo.itemText(i)) for i in range(combo.count())),
+                      default=min_width)
         combo.setSizeAdjustPolicy(
             QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
         combo.setMinimumContentsLength(min(max(longest, min_width), max_width))
         self._widen_combobox_popdown(combo)
-        combo.setCurrentText(str(var.get()))
-        combo.setToolTip(str(var.get()))
 
-        def on_user(_idx):
-            var.set(combo.currentText())
-            combo.setToolTip(combo.currentText())
+        def tip_for(v):
+            return str(item_tips.get(v) or display.get(v, v))
+
+        def show(v):
+            i = combo.findData(str(v))
+            if i >= 0:
+                combo.setCurrentIndex(i)
+            combo.setToolTip(tip_for(v))
+        show(var.get())
+
+        def on_user(idx):
+            v = combo.itemData(idx)
+            var.set(v)
+            combo.setToolTip(tip_for(v))
             if on_select is not None:
                 on_select()
         combo.activated.connect(on_user)
 
         def on_var(v):
             combo.blockSignals(True)
-            combo.setCurrentText(str(v))
+            show(v)
             combo.blockSignals(False)
-            combo.setToolTip(str(v))
         var.trace(on_var)
         return combo
 
@@ -2116,7 +2142,8 @@ class DebugUIBase:
         cur = combo.currentText()
         combo.blockSignals(True)
         combo.clear()
-        combo.addItems([str(v) for v in values])
+        for v in values:   # item data = the value (make_readonly_combobox's contract)
+            combo.addItem(str(v), str(v))
         combo.setCurrentText(cur)
         combo.blockSignals(False)
         DebugUIBase._widen_combobox_popdown(combo)

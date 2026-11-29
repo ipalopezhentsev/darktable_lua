@@ -1,0 +1,11 @@
+{
+  "kind": "inversion_nn",
+  "rolls": [],
+  "comment": "Diagnostic floor: every frame's corrections optimized directly against its OWN GT (no network). Shows how close the correction ranges can get at best.",
+  "fit": {
+    "method": "oracle",
+    "params": "all",
+    "base_preset": "default_better_crop_and_inversion",
+    "oracle_steps": 400
+  }
+}

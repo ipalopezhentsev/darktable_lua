@@ -304,6 +304,41 @@ DEFAULT_TUNING = _tuning.load(DEFAULT_PRESET)
 # legacy bare reference still resolve. The source holds NO hardcoded values now.
 globals().update(DEFAULT_TUNING._asdict())
 
+# What DARKTABLE runs use: presets/active.txt, read by main() on every run (so
+# switching it needs no darktable restart — Python starts fresh each time). Only
+# main() reads it: DEFAULT_PRESET above stays "default"/$NEGA_PRESET, so the
+# calibration runner + tests are never moved by a darktable-side choice.
+ACTIVE_PRESET_FILE = Path(_tuning.PRESETS_DIR) / "active.txt"
+
+
+def read_active_preset(path=None):
+    """The entry of presets/active.txt: its first line that is not blank or a
+    `#` comment, written as the debug UI's preset dropdown shows it — a preset
+    name (presets/NAME.json) or a .json path, or "nn: NAME" for an NN model
+    folder presets/NAME/ (a bare NAME that is only a model folder works too).
+
+    Returns (preset, model, entry) with at most one of preset/model set;
+    (None, None, None) when the file is missing or holds no entry (= the bundled
+    "default"). Raises ValueError on an "nn:" entry without a name."""
+    path = Path(path) if path else ACTIVE_PRESET_FILE
+    if not path.is_file():
+        return None, None, None
+    for raw in path.read_text(encoding="utf-8-sig").splitlines():
+        entry = raw.strip()
+        if not entry or entry.startswith("#"):
+            continue
+        if entry.lower().startswith("nn:"):
+            name = entry[3:].strip()
+            if not name:
+                raise ValueError(f"{entry!r} names no model")
+            return None, name, entry
+        import nn_spec
+        if (not os.path.isfile(_tuning.preset_path(entry))
+                and (nn_spec.MODELS_DIR / entry / "model.json").is_file()):
+            return None, entry, entry
+        return entry, None, entry
+    return None, None, None
+
 
 # ---------------------------------------------------------------------------
 # EXIF
@@ -1899,8 +1934,18 @@ def process_roll_prefix(image_paths, exif_by_stem, progress=None,
 
 def process_roll(image_paths, exif_by_stem, progress=None,
                  cfg=DEFAULT_TUNING, prep=None,
-                 on_frame_done=None, bw_mode="auto"):
+                 on_frame_done=None, bw_mode="auto", model=None):
     """Run the full analysis. Returns list of per-frame result dicts.
+
+    model: OPTIONAL trained NN inversion model (an nn_model.NNModel, or a model
+    name / folder — loaded lazily, needs the `nn` dependency group). When given,
+    each frame's analytical params are CORRECTED per frame by the model right
+    after the print tune (specs/07_nn_inversion.md): fr["params"] becomes the
+    corrected set, fr["params_analytical"] keeps the analytical one and fr["nn"]
+    records the corrections. Pass `cfg` = the model's base preset (the analytical
+    result it was trained to correct). None (default) = the analytical pipeline,
+    byte-identical to before. Skipped (analytical kept) on a B&W roll — the model
+    is trained on colour negatives.
 
     bw_mode ("auto"/"on"/"off", see the BW_MODES block): selects colour vs black-
     and-white handling. Resolved in the prefix (auto = orange base else grey); for
@@ -2065,6 +2110,26 @@ def process_roll(image_paths, exif_by_stem, progress=None,
     median_high = ([statistics.median(v[c] for v in highs) for c in range(3)]
                    if highs else None)   # None -> per-frame bootstrap fallback
 
+    # Optional NN correction: load the model + the ROLL context it reads (median
+    # density summary over the roll's frames — known after B1, before any frame
+    # finalizes, so B2 can still stream frames one by one).
+    nn_roll_ctx = None
+    if model is not None and not bw:
+        import nn_model as _nn
+        if not isinstance(model, _nn.NNModel):
+            model = _nn.NNModel.load(model)
+
+        def _summary(fr):
+            if fr["error"]:
+                return None
+            try:
+                return _nn.density_summary(_get_loaded(fr)[1], fr["border"],
+                                           fr["dmin"])
+            except Exception:
+                return None
+        sums = [s for s in _map_frames(_summary, frames, workers) if s is not None]
+        nn_roll_ctx = _nn.roll_context(sums)
+
     # per-frame wb fallback + print tune (the print tune renders the frame
     # several times — heavy and independent, so it runs frame-parallel)
     def stage_b2(fr):
@@ -2092,6 +2157,20 @@ def process_roll(image_paths, exif_by_stem, progress=None,
                 lin, fr["params"], fr["border"], fr["dmin"], cfg=cfg)
         except Exception as e:
             fr["print_tuning"] = {"tuned": False, "error": str(e)}
+        if model is not None:
+            if bw:
+                fr["nn"] = {"skipped": "B&W roll (the model is trained on colour)"}
+            else:
+                import nn_model as _nn
+                try:
+                    corrected, info = model.predict_frame(
+                        _get_loaded(fr)[1], fr["border"], fr["params"],
+                        _nn.frame_meta(fr, roll), nn_roll_ctx)
+                    fr["params_analytical"] = fr["params"]
+                    fr["params"] = corrected
+                    fr["nn"] = info
+                except Exception as e:      # never lose the frame over the NN
+                    fr["nn"] = {"error": str(e)}
         fr["params_hex"] = nm.encode_negadoctor_params(fr["params"])
         return fr
 
@@ -2229,6 +2308,12 @@ def frame_session_dict(fr, roll, wall_time_s=None):
     }
     if wall_time_s is not None:
         data["run_wall_time_s"] = round(float(wall_time_s), 2)
+    # NN inversion provenance (specs/07): the model's corrections + the analytical
+    # params they were applied to (params above = the corrected, applied set)
+    if fr.get("nn") is not None:
+        data["nn"] = fr["nn"]
+        if fr.get("params_analytical") is not None:
+            data["params_analytical"] = fr["params_analytical"]
     # calibration review payloads (live vs fitted), if the caller attached
     # them — the debug UI's R toggle swaps between them.
     if fr.get("review") is not None:
@@ -2346,7 +2431,12 @@ def main():
     # Its value is consumed here so it isn't mistaken for an image path.
     # --bw-mode auto|on|off (or --bw-mode=...): colour vs black-and-white film.
     # Default "auto" — the pipeline detects B&W (no orange base -> grey base).
+    # --model NAME (or $NEGA_MODEL): run the analysis + a trained NN inversion
+    # model's per-frame corrections (specs/07_nn_inversion.md; needs the `nn`
+    # dependency group). The analysis then runs on the model's BASE preset unless
+    # --preset overrides it; the debug UI starts on its "nn: NAME" entry.
     preset = None
+    model = os.environ.get("NEGA_MODEL") or None
     bw_mode = "auto"
     args, skip = [], False
     argv1 = sys.argv[1:]
@@ -2364,19 +2454,69 @@ def main():
             skip = True
         elif a.startswith("--bw-mode="):
             bw_mode = a.split("=", 1)[1]
+        elif a == "--model":
+            model = argv1[i + 1] if i + 1 < len(argv1) else None
+            skip = True
+        elif a.startswith("--model="):
+            model = a.split("=", 1)[1]
         else:
             args.append(a)
     if bw_mode not in BW_MODES:
         print(f"Error: bad --bw-mode {bw_mode!r} (expected one of {BW_MODES})")
         sys.exit(1)
+    # Nothing chosen on the command line or in the environment -> the darktable
+    # default, presets/active.txt (precedence: --preset/--model > $NEGA_PRESET/
+    # $NEGA_MODEL > active.txt > the bundled "default").
+    source = ""
+    if preset is None and model is None and not os.environ.get("NEGA_PRESET"):
+        try:
+            preset, model, entry = read_active_preset()
+        except (OSError, ValueError) as e:
+            print(f"Error: bad {ACTIVE_PRESET_FILE}: {e}")
+            sys.exit(1)
+        if entry:
+            source = f" (from {ACTIVE_PRESET_FILE})"
+            print(f"Active preset: {entry}{source}")
     global DEFAULT_TUNING
+    if model:
+        import importlib.util
+        if importlib.util.find_spec("torch") is None:
+            print(f"Error: NN model {model!r}{source} needs PyTorch, which is not "
+                  f"installed - run `uv sync --group nn` in the repo root (a "
+                  f"plain `uv sync` removes it again)")
+            sys.exit(1)
+    if model and not preset:
+        # The model corrects its BASE preset's analytical result: it runs on its
+        # own frozen copy of that preset (nn_spec.base_source), so the parent
+        # preset's later edits/deletion don't matter — except for a legacy model
+        # trained before copies were taken, which still needs the parent.
+        import nn_spec
+        try:
+            st = nn_spec.base_status(model)
+        except FileNotFoundError as e:
+            print(f"Error: bad model {model!r}{source}: {e}")
+            sys.exit(1)
+        parent = st["parent"]
+        if not st["usable"]:
+            print(f"Error: NN model {model!r}{source} has no frozen copy of its "
+                  f"base preset and that preset, {parent!r}, is missing "
+                  f"({nn_spec.preset_file(parent)}) - the model corrects THAT "
+                  f"preset's analytical result. Restore the preset, retrain the "
+                  f"model, or choose another entry.")
+            sys.exit(1)
+        if st["frozen"] and st["parent_state"] != "same":
+            print(f"Note: NN model {model!r} runs on its own copy of base preset "
+                  f"{parent!r} as of training (presets/{parent}.json "
+                  f"{'was edited' if st['parent_state'] == 'changed' else 'was deleted'}"
+                  f" since) - retrain the model to build on the current values.")
+        preset = nn_spec.base_source(model)
     if preset:
         try:
             DEFAULT_TUNING = _tuning.load(preset)
             globals().update(DEFAULT_TUNING._asdict())
             print(f"Tuning preset: {_tuning.preset_path(preset)}")
         except (OSError, ValueError) as e:
-            print(f"Error: bad --preset {preset!r}: {e}")
+            print(f"Error: bad preset {preset!r}{source}: {e}")
             sys.exit(1)
     image_paths = [a for a in args if not a.startswith("--")]
     for p in image_paths:
@@ -2402,7 +2542,10 @@ def main():
     if debug_ui:
         debug_ui_script = Path(__file__).parent / "debug_ui.py"
         ui_cmd = [sys.executable, str(debug_ui_script), str(output_dir), "--run"]
-        if preset:
+        if model:
+            import nn_spec
+            ui_cmd += ["--preset", nn_spec.model_label(model)]
+        elif preset:
             ui_cmd += ["--preset", preset]
         if bw_mode != "auto":
             ui_cmd += ["--bw-mode", bw_mode]
@@ -2435,7 +2578,7 @@ def main():
 
     wall_t0 = time.perf_counter()
     frames, roll = process_roll(image_paths, exif_by_stem, progress,
-                                cfg=DEFAULT_TUNING, bw_mode=bw_mode)
+                                cfg=DEFAULT_TUNING, bw_mode=bw_mode, model=model)
     wall_time = time.perf_counter() - wall_t0
 
     ok = sum(1 for f in frames if not f["error"])

@@ -1,0 +1,14 @@
+# What darktable's auto_negadoctor actions use. Read fresh on every run, so a
+# change here applies to the next run - no darktable restart.
+#
+# Write ONE entry (the first line that isn't blank or a # comment counts),
+# exactly as the debug UI's preset dropdown shows it:
+#   default                              -> presets/default.json
+#   default_better_crop_and_inversion    -> presets/default_better_crop_and_inversion.json
+#   nn: 29Nov2026                        -> the NN model folder presets/29Nov2026/
+#                                           (runs on that model's own base preset)
+#
+# A --preset / --model argument or the NEGA_PRESET / NEGA_MODEL environment
+# variables override this file. Calibration and the tests never read it.
+
+nn: 29Nov2026
