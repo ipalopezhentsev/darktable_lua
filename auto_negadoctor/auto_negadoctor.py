@@ -41,6 +41,7 @@ Results file format:
 """
 
 import json
+import math
 import os
 import shutil
 import statistics
@@ -1932,10 +1933,44 @@ def process_roll_prefix(image_paths, exif_by_stem, progress=None,
             "bw": bw_active}
 
 
+def _valid_base_override(base_override):
+    """Normalized copy of a user film-base override, or None when it is absent /
+    malformed. Shape: {"winner_rgb": [r,g,b], "winner_factor": float > 0,
+    "source_stem": str?, "rect": [x,y,w,h]?}."""
+    if not base_override:
+        return None
+    try:
+        rgb = [float(v) for v in base_override["winner_rgb"]]
+        fac = float(base_override["winner_factor"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if len(rgb) != 3 or not all(math.isfinite(v) and v > 0 for v in rgb) \
+            or not (math.isfinite(fac) and fac > 0):
+        return None
+    out = {"winner_rgb": rgb, "winner_factor": fac,
+           "source_stem": base_override.get("source_stem")}
+    rect = base_override.get("rect")
+    if rect is not None and len(rect) == 4:
+        out["rect"] = [int(v) for v in rect]
+    return out
+
+
 def process_roll(image_paths, exif_by_stem, progress=None,
                  cfg=DEFAULT_TUNING, prep=None,
-                 on_frame_done=None, bw_mode="auto", model=None):
+                 on_frame_done=None, bw_mode="auto", model=None,
+                 base_override=None):
     """Run the full analysis. Returns list of per-frame result dicts.
+
+    base_override: OPTIONAL user-chosen roll-wide film base (the debug UI's
+    Adjust → "Set global film base from this frame"): {"winner_rgb": [r,g,b]
+    (vignette-corrected negative-linear base colour), "winner_factor": the
+    source frame's exposure factor, "source_stem"?, "rect"?}. When given it
+    REPLACES the auto winner (`choose_global_base`) for everything downstream —
+    every frame's Dmin (exposure-transferred), the content crop, the picker
+    percentiles, wb, black/exposure, the print tune and the NN correction — so
+    the whole roll is analyzed against it. The film-base SEARCH still runs (the
+    per-frame local candidates + the auto winner are kept as `roll["auto_base"]`
+    for display / reverting). None (default) = byte-identical to before.
 
     model: OPTIONAL trained NN inversion model (an nn_model.NNModel, or a model
     name / folder — loaded lazily, needs the `nn` dependency group). When given,
@@ -1990,6 +2025,24 @@ def process_roll(image_paths, exif_by_stem, progress=None,
     # On REUSE, stage B1/B2 must not mutate the shared prefix dicts — work on
     # shallow copies (the `_loaded` buffers are shared by reference, read-only).
     frames = [dict(fr) for fr in prep["frames"]] if reuse else prep["frames"]
+
+    # User film-base override: replaces the auto winner for stage B onwards.
+    # The auto winner is kept (auto_base) so the UI can show / revert to it.
+    override = _valid_base_override(base_override)
+    auto_base = None
+    if override is not None:
+        auto_base = {"stem": winner_stem,
+                     "winner_rgb": list(winner_rgb) if winner_rgb else None,
+                     "winner_factor": winner_factor, "rect": winner_rect}
+        src = override.get("source_stem")
+        winner_rgb, winner_factor = override["winner_rgb"], override["winner_factor"]
+        winner_stem = src or winner_stem or "(override)"
+        winner_rect = override.get("rect") or next(
+            (fr["base"]["rect"] for fr in frames
+             if fr["stem"] == src and fr.get("base")), None)
+        print(f"Global film base OVERRIDDEN by the user: source={src} "
+              f"rgb={['%.4f' % v for v in winner_rgb]} factor={winner_factor:.5g} "
+              f"(auto winner was {auto_base['stem']})")
 
     if winner_stem is None:
         for fr in frames:
@@ -2187,7 +2240,12 @@ def process_roll(image_paths, exif_by_stem, progress=None,
         "vignette_info": vig_info,
         "bw": bw,
     }
-    stream = ((lambda fr: on_frame_done(fr, roll)) if on_frame_done else None)
+    if override is not None:
+        roll["base_override"] = {"source_stem": override.get("source_stem"),
+                                 "winner_rgb": list(winner_rgb),
+                                 "winner_factor": winner_factor}
+        roll["auto_base"] = auto_base
+    stream =((lambda fr: on_frame_done(fr, roll)) if on_frame_done else None)
     # tick progress for B2 too (so the bar tracks the frames that finalize +
     # stream out here), and stream each finalized frame.
     frames = _map_frames(stage_b2, frames, workers,
@@ -2308,6 +2366,12 @@ def frame_session_dict(fr, roll, wall_time_s=None):
     }
     if wall_time_s is not None:
         data["run_wall_time_s"] = round(float(wall_time_s), 2)
+    # User film-base override this analysis ran with (+ the auto winner it
+    # replaced) — the debug UI compares it against the ACTIVE override to know
+    # whether these params already reflect it. Absent on a plain auto run.
+    if roll and roll.get("base_override"):
+        data["film_base"]["base_override"] = dict(roll["base_override"])
+        data["film_base"]["auto_base"] = dict(roll.get("auto_base") or {})
     # NN inversion provenance (specs/07): the model's corrections + the analytical
     # params they were applied to (params above = the corrected, applied set)
     if fr.get("nn") is not None:

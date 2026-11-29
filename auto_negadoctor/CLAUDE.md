@@ -828,11 +828,35 @@ frame"):** the auto winner (`choose_global_base`) can be overridden — the
 CURRENT frame's effective film base becomes the roll-wide base and every frame's
 Dmin is transferred from it via `dmin_for_frame` (exposure-factor ratio, the
 same math the pipeline uses). Stored as a snapshot `{winner_rgb, winner_factor}`
-in the SOURCE frame's annotation (`global_base`; one source at a time);
-`_corrected_params` applies the transferred Dmin to every frame (a per-frame
-film-base rect correction still wins locally) and re-derives wb, so it flows
-into the live render AND `applied_results.txt`. Clear via Adjust → "Clear global
-film-base override". Smoke-tested (`global_base_override` step).
+in the SOURCE frame's annotation (`global_base`; one source at a time).
+**The whole roll is then RE-ANALYZED against it** (2026-11-30):
+`process_roll(base_override={winner_rgb, winner_factor, source_stem, rect})`
+replaces the auto winner from stage B1 on, so the content crop, picker
+percentiles, wb (incl. the roll-median fallback), black/exposure, the print tune
+and the NN correction all see the chosen base (the film-base SEARCH still runs;
+the replaced auto winner is kept as `roll["auto_base"]`). `frame_session_dict`
+records both in `film_base.base_override` / `film_base.auto_base` (only on a
+forced run — plain sessions are byte-identical). The UI compares that baked base
+with the ACTIVE override: while they differ (`_base_preview_active`), the old
+Dmin swap in `_corrected_params` (`_global_base_dmin`) is shown as a quick
+PREVIEW (orange status-strip note) and `_reanalyze_for_base` runs — served from
+`_preset_cache` when this (preset, base) was analyzed before (key
+`_analysis_cache_key`: plain label for the auto base, a tuple for a forced one;
+"(as exported)" matches `_orig_images`), else a background `_start_reanalysis`
+(a base change arriving mid-run sets `_base_reanalysis_pending`). Once they
+match, no swap is applied (the params already carry it), and `film_base_changed`
+is decided by VALUE so the source frame's own corrected patch doesn't re-derive
+wb over the analysis. Set / Clear trigger it automatically; Adjust → "Re-analyze
+roll with current film base" re-runs it by hand. Clearing previews the recorded
+`auto_base` and restores the auto analysis (usually a cache/export hit). Preset
+and film-type switches pass the active override too (`_start_reanalysis`
+defaults to it); "(as exported)" re-runs the export's own preset
+(`_preset_to_run`). The FIRST analysis honors a saved override: run mode reads
+`global_base` straight from the session's annotation files
+(`_saved_base_override_on_disk` — continuous edit seeds them from the durable
+sidecars before the UI starts). Not available in a calibration review session
+(preview only). Smoke-tested (`global_base_override` = preview,
+`global_base_reanalyze` = full re-analysis + persistence + clear/cache revert).
 
 ### Testing approach
 

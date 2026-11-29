@@ -571,10 +571,12 @@ class NegadoctorDebugUI(DebugUIBase):
             self.preset_combo.setEnabled(False)
         self._show_canvas_message("Analyzing roll…")
         self._init_q = queue.Queue()
-        threading.Thread(target=self._initial_analysis_worker, daemon=True).start()
+        base_override = self._saved_base_override_on_disk()
+        threading.Thread(target=self._initial_analysis_worker,
+                         args=(base_override,), daemon=True).start()
         self.after(80, self._poll_initial_analysis)
 
-    def _initial_analysis_worker(self):
+    def _initial_analysis_worker(self, base_override=None):
         import auto_negadoctor as an
         q = self._init_q
 
@@ -602,7 +604,8 @@ class NegadoctorDebugUI(DebugUIBase):
 
         try:
             frames, roll = self._call_process_roll(
-                self.start_preset, progress, on_frame_done=on_frame)
+                self.start_preset, progress, on_frame_done=on_frame,
+                base_override=base_override)
             wall = time.perf_counter() - self._init_wall_t0
             an.write_results(frames, roll, self.session_dir)
             # Stamp the start preset's full constant block + name into the
@@ -691,6 +694,11 @@ class NegadoctorDebugUI(DebugUIBase):
         if self.images:
             self._neg_cache_key = None
             self._load_image_by_idx(min(self.current_idx, len(self.images) - 1))
+        # a film-base change made while the roll was still analyzing (or a saved
+        # override the disk scan could not match) -> re-analyze against it now
+        if getattr(self, "_base_reanalysis_pending", False) or self._base_preview_active():
+            self._base_reanalysis_pending = False
+            self.after_idle(self._reanalyze_for_base)
 
     # The canvas progress-overlay machinery (_show_canvas_message /
     # _set_analyzing_pct / _animate_progress / _clear_canvas_message /
@@ -763,11 +771,13 @@ class NegadoctorDebugUI(DebugUIBase):
                 return str(p)
         return os.path.join(str(self.session_dir), "exif_params.txt")
 
-    def _call_process_roll(self, preset_name, progress_cb, on_frame_done=None):
+    def _call_process_roll(self, preset_name, progress_cb, on_frame_done=None,
+                           base_override=None):
         """Run auto_negadoctor.process_roll under `preset_name` (None / the
         '(as exported)' sentinel → DEFAULT_TUNING). Returns (frames, roll).
-        `on_frame_done(fr, roll)` streams each finalized frame. No Tk access —
-        safe to call from a worker thread."""
+        `on_frame_done(fr, roll)` streams each finalized frame. `base_override`
+        (see `_override_for_analysis`) forces the roll-wide film base. No Tk
+        access — safe to call from a worker thread."""
         import auto_negadoctor as an
         cfg = self._cfg_for_preset(preset_name)
         image_paths = self._source_image_paths()
@@ -777,7 +787,27 @@ class NegadoctorDebugUI(DebugUIBase):
         return an.process_roll(image_paths, exif, progress_cb, cfg=cfg,
                                on_frame_done=on_frame_done,
                                bw_mode=getattr(self, "bw_mode", "auto"),
-                               model=self._nn_model_for(preset_name))
+                               model=self._nn_model_for(preset_name),
+                               base_override=base_override)
+
+    def _saved_base_override_on_disk(self):
+        """A global film-base override saved in this session folder's annotation
+        files (a re-opened / kept temp session), read straight from disk — the
+        first analysis runs BEFORE the annotations are loaded into the UI, and
+        must already honor it. None when no annotation carries one."""
+        for p in sorted(Path(self.session_dir).glob(f"*{self.ANNOTATION_SUFFIX}")):
+            try:
+                data = json.loads(p.read_text(encoding="utf-8"))
+                gb = data.get("global_base")
+                if not gb:
+                    continue
+                stem = data.get("stem") or p.name[:-len(self.ANNOTATION_SUFFIX)]
+                return {"source_stem": stem,
+                        "winner_rgb": [float(v) for v in gb["winner_rgb"]],
+                        "winner_factor": float(gb["winner_factor"])}
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+        return None
 
     def new_annotation_state(self, img_dict):
         return {
@@ -1107,28 +1137,31 @@ class NegadoctorDebugUI(DebugUIBase):
         wb_overrides = ann["wb_overrides"]
         crop = ann.get("crop_correction")
         p = img_dict.get("params")
-        # roll-wide film-base override: this frame's Dmin transferred from the
-        # chosen source frame (None when no override is set)
+        # roll-wide film-base PREVIEW: this frame's Dmin transferred from the
+        # chosen base while the analysis has not yet been re-run against it
+        # (None once the params already carry it, or with no override)
         gbase_dmin = self._global_base_dmin(img_dict)
         if (not corr and not overrides and not wb_overrides and not crop
                 and gbase_dmin is None) or not p:
             return None
         out = {k: (list(v) if isinstance(v, list) else v) for k, v in p.items()}
         dmin, d_max = list(p["Dmin"]), p["D_max"]
-        # film_base_changed: Dmin moved (global override and/or a per-frame
-        # film-base rect), so the detected highlight wb is re-derived against
-        # the new Dmin below (wb_low is region-based, kept as applied).
-        film_base_changed = False
-        if gbase_dmin is not None:
+        if gbase_dmin is not None:   # global-base PREVIEW (analysis is stale)
             dmin = list(gbase_dmin)
             out["Dmin"] = dmin
-            film_base_changed = True
         if "film_base" in corr:   # a per-frame rect correction WINS over global
             rgb = self._neg_rgb_at(img_dict, corr["film_base"])
             if rgb:
                 dmin = [nm.clamp(v, nm.DMIN_RANGE) for v in rgb]
                 out["Dmin"] = dmin
-                film_base_changed = True
+        # film_base_changed: Dmin actually moved off the analyzed one (global
+        # preview and/or a per-frame film-base rect), so the detected highlight
+        # wb is re-derived against the new Dmin below (wb_low is region-based,
+        # kept as applied). Compared by VALUE: after a re-analysis against the
+        # override, the source frame's own film-base rect reproduces the analyzed
+        # Dmin exactly — re-deriving wb then would only clobber the analysis
+        # (normalized wb, NN corrections) with the cruder single-patch formula.
+        film_base_changed = not self._same_rgb(dmin, p["Dmin"])
 
         # User crop: recompute the picker percentiles inside the true
         # content rect (the whole point: a missed holder remnant outside it
@@ -1434,6 +1467,12 @@ class NegadoctorDebugUI(DebugUIBase):
         # annotation; restored below. Set via Adjust → "Set global film base".
         self.global_base_source = None      # stem of the chosen source frame
         self.global_base_override = None     # {source_stem, winner_rgb, winner_factor}
+        # The working img_dicts record the base their analysis ran with
+        # (film_base.base_override). While it differs from the ACTIVE override the
+        # render shows a quick Dmin-swap PREVIEW and a full re-analysis against
+        # the new base runs (_reanalyze_for_base). Set when a base change arrives
+        # while another analysis is busy; consumed when that one finishes.
+        self._base_reanalysis_pending = False
         # Params clipboard: copy the EFFECTIVE tunable look (print params + wb
         # wheels) of one frame and paste it onto another (Ctrl+C / Ctrl+V). Holds
         # the annotated value where the source frame had one, else the auto value
@@ -1735,6 +1774,8 @@ class NegadoctorDebugUI(DebugUIBase):
         adj.addSeparator()
         cmd(adj, "Set global film base from this frame", self._set_global_base_from_current)
         cmd(adj, "Clear global film-base override", self._clear_global_base_override)
+        cmd(adj, "Re-analyze roll with current film base",
+            lambda: self._reanalyze_for_base(explicit=True))
         adj.addSeparator()
         # Film type override (colour vs black & white). Only meaningful when the
         # UI runs the analysis itself (run mode) — a change re-runs it. Auto = "no
@@ -2271,7 +2312,8 @@ class NegadoctorDebugUI(DebugUIBase):
         effective = (self.start_preset or baked
                      or getattr(an, "DEFAULT_PRESET", "default"))
         if effective and effective != self._PRESET_AS_EXPORTED:
-            self._preset_cache[effective] = copy.deepcopy(self.images)
+            key = self._analysis_cache_key(effective, self._images_base(self.images))
+            self._preset_cache[key] = copy.deepcopy(self.images)
 
     def _on_preset_selected(self, event=None):
         name = self.preset_var.get()
@@ -2303,17 +2345,22 @@ class NegadoctorDebugUI(DebugUIBase):
             else:
                 self._update_review_btn()
             return
+        ovr = self._override_for_analysis()
         if name == self._PRESET_AS_EXPORTED:
             if self._current_preset_label == self._PRESET_AS_EXPORTED:
                 return
-            self._apply_reanalysis_result(copy.deepcopy(self._orig_images),
-                                          self._PRESET_AS_EXPORTED)
+            # the export itself, or its re-analysis against the active film base
+            # when one was computed; else the export + the Dmin preview
+            hit = self._lookup_analysis(name, ovr)
+            self._apply_reanalysis_result(
+                hit if hit is not None else copy.deepcopy(self._orig_images),
+                self._PRESET_AS_EXPORTED)
             return
-        cached = self._preset_cache.get(name)
+        cached = self._lookup_analysis(name, ovr)
         if cached is not None:                 # already analyzed this session
-            self._apply_reanalysis_result(copy.deepcopy(cached), name)
+            self._apply_reanalysis_result(cached, name)
             return
-        self._start_reanalysis(name)
+        self._start_reanalysis(name, base_override=ovr)
 
     def _review_live_payload(self, kind, new_img):
         """Extract the kind-specific 'live' review payload from a freshly
@@ -2426,30 +2473,59 @@ class NegadoctorDebugUI(DebugUIBase):
         self._preset_cache = {}                    # cached results are per bw_mode
         self._start_reanalysis(self._current_preset_label)
 
-    def _start_reanalysis(self, preset_name):
-        """Kick off process_roll under `preset_name` on a background thread; the
-        result + progress are marshalled back to the Tk thread via a queue (Tcl
-        is not thread-safe, so the worker must not touch widgets — same pattern
-        as the thumbnail loader). Progress is shown by the centered canvas
-        overlay, exactly like the first start (no bar next to the dropdown)."""
+    _ACTIVE_BASE = object()   # sentinel: "use the active film-base override"
+
+    def _preset_to_run(self, label):
+        """The preset process_roll actually runs for a dropdown label. A named
+        preset / "nn: NAME" runs as itself. "(as exported)" re-runs the preset the
+        export was baked with (a migrated GT folder's own preset, an NN label…)
+        when it still loads, else DEFAULT_TUNING."""
+        if label != self._PRESET_AS_EXPORTED:
+            return label
+        name = getattr(self, "_exported_preset_name", None)
+        if name and name != self._PRESET_AS_EXPORTED:
+            try:
+                self._cfg_for_preset(name)
+                return name
+            except Exception:
+                pass
+        return label
+
+    def _start_reanalysis(self, preset_name, base_override=_ACTIVE_BASE,
+                          message=None):
+        """Kick off process_roll under `preset_name` (a dropdown label) on a
+        background thread; the result + progress are marshalled back to the GUI
+        thread via a queue (the worker must not touch widgets — same pattern as
+        the thumbnail loader). Progress is shown by the centered canvas overlay,
+        exactly like the first start (no bar next to the dropdown).
+        `base_override` defaults to the ACTIVE global film-base override, so a
+        preset / film-type switch keeps honoring the user's film base."""
+        if base_override is self._ACTIVE_BASE:
+            base_override = self._override_for_analysis()
         self._reanalyzing = True
         self.preset_combo.setEnabled(False)
-        self._show_canvas_message(f"Applying preset '{preset_name}'…")
+        self._update_canvas_status()        # film-base preview note -> "re-analyzing…"
+        self._show_canvas_message(message or f"Applying preset '{preset_name}'…")
         self._reanalysis_queue = queue.Queue()
-        threading.Thread(target=self._reanalysis_worker, args=(preset_name,),
-                         daemon=True).start()
+        threading.Thread(target=self._reanalysis_worker,
+                         args=(preset_name, base_override), daemon=True).start()
         self.after(100, self._poll_reanalysis)
 
-    def _reanalysis_worker(self, preset_name):
+    def _reanalysis_worker(self, preset_name, base_override=_ACTIVE_BASE):
         import auto_negadoctor as an
         q = self._reanalysis_queue
+        if base_override is self._ACTIVE_BASE:
+            base_override = self._override_for_analysis()
 
         def progress(done, total):
             q.put(("progress", done, total))
 
-        result = {"preset": preset_name, "images": None, "error": None}
+        result = {"preset": preset_name, "images": None, "error": None,
+                  "base_override": base_override}
         try:
-            frames, roll = self._call_process_roll(preset_name, progress)
+            frames, roll = self._call_process_roll(
+                self._preset_to_run(preset_name), progress,
+                base_override=base_override)
             by_stem = {}
             for fr in frames:
                 data = an.frame_session_dict(fr, roll)
@@ -2487,11 +2563,18 @@ class NegadoctorDebugUI(DebugUIBase):
         if result["error"] is not None or not result["images"]:
             QtWidgets.QMessageBox.critical(self.root, "Preset analysis failed", f"Could not apply preset '{result['preset']}':\n{result['error']}")
             self.preset_var.set(self._current_preset_label)
+            self._base_reanalysis_pending = False   # don't loop on a failing run
             return
-        # Memoize so a later switch back to this preset is instant (see
-        # _preset_cache note in init_selection_state).
-        self._preset_cache[result["preset"]] = copy.deepcopy(result["images"])
+        # Memoize so a later switch back to this preset (+ film base) is instant
+        # (see _preset_cache note in init_selection_state).
+        ovr = result.get("base_override")
+        self._preset_cache[self._analysis_cache_key(result["preset"], ovr)] = \
+            copy.deepcopy(result["images"])
         self._apply_reanalysis_result(result["images"], result["preset"])
+        # the film base changed again while this run was busy -> catch up
+        if self._base_reanalysis_pending:
+            self._base_reanalysis_pending = False
+            self.after_idle(self._reanalyze_for_base)
 
     def _after_reanalysis(self, applied_label):
         """Swap-in done: every frame's params/border/vignette changed, so all
@@ -2879,7 +2962,9 @@ class NegadoctorDebugUI(DebugUIBase):
         if self.global_base_override:
             src = self.global_base_override["source_stem"]
             d.append(f"global base OVERRIDE ← {src}"
-                     + ("  (this frame)" if src == img_dict["stem"] else ""))
+                     + ("  (this frame)" if src == img_dict["stem"] else "")
+                     + ("  — preview only, re-analysis pending"
+                        if self._base_preview_active() else "  — roll re-analyzed"))
         elif fb.get("is_global_winner"):
             d.append("★ GLOBAL film-base winner (auto)")
         elif fb.get("global_winner_stem"):
@@ -2966,10 +3051,13 @@ class NegadoctorDebugUI(DebugUIBase):
         self._set_menu_var("_mv_negative", self.view_negative)
 
     def _has_corrections(self):
-        ann = self.annotations[self.images[self.current_idx]["stem"]]
+        img_dict = self.images[self.current_idx]
+        ann = self.annotations[img_dict["stem"]]
+        # a global film base the analysis already ran with is part of the
+        # baseline, not a correction; only a pending (preview) one counts
         return bool(ann["patch_corrections"] or ann["print_overrides"]
                     or ann["wb_overrides"] or ann.get("crop_correction")
-                    or self.global_base_override)
+                    or self._global_base_dmin(img_dict) is not None)
 
     # ------------------------------------------------------------------
     # Roll-wide film-base override (take the global base from one frame)
@@ -2998,30 +3086,153 @@ class NegadoctorDebugUI(DebugUIBase):
             return list(local["rgb_linear"])
         return None
 
-    def _global_base_dmin(self, img_dict):
-        """Dmin for this frame transferred from the override source frame's
-        base via the exposure-factor ratio, or None when no override is set."""
+    @staticmethod
+    def _same_rgb(a, b, rel=1e-6):
+        """Two colour triples equal within a relative tolerance (JSON round
+        trips are exact; this only absorbs float noise)."""
+        if not a or not b or len(a) != len(b):
+            return False
+        return all(abs(float(x) - float(y)) <= rel * max(abs(float(x)), abs(float(y)), 1e-12)
+                   for x, y in zip(a, b))
+
+    @classmethod
+    def _same_base(cls, a, b):
+        """Two film-base overrides ({winner_rgb, winner_factor}) are the same
+        base (None == None: both mean the auto winner)."""
+        if not a or not b:
+            return not a and not b
+        fa, fb = float(a["winner_factor"]), float(b["winner_factor"])
+        return (cls._same_rgb(a["winner_rgb"], b["winner_rgb"])
+                and abs(fa - fb) <= 1e-6 * max(fa, fb))
+
+    @staticmethod
+    def _images_base(images):
+        """The film-base override a list of img_dicts was ANALYZED with (None =
+        the auto winner, incl. sessions predating the override re-analysis)."""
+        for d in images or []:
+            return (d.get("film_base") or {}).get("base_override")
+        return None
+
+    def _override_for_analysis(self):
+        """The active override as process_roll's `base_override` (adds the
+        source frame's effective film-base rect for the GLOBAL marker), or None."""
         ovr = self.global_base_override
         if not ovr:
             return None
+        out = {"source_stem": ovr["source_stem"],
+               "winner_rgb": list(ovr["winner_rgb"]),
+               "winner_factor": float(ovr["winner_factor"])}
+        src = next((d for d in self.images if d["stem"] == ovr["source_stem"]), None)
+        rect = self._effective_rect(src, "film_base") if src else None
+        if rect:
+            out["rect"] = [int(v) for v in rect]
+        return out
+
+    def _global_base_dmin(self, img_dict):
+        """PREVIEW Dmin for this frame while its analysis is stale w.r.t. the
+        active film-base choice, else None.
+
+        The img_dict's params were analyzed against `film_base.base_override`
+        (None = the auto winner). If that IS the active choice the params already
+        carry it — nothing to swap. Otherwise transfer the target base (the active
+        override, or — when it was cleared — the auto winner the forced analysis
+        recorded) onto this frame via the exposure-factor ratio, as a quick
+        preview until the re-analysis lands."""
+        fb = img_dict.get("film_base") or {}
+        baked = fb.get("base_override")
+        target = self.global_base_override
+        if self._same_base(baked, target):
+            return None
+        if target is None:              # override cleared; analysis was forced
+            auto = fb.get("auto_base") or {}
+            if not auto.get("winner_rgb") or not auto.get("winner_factor"):
+                return None
+            target = auto
         factor = self._frame_factor(img_dict)
         if not factor:
             return None
         import auto_negadoctor as anp
-        return anp.dmin_for_frame(ovr["winner_rgb"], ovr["winner_factor"], factor)
+        return anp.dmin_for_frame(target["winner_rgb"], target["winner_factor"], factor)
 
-    def _after_global_base_change(self):
-        """Refresh the current frame after the roll-wide override changed (it
-        affects every frame's Dmin)."""
+    def _base_preview_active(self):
+        """True while the working analysis does not match the active film-base
+        choice (the render shows the Dmin-swap preview; a re-analysis is due)."""
+        imgs = getattr(self, "images", None)
+        if not imgs or not hasattr(self, "global_base_override"):
+            return False
+        return not self._same_base(self._images_base(imgs), self.global_base_override)
+
+    def _analysis_cache_key(self, label, base_override):
+        """_preset_cache key: the plain label for the auto film base (the
+        historical key), (label, source, rgb, factor) for a forced one."""
+        if not base_override:
+            return label
+        return (label, base_override.get("source_stem"),
+                tuple(round(float(v), 9) for v in base_override["winner_rgb"]),
+                round(float(base_override["winner_factor"]), 9))
+
+    def _lookup_analysis(self, label, base_override):
+        """A deep copy of an already-computed analysis for (label, film base),
+        or None: the pristine export for "(as exported)" when its base matches,
+        else the per-(preset, base) cache."""
+        if (label == self._PRESET_AS_EXPORTED
+                and self._same_base(self._images_base(self._orig_images), base_override)):
+            return copy.deepcopy(self._orig_images)
+        hit = self._preset_cache.get(self._analysis_cache_key(label, base_override))
+        return copy.deepcopy(hit) if hit is not None else None
+
+    def _reanalyze_for_base(self, explicit=False):
+        """Bring the working analysis in line with the active film-base choice:
+        serve it from the cache when this (preset, base) was analyzed before,
+        else re-run the WHOLE roll against it (process_roll base_override) on
+        the background worker. Called after Set / Clear global film base, and
+        from Adjust → "Re-analyze roll with current film base"."""
+        if not getattr(self, "images", None):
+            return
+        if not self._base_preview_active():
+            if explicit:
+                self._set_info_text("The roll is already analyzed with the current "
+                                    "film base — nothing to re-analyze.")
+            return
+        if getattr(self, "review_mode", False):
+            self._set_info_text("Film-base re-analysis is not available in a "
+                                "calibration review session — showing the Dmin "
+                                "preview only.")
+            return
+        if getattr(self, "_reanalyzing", False) or getattr(self, "_analyzing", False):
+            self._base_reanalysis_pending = True     # picked up when that finishes
+            return
+        if not self._source_image_paths():
+            self._set_info_text("Can't re-analyze: the source negatives of this "
+                                "session were not found — showing the Dmin preview "
+                                "only (wb/black/exposure still reflect the old base).")
+            return
+        label = self._current_preset_label
+        ovr = self._override_for_analysis()
+        hit = self._lookup_analysis(label, ovr)
+        if hit is not None:
+            self._apply_reanalysis_result(hit, label)
+            return
+        self._start_reanalysis(label, base_override=ovr,
+                               message="Re-analyzing roll with the "
+                                       + ("chosen" if ovr else "auto") + " film base…")
+
+    def _after_global_base_change(self, reanalyze=True):
+        """Refresh after the roll-wide film-base choice changed: show the quick
+        Dmin preview at once, then re-analyze the roll against the new base."""
         self._update_count_label()
         self._populate_items_list()
         self._redraw_markers()
         self._schedule_live_render(delay_ms=10)
+        if reanalyze:
+            self._reanalyze_for_base()
 
-    def _set_global_base_from_current(self):
+    def _set_global_base_from_current(self, reanalyze=True):
         """Adopt the CURRENT frame's film base as the roll-wide global base:
         every frame's Dmin is transferred from it (exposure-factor scaled), the
-        same operation choose_global_base/dmin_for_frame do automatically."""
+        same operation choose_global_base/dmin_for_frame do automatically — then
+        the whole roll is re-analyzed against it (`reanalyze`=False: preview
+        only, for tests)."""
         img_dict = self.images[self.current_idx]
         stem = img_dict["stem"]
         rgb = self._effective_film_base_rgb(img_dict)
@@ -3044,15 +3255,15 @@ class NegadoctorDebugUI(DebugUIBase):
         self.global_base_source = stem
         self.global_base_override = dict(snap, source_stem=stem)
         self._auto_save(stem)
-        self._after_global_base_change()
         self._set_info_text(
             f"Global film base set from {stem}  (D min {self._fmt_dmin_pct(rgb)}, "
             f"factor {factor:.4g}).\n"
-            "Every frame's Dmin is now transferred from this frame and the "
-            "inversion re-renders. Adjust → Clear global film-base override "
-            "to revert to the auto winner.")
+            "Every frame's Dmin is transferred from this frame and the whole roll "
+            "is re-analyzed against it (crop, wb, black/exposure, print tune). "
+            "Adjust → Clear global film-base override reverts to the auto winner.")
+        self._after_global_base_change(reanalyze)
 
-    def _clear_global_base_override(self):
+    def _clear_global_base_override(self, reanalyze=True):
         if not (self.global_base_source or self.global_base_override):
             self._set_info_text("No global film-base override is set.")
             return
@@ -3062,9 +3273,9 @@ class NegadoctorDebugUI(DebugUIBase):
                 self._auto_save(s)
         self.global_base_source = None
         self.global_base_override = None
-        self._after_global_base_change()
-        self._set_info_text("Global film-base override cleared — Dmin reverts to "
-                            "the auto-detected winner per frame.")
+        self._set_info_text("Global film-base override cleared — the roll reverts "
+                            "to the auto-detected film-base winner.")
+        self._after_global_base_change(reanalyze)
 
     # ------------------------------------------------------------------
     # Params clipboard (copy the look of one frame, paste onto another)
@@ -3895,8 +4106,13 @@ class NegadoctorDebugUI(DebugUIBase):
         # Global film base marker (gold box on the winning frame's local base).
         # The cross-frame text badges all moved to the status bar (see
         # _update_canvas_status) so they no longer sit on top of the image.
-        if fb.get("is_global_winner") and fb.get("local"):
-            r = fb["local"]["rect"]
+        # (global_rect_on_winner = the rect the global base came from: the auto
+        # winner's local base, or a forced override's source rect, which may be
+        # the user's corrected film-base patch.)
+        r = None
+        if fb.get("is_global_winner"):
+            r = fb.get("global_rect_on_winner") or (fb.get("local") or {}).get("rect")
+        if r:
             grown = [r[0] - 4, r[1] - 4, r[2] + 8, r[3] + 8]
             self._draw_rect(grown, "#ffd700", "patches", width=2, label="GLOBAL")
 
@@ -3938,6 +4154,10 @@ class NegadoctorDebugUI(DebugUIBase):
             parts.append(("★ global film-base winner", "#ffd700"))
         elif fb.get("global_winner_stem"):
             parts.append((f"global base from {fb['global_winner_stem']}", "#ffd700"))
+        if self._base_preview_active():
+            parts.append(("film-base PREVIEW (Dmin only) — "
+                          + ("re-analyzing…" if getattr(self, "_reanalyzing", False)
+                             else "Adjust → Re-analyze roll"), "#ff9944"))
 
         if self.mask_view == 1:
             parts.append(("ANALYSIS CROP: red = rejected (drag to correct)",
@@ -4783,7 +5003,8 @@ class NegadoctorDebugUI(DebugUIBase):
             lines.append("=" * 48)
             head = f"IMAGE: {stem}  ({img_dict['width']} x {img_dict['height']} px)"
             if fb.get("is_global_winner"):
-                head += "  [GLOBAL BASE WINNER]"
+                head += ("  [GLOBAL BASE SOURCE — user override]"
+                         if fb.get("base_override") else "  [GLOBAL BASE WINNER]")
             lines.append(head)
             if p:
                 lines.append(f"  D min={self._fmt_dmin_pct(p['Dmin'])}"

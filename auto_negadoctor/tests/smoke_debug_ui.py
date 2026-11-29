@@ -689,7 +689,10 @@ def main():
             fac = app._frame_factor(src)
             if not rgb or not fac:
                 return   # frame without a usable base/EXIF — nothing to test
-            app._set_global_base_from_current()
+            # preview only here (no background re-analysis thread); the full
+            # re-analysis is driven synchronously in global_base_reanalyze
+            app._set_global_base_from_current(reanalyze=False)
+            assert app._base_preview_active(), "stale analysis not flagged as preview"
             assert app.global_base_override and \
                 app.global_base_override["source_stem"] == src["stem"], \
                 "global base not set"
@@ -705,10 +708,11 @@ def main():
                 assert params is not None and \
                     all(abs(a - b) < 1e-9 for a, b in zip(params["Dmin"], exp)), \
                     "override Dmin not in corrected params"
-            app._clear_global_base_override()
+            app._clear_global_base_override(reanalyze=False)
             assert app.global_base_override is None, "override not cleared"
             assert not app.annotations[src["stem"]]["global_base"], \
                 "snapshot not cleared"
+            assert not app._base_preview_active(), "preview still active after clear"
         step("global_base_override", global_base_override)
 
         # Note on the selected patch
@@ -1032,6 +1036,73 @@ def main():
             assert disk2.get("preset") == app._exported_preset_name, \
                 "'(as exported)' did not restore the saved preset name on disk"
         step("preset_persist", preset_persist)
+
+        # Global film-base RE-ANALYSIS: set the override, run the whole roll
+        # against it (worker driven synchronously), and check every frame's
+        # analyzed Dmin is the exposure-transferred override, the preview is
+        # off (params already carry it), the source frame is the GLOBAL winner,
+        # the session on disk records it, and clearing reverts to the auto
+        # analysis from the cache/export without a re-run.
+        def global_base_reanalyze():
+            usable = [k for k, im in enumerate(app.images)
+                      if app._effective_film_base_rgb(im) and app._frame_factor(im)]
+            if not usable or len(app.images) < 2:
+                return
+            # prefer a NON-winner source so the override really differs
+            src_idx = next((k for k in usable if not (app.images[k].get("film_base")
+                                                      or {}).get("is_global_winner")),
+                           usable[0])
+            app._load_image_by_idx(src_idx)
+            src_stem = app.images[src_idx]["stem"]
+            label_before = app._current_preset_label
+            app._set_global_base_from_current(reanalyze=False)
+            assert app._base_preview_active(), "override not pending re-analysis"
+            ovr = app._override_for_analysis()
+            app._reanalysis_queue = queue.Queue()
+            app._reanalysis_worker(app._current_preset_label, ovr)
+            result = None
+            while result is None:
+                item = app._reanalysis_queue.get_nowait()
+                if item[0] != "progress":
+                    result = item[1]
+            assert result["error"] is None, f"base re-analysis failed: {result['error']}"
+            app._reanalyzing = True
+            app._finish_reanalysis(result)
+            assert not app._base_preview_active(), "preview still on after re-analysis"
+            for im in app.images:
+                fac = app._frame_factor(im)
+                if not fac or not im.get("params"):
+                    continue
+                exp = an.dmin_for_frame(ovr["winner_rgb"], ovr["winner_factor"], fac)
+                assert all(abs(a - b) < 1e-9 for a, b in zip(im["params"]["Dmin"], exp)), \
+                    f"{im['stem']}: analyzed Dmin {im['params']['Dmin']} != override {exp}"
+                assert app._global_base_dmin(im) is None, \
+                    f"{im['stem']}: Dmin preview applied on top of a matching analysis"
+                fb = im["film_base"]
+                assert fb.get("base_override") and fb.get("auto_base") is not None
+                assert fb["is_global_winner"] == (im["stem"] == src_stem), \
+                    "override source is not the GLOBAL winner"
+            disk = json.loads((session / f"{src_stem}_debug_nega.json").read_text())
+            assert disk["film_base"].get("base_override"), \
+                "forced film base not persisted in the session"
+            # Clear -> preview of the auto winner, then the auto analysis comes
+            # back from the export/cache instantly (no background run).
+            app._clear_global_base_override(reanalyze=False)
+            assert app._base_preview_active(), "clear did not flag the auto revert"
+            src = next(im for im in app.images if im["stem"] == src_stem)
+            auto = src["film_base"]["auto_base"]
+            other = next(im for im in app.images if app._frame_factor(im))
+            exp = an.dmin_for_frame(auto["winner_rgb"], auto["winner_factor"],
+                                    app._frame_factor(other))
+            got = app._global_base_dmin(other)
+            assert got and all(abs(a - b) < 1e-9 for a, b in zip(got, exp)), \
+                "cleared-override preview is not the auto winner"
+            app._reanalyze_for_base(explicit=True)
+            assert app._reanalyzing is False, "auto revert should be a cache hit"
+            assert not app._base_preview_active(), "auto analysis not restored"
+            assert app._current_preset_label == label_before
+            assert not (app.images[0].get("film_base") or {}).get("base_override")
+        step("global_base_reanalyze", global_base_reanalyze)
 
         step("clear_selection", lambda: app._clear_selection())
         step("close", lambda: app._on_close())
