@@ -4,7 +4,7 @@ Shared debug-UI viewer base for the detectors in this repo (PySide6 / Qt 6).
 DebugUIBase provides the generic annotation-viewer machinery: window layout,
 image display with zoom/pan, thumbnail navigation, a sortable item table,
 selection plumbing, the annotation save/load lifecycle and report writing.
-Feature UIs (dust, crop, ...) subclass it and implement the hooks to define
+Feature UIs (dust, negadoctor, ...) subclass it and implement the hooks to define
 what is drawn, what clicking means, the annotation schema and report content.
 
 Usage from a feature debug_ui.py:
@@ -3733,7 +3733,7 @@ class DebugUIBase:
 
     def write_apply_results(self):
         """Hook: write the feature's apply-back results file (applied_results.txt /
-        dust_results.txt / crop_results.txt). Called from _on_close ONLY when the
+        dust_results.txt). Called from _on_close ONLY when the
         close dialog's "apply" checkbox was chosen. No-op by default."""
         pass
 

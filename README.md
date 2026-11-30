@@ -4,7 +4,7 @@ Lua plugins for darktable to automate DSLR film scanning workflow.
 
 ## Features
 
-- **AutoCrop** (`auto_crop/`) — Detect film holder edges and auto-crop scanned frames
+- **AutoNegadoctor** (`auto_negadoctor/`) — Invert color negatives (negadoctor parameters per frame) and crop off the film holder edges
 - **AutoRetouch** (`auto_retouch/`) — Detect dust spots and auto-apply healing brushes
 
 Both use a two-component architecture: Lua plugin (darktable integration) + Python script (image analysis via OpenCV).
@@ -28,7 +28,7 @@ Copy this directory to your darktable Lua scripts directory:
 Enable the scripts in darktable:
 1. Open darktable
 2. Go to **Settings → Lua Scripts**
-3. Enable **AutoCrop** and/or **AutoRetouch**
+3. Enable **AutoNegadoctor** and/or **AutoRetouch**
 
 ### 2. Set Up Python Environment
 
@@ -60,13 +60,13 @@ to `uv run`, which does.
 
 1. Open darktable
 2. Select one or more images in lighttable view
-3. Run the AutoCrop action (via GUI or keyboard shortcut)
+3. Run the AutoNegadoctor or AutoRetouch action (via GUI or keyboard shortcut)
 4. Check the console for export progress and Python processing output
 
 ## Files
 
-- `auto_crop/auto_crop.lua` - AutoCrop darktable Lua plugin
-- `auto_crop/auto_crop.py` - AutoCrop Python image analysis
+- `auto_negadoctor/auto_negadoctor.lua` - AutoNegadoctor darktable Lua plugin
+- `auto_negadoctor/auto_negadoctor.py` - Negative inversion + crop Python analysis
 - `auto_retouch/auto_retouch.lua` - AutoRetouch darktable Lua plugin
 - `auto_retouch/detect_dust.py` - Dust detection Python script
 - `auto_retouch/dust_detection_spec.md` - Dust detection algorithm specification
@@ -78,13 +78,9 @@ to `uv run`, which does.
 ### From darktable GUI
 
 1. Select images in lighttable
-2. Go to **Image → AutoCrop** (or use configured keyboard shortcut)
-3. Images export to `%TEMP%\darktable_autocrop_[timestamp]\`
-4. Python script processes the exported images
-
-### Customization
-
-Edit `process_images.py` to add your custom image processing logic. The script receives the export directory path as an argument.
+2. Run the AutoNegadoctor / AutoRetouch action from the **Image** module (or use the configured keyboard shortcut)
+3. Images are exported to a temp directory and analyzed by the feature's Python script
+4. Review the result in the debug UI; on close, choose whether to apply back to darktable
 
 ## Python Environment
 
@@ -122,7 +118,7 @@ To pull in newer versions of the pinned dependencies, `uv lock --upgrade` first.
 ### Reload Lua script in darktable:
 
 1. Go to **Settings → Lua Scripts**
-2. Disable and re-enable **AutoCrop**
+2. Disable and re-enable the plugin (**AutoNegadoctor** / **AutoRetouch**)
 
 Or restart darktable.
 
@@ -139,7 +135,7 @@ its interpreter by path.
 
 Ensure Python scripts are in the same directory as their Lua plugins:
 ```
-%LOCALAPPDATA%\darktable\lua\ilya\auto_crop\
+%LOCALAPPDATA%\darktable\lua\ilya\auto_negadoctor\
 %LOCALAPPDATA%\darktable\lua\ilya\auto_retouch\
 ```
 

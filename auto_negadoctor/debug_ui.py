@@ -1286,7 +1286,7 @@ class NegadoctorDebugUI(DebugUIBase):
         darktable crop module: the user's crop annotation when present, else the
         auto-detected content border. None when neither yields a valid box.
         The TIFF is exported post-orientation, so these displayed-frame fractions
-        map straight onto the crop module (same basis as auto_crop)."""
+        map straight onto the crop module."""
         W, H = img_dict["width"], img_dict["height"]
         if not W or not H:
             return None

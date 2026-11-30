@@ -50,5 +50,5 @@ a bug (it silently changes detection when the export width changes).
 - auto_negadoctor guards this with `tests/test_resolution_invariance.py`: it
   runs the detectors at width W and an exact 2x copy and asserts the outputs
   scale ~2x. Run it (and extend the analogous pattern) when adding detection
-  logic. NOTE: `auto_crop` and `auto_retouch` predate this convention and may
-  still hold absolute-pixel constants — apply the same rule when touching them.
+  logic. NOTE: `auto_retouch` predates this convention and may still hold
+  absolute-pixel constants — apply the same rule when touching it.

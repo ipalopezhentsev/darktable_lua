@@ -1,7 +1,7 @@
 [project]
 name = "darktable-auto-plugins"
 version = "0.1.0"
-description = "Python analysis backends for the darktable auto_crop / auto_retouch / auto_negadoctor Lua plugins"
+description = "Python analysis backends for the darktable auto_retouch / auto_negadoctor Lua plugins"
 readme = "README.md"
 # Python 3.14 (bumped from 3.13 on 2026-11-29, after the PySide6 port removed the
 # Tk-9 blocker): analysis output verified byte-identical vs 3.13 (negadoctor params

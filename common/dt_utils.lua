@@ -1,9 +1,9 @@
 --[[
 Shared darktable-Lua utilities for the auto_* plugins (auto_negadoctor,
-auto_retouch, auto_crop).
+auto_retouch).
 
 These stateless XMP / binary-blob helpers were copy-pasted (byte-identical, bar a
-stray log line) across all three feature scripts. They are pure Lua
+stray log line) across the feature scripts. They are pure Lua
 (string.pack/unpack, Lua 5.3+) with NO darktable API or feature state, so this
 module is safe to `require` from any plugin and shared once via require's cache.
 

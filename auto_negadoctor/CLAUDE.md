@@ -434,7 +434,7 @@ is unchanged; only the launch point moved.
   analysis; crop = the user's crop annotation else the auto content
   border, normalized [0,1]). Lua reads `close_choices.txt`; if apply, it applies
   per frame: vignette (`apply_lens_in_place`), crop (`apply_crop_new_item`, crop
-  module modversion 3, same 4-float+8-zero encoding as auto_crop — positions are
+  module modversion 3, 4 LE floats + 8 zero bytes — positions are
   post-orientation so orientation is preserved, the flip entry is never touched)
   and negadoctor (`apply_negadoctor_new_item` — ALWAYS a NEW history item), and
   deletes the temp dir if chosen (default keep). **Continuous edit:** re-running on

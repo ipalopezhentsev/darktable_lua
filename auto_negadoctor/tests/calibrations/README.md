@@ -415,7 +415,7 @@ mismatch.
 
 ```sh
 # evaluate the current algorithm (no search) and record a session
-conda run -n autocrop python auto_negadoctor/tests/run_calibration.py \
+uv run python auto_negadoctor/tests/run_calibration.py \
     --config auto_negadoctor/tests/calibrations/configs/inversion_default.json \
     --method none
 

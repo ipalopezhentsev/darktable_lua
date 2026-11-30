@@ -536,7 +536,7 @@ local float_to_le_hex = dtu.float_to_le_hex
 -- (left, top, right, bottom edge positions in [0,1]) + 8 zero bytes (angle +
 -- pad). The crop module runs after flip in the pipe, so these positions are in
 -- the displayed/oriented frame - the same basis as the exported TIFF the crop
--- was measured on (no orientation conversion needed, same as auto_crop).
+-- was measured on (no orientation conversion needed).
 local function create_crop_module_xml(num, params_hex)
   return string.format([[     <rdf:li
       darktable:num="%d"
