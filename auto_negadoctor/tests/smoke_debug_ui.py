@@ -296,10 +296,34 @@ def main():
             coarse = app._effective_print_value("exposure")
             assert abs((coarse - fine) - dbg.PRINT_STEP["exposure"][1]) < 1e-6, \
                 f"coarse wheel step wrong: {fine}->{coarse}"
+            # the slider EXPANDS its row (an inline gap) — it must not cover
+            # the following rows
+            tree = app.item_tree
+            app._show_inline_slider("exposure")
+            iid = app.selected_row_iid()
+            assert tree._gap is not None and tree._gap[1] is app._inline_slider_frame, \
+                "inline slider did not open a row gap"
+            gap_h = tree.visualItemRect(tree._gap[0]).height()
+            assert gap_h >= app._inline_slider_frame.sizeHint().height(), \
+                f"row gap too short ({gap_h}px) — slider would cover rows"
+            assert tree._gap[0].parent() is tree._rows[iid], \
+                "row gap not under the selected row"
+            # the slider's reset button == key C (enabled only while corrected)
+            rb = app._inline_slider_reset
+            assert rb.isEnabled(), "reset button disabled on a corrected param"
+            saved = app.annotations[stem]["print_overrides"]["exposure"]
+            rb.click()
+            assert "exposure" not in app.annotations[stem]["print_overrides"], \
+                "reset button did not clear the correction"
+            assert app._inline_slider_name == "exposure" and not rb.isEnabled(), \
+                "slider not kept open / reset not greyed after reset"
+            app._apply_print_value("exposure", saved)     # restore for below
+            assert rb.isEnabled(), "reset button not re-enabled by an edit"
             # selecting a non-print item hides the slider
             app._select_patch("film_base")
             assert app._inline_slider_name is None, \
                 "inline slider not hidden off a print row"
+            assert tree._gap is None, "row gap left open off a print row"
             # clear the override for later steps
             app._select_patch("exposure")
             app._clear_correction()

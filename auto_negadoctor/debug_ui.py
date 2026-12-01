@@ -2816,10 +2816,12 @@ class NegadoctorDebugUI(DebugUIBase):
         # small margin for spacing around the wheels themselves
         return total + m.top() + m.bottom() + 2 * lay.spacing() + 12
 
-    # --- inline print-param slider (appears under the clicked item-table row) -
+    # --- inline print-param slider (expands the clicked item-table row) -------
     #
-    # A single floating slider is overlaid under the selected print-param row
-    # in the item table. Clicking a print row (or pressing 4/5/6/7) shows it;
+    # A single slider EXPANDS the selected print-param row in the item table
+    # (ItemTable.open_row_gap: the rows below move down, none are covered); a
+    # click anywhere on its groove jumps there (FloatSlider). Clicking a print
+    # row (or pressing 4/5/6/7) shows it;
     # selecting anything else (or another frame) hides it. The slider edits in
     # darktable's display units (percent / plain gamma / EV). FINE/COARSE: drag
     # the handle = coarse (the wide range over a short track), scroll the slider
@@ -2831,7 +2833,7 @@ class NegadoctorDebugUI(DebugUIBase):
     def _ensure_inline_slider(self):
         if getattr(self, "_inline_slider_frame", None) is not None:
             return
-        f = QtWidgets.QFrame(self.item_tree)
+        f = QtWidgets.QFrame(self.item_tree.viewport())
         f.setStyleSheet("QFrame#inlineSlider { background-color: #2d2d2d;"
                         " border: 1px solid #7aa7d0; }")
         f.setObjectName("inlineSlider")
@@ -2846,6 +2848,19 @@ class NegadoctorDebugUI(DebugUIBase):
         tl.addStretch(1)
         self._inline_slider_value = label("", fg="#9fd0ff", font=("Courier", 8, "bold"))
         tl.addWidget(self._inline_slider_value)
+        # same as key C: drop this param's correction (back to the auto value)
+        rb = QtWidgets.QPushButton("reset")
+        rb.setFocusPolicy(Qt.NoFocus)
+        rb.setToolTip("Reset correction (C) — back to the auto value")
+        rb.setStyleSheet(
+            "QPushButton { background-color: #3c3c3c; color: #cfe3f5;"
+            " border: 1px solid #5a5a5a; padding: 0px 6px; font-size: 8pt; }"
+            "QPushButton:hover { background-color: #4a5f78; }"
+            "QPushButton:disabled { color: #6a6a6a; border-color: #444444; }")
+        rb.clicked.connect(self._clear_correction)
+        tl.addSpacing(6)
+        tl.addWidget(rb)
+        self._inline_slider_reset = rb
         fl.addWidget(top)
         sc = FloatSlider(0.0, 1.0, 0.01, command=self._on_inline_slider,
                          on_wheel=self._on_inline_slider_wheel)
@@ -2866,23 +2881,20 @@ class NegadoctorDebugUI(DebugUIBase):
         return ann["print_overrides"].get(name, (img_dict.get("params") or {}).get(name))
 
     def _show_inline_slider(self, name):
-        """Place the slider under the selected print-param row, configured for
-        `name` and positioned at this frame's effective value."""
+        """Expand the selected print-param row with the slider (the rows below
+        move down — nothing is covered), configured for `name` and positioned
+        at this frame's effective value."""
         self._ensure_inline_slider()
         iid = self.selected_row_iid()
         if not iid or not self.item_tree.exists(iid):
             self._hide_inline_slider()
             return
-        bbox = self.item_tree.bbox(iid)
-        if not bbox:                       # row scrolled out of view
-            self._hide_inline_slider()
-            return
-        x, y, w, h = bbox
         val = self._effective_print_value(name)
         if val is None:
             self._hide_inline_slider()
             return
         lo, hi = self._print_display_range(name)
+        newly_opened = name != self._inline_slider_name
         self._inline_slider_name = name
         self._inline_slider_sync = True
         try:
@@ -2894,15 +2906,24 @@ class NegadoctorDebugUI(DebugUIBase):
             self._inline_slider_sync = False
         widget_config(self._inline_slider_label, text=PRINT_LABEL[name])
         widget_config(self._inline_slider_value, text=self._fmt_print(name, val))
-        fr = self._inline_slider_frame
-        fr.setGeometry(0, y + h, max(self.item_tree.width(), 1),
-                       fr.sizeHint().height())
-        fr.show()
-        fr.raise_()
+        self._update_inline_reset(name)
+        # scroll it into view only when it opens on a new param — a settle
+        # rebuild of the same row must not yank the table around mid-edit
+        self.item_tree.open_row_gap(iid, self._inline_slider_frame,
+                                    ensure_visible=newly_opened)
+
+    def _update_inline_reset(self, name):
+        """Enable the slider's reset button only while `name` is corrected."""
+        rb = getattr(self, "_inline_slider_reset", None)
+        if rb is None or not self.images:
+            return
+        stem = self.images[self.current_idx]["stem"]
+        rb.setEnabled(name in self.annotations[stem]["print_overrides"])
 
     def _hide_inline_slider(self):
         if getattr(self, "_inline_slider_frame", None) is not None:
             self._inline_slider_name = None
+            self.item_tree.close_row_gap()
             self._inline_slider_frame.hide()
 
     def _reposition_inline_slider(self):
@@ -2921,6 +2942,7 @@ class NegadoctorDebugUI(DebugUIBase):
         self.selected_patch = name
         if getattr(self, "_inline_slider_value", None) is not None:
             widget_config(self._inline_slider_value, text=self._fmt_print(name, val))
+            self._update_inline_reset(name)
         if name == "offset":
             # sign(offset) drives the shadows-wheel orientation — re-sync so the
             # wheel adapts when the slider crosses zero.

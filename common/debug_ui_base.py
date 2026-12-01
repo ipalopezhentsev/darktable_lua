@@ -583,6 +583,31 @@ class FloatSlider(QtWidgets.QSlider):
         if self._command is not None:
             self._command(self.get())
 
+    def mousePressEvent(self, e):
+        """Left click on the groove JUMPS the handle to the click (Qt's default
+        only pages one step toward it); the press then continues as a drag of
+        the handle that is now under the pointer."""
+        if e.button() == Qt.LeftButton:
+            opt = QtWidgets.QStyleOptionSlider()
+            self.initStyleOption(opt)
+            st = self.style()
+            handle = st.subControlRect(QtWidgets.QStyle.CC_Slider, opt,
+                                       QtWidgets.QStyle.SC_SliderHandle, self)
+            pos = e.position().toPoint()
+            if not handle.contains(pos):
+                groove = st.subControlRect(QtWidgets.QStyle.CC_Slider, opt,
+                                           QtWidgets.QStyle.SC_SliderGroove, self)
+                if self.orientation() == Qt.Horizontal:
+                    span = groove.width() - handle.width()
+                    p = pos.x() - groove.x() - handle.width() // 2
+                else:
+                    span = groove.height() - handle.height()
+                    p = pos.y() - groove.y() - handle.height() // 2
+                self.setValue(QtWidgets.QStyle.sliderValueFromPosition(
+                    self.minimum(), self.maximum(), max(0, min(p, span)),
+                    max(1, span), opt.upsideDown))
+        super().mousePressEvent(e)
+
     def wheelEvent(self, e):
         if self._on_wheel is None:
             return super().wheelEvent(e)
@@ -1299,7 +1324,10 @@ class ItemTable(QtWidgets.QTreeWidget):
         self.setColumnCount(len(cols))
         self.setHeaderLabels([headers[c] for c in cols])
         self.setRootIsDecorated(False)
-        self.setUniformRowHeights(True)
+        self.setIndentation(0)          # flat table; a row gap is a child row
+        # not uniform: an expanded row gap (open_row_gap) is taller than a row
+        self.setUniformRowHeights(False)
+        self._gap = None                # (spacer item, widget) of the open gap
         self.setAlternatingRowColors(True)
         self.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
         self.setAllColumnsShowFocus(True)
@@ -1332,6 +1360,10 @@ class ItemTable(QtWidgets.QTreeWidget):
             self._tag_bg[tag] = background
 
     def clear_rows(self):
+        # the gap widget is NOT an item widget, so clear() leaves it alive (and
+        # visible — hiding it would drop a mouse grab mid-drag); the caller
+        # re-opens the gap on the rebuilt row or closes it.
+        self._gap = None
         self.clear()
         self._rows = {}
         self._sort_desc = {}
@@ -1401,6 +1433,70 @@ class ItemTable(QtWidgets.QTreeWidget):
 
     def clear_selected(self):
         self.clearSelection()
+
+    # --- row gap: an inline editor that EXPANDS a row (pushes the rows below
+    # down) instead of floating over them. An empty, non-selectable child row
+    # of the widget's height is added under `iid` and the widget (a child of
+    # the viewport, never an item widget — so row rebuilds don't destroy it) is
+    # kept on top of that spacer through scrolling / sorting / resizing.
+
+    def open_row_gap(self, iid, widget, ensure_visible=False):
+        """Expand row `iid` with `widget` under it (moves an open gap)."""
+        self.close_row_gap(hide=False)
+        item = self._rows.get(iid)
+        if item is None:
+            widget.hide()
+            return False
+        if widget.parent() is not self.viewport():
+            widget.setParent(self.viewport())
+        gap = QtWidgets.QTreeWidgetItem()
+        gap.setFlags(Qt.NoItemFlags)
+        h = max(widget.sizeHint().height(), widget.minimumHeight(), 1)
+        for c in range(self.columnCount()):   # row height = max over columns
+            gap.setSizeHint(c, QtCore.QSize(1, h))
+        item.addChild(gap)
+        gap.setFirstColumnSpanned(True)
+        item.setExpanded(True)
+        self._gap = (gap, widget)
+        if ensure_visible:
+            self.scrollToItem(gap)
+        self._place_gap()
+        QtCore.QTimer.singleShot(0, self._place_gap)   # after the relayout
+        return True
+
+    def close_row_gap(self, hide=True):
+        if self._gap is not None:
+            gap, widget = self._gap
+            self._gap = None
+            parent = gap.parent()
+            if parent is not None:
+                parent.removeChild(gap)
+            if hide:
+                widget.hide()
+
+    def _place_gap(self):
+        if self._gap is None:
+            return
+        gap, widget = self._gap
+        r = self.visualItemRect(gap)
+        if not r.isValid() or r.height() <= 0:
+            widget.hide()
+            return
+        widget.setGeometry(0, r.y(), max(self.viewport().width(), 1), r.height())
+        widget.show()
+        widget.raise_()
+
+    def updateGeometries(self):
+        super().updateGeometries()
+        self._place_gap()
+
+    def scrollContentsBy(self, dx, dy):
+        super().scrollContentsBy(dx, dy)
+        self._place_gap()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._place_gap()
 
     def _on_header_clicked(self, col):
         cid = self._col_ids[col]
