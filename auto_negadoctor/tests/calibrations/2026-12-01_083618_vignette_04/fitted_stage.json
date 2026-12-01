@@ -1,0 +1,50 @@
+{
+  "_meta": {
+    "stage": "vignette",
+    "session": "2026-12-01_083618_vignette_04",
+    "created": "2026-12-01T08:36:01",
+    "rolls": [
+      "2506-1",
+      "2510-11-1",
+      "2511-12-1",
+      "2512-2601-1"
+    ],
+    "objective": {
+      "initial": 0.00675,
+      "final": 0.00675
+    },
+    "fitted": [
+      "BORDER_DARK_THR",
+      "BORDER_PAD_FRAC",
+      "VIG_BINS",
+      "VIG_DOWNSAMPLE_FRAC",
+      "VIG_INSET_FRAC",
+      "VIG_MIN_BIN_SAMPLES",
+      "VIG_MIN_STRENGTH",
+      "VIG_PEAK_CENTER_FRAC",
+      "VIG_PROFILE_PCT",
+      "VIG_TAIL_CUT_REL",
+      "VIG_TAIL_JUMP_MAX"
+    ],
+    "comment": "retrain chain 01Dec2026, step 1 (vignette) on default_nn_base_nn_crop_and_nn_direct_inversion: check",
+    "base_preset": "default_nn_base_nn_crop_and_nn_direct_inversion",
+    "upstream": {}
+  },
+  "holder_mask": {
+    "BORDER_DARK_THR": 0.02,
+    "BORDER_PAD_FRAC": 0.004
+  },
+  "envelope": {
+    "VIG_DOWNSAMPLE_FRAC": 0.003625,
+    "VIG_INSET_FRAC": 0.007125000000000001,
+    "VIG_BINS": 22,
+    "VIG_PROFILE_PCT": 98.77734375,
+    "VIG_MIN_BIN_SAMPLES": 25
+  },
+  "profile": {
+    "VIG_MIN_STRENGTH": 0.02,
+    "VIG_PEAK_CENTER_FRAC": 0.15,
+    "VIG_TAIL_CUT_REL": 0.97,
+    "VIG_TAIL_JUMP_MAX": 1.5
+  }
+}

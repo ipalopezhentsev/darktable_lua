@@ -1,0 +1,20 @@
+{
+  "stem": "DSC_0021",
+  "patch_corrections": {},
+  "print_overrides": {
+    "black": {
+      "applied": 0.04302622506175524,
+      "corrected": -0.013000000000000001
+    },
+    "exposure": {
+      "applied": 1.4667345824509415,
+      "corrected": 1.5691681957935015
+    },
+    "gamma": {
+      "applied": 5.060491100440173,
+      "corrected": 4.02
+    }
+  },
+  "wb_overrides": {},
+  "patch_notes": {}
+}

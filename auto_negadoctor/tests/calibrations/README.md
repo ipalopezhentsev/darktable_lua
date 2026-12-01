@@ -9,19 +9,68 @@ Run with [`../run_calibration.py`](../run_calibration.py). The ground-truth
 annotations it fits to live unchanged in
 [`../fixtures/rolls/<roll_id>/`](../fixtures/rolls/README.md).
 
-## The three KINDS and their metrics (algorithm-independent)
+## The four KINDS and their metrics (algorithm-independent)
 
-Crop, the inversion look, and vignette are independent problems with
+Vignette, film base, crop and the inversion look are independent problems with
 incomparable metrics, so each is a **separate kind** with its own session folder
 and its own history index (`INDEX_<kind>.md`). They are never mixed in one table.
+They are listed in pipeline order, which is also the tuning order: each stage
+runs on the previous one's output.
 
 | kind | metric (lower = closer) | hard constraint |
 |------|-------------------------|-----------------|
 | `vignette` | per roll: did `fit_vignette_profile` produce a **valid** fit? + its **residual**. objective = `(#rolls rejected)·1e6 + median residual`. | every selected roll must yield a non-rejected fit. |
+| `film_base` | per roll: worst-channel **density error** of the chosen global film base vs the roll's **approved** base (your global-base override in the inversion GT session, else that session's stored winner), re-measured under the current vignette. objective = Σ over rolls of the error beyond `tolerances.base_tol_d` (default 0.02 D) — **0 when every roll is right**. Guide: `auto_negadoctor/docs/calibration_film_base.md`. | — (a wrong roll costs its full error) |
+| `film_base_nn` | the `film_base` metric (worst-channel density error vs your approved base; right within `base_tol_d`) of a **trained NN film base** (spec 10) — the base COLOUR picked from every frame's colours, no rectangle search — next to the base preset's analytical film base on the same rolls. With `cross_validate` every roll is scored by a model trained WITHOUT it → an ADOPT / DON'T verdict. Also reads `fixtures/film_base_rolls/`. | — ; ADOPT needs no newly wrong roll and fewer wrong rolls (or as few with no larger error). |
 | `crop` | **total over-trim** = Σ over annotated frames of the *fraction of frame area* of content the detected crop removed **inside** the user's hand-drawn rect. Per-edge over-trim reported as a fraction of the edge dimension — **never pixels**. | **containment** (configurable, see below): the detected crop must not extend outside the user rect. |
+| `crop_nn` | the `crop` metric (over-trim + W·under-trim, frame-area fractions; W = `tolerances.containment_weight`, default 5) of a **trained NN crop** (spec 08), next to the base preset's analytical crop on the same frames. With `cross_validate` every frame is scored by a model trained WITHOUT its roll → an ADOPT / DON'T verdict. | — (soft containment via W); ADOPT needs a win on ≥¾ held-out rolls and in total. |
 | `inversion` | median **histogram EMD** between the algorithm's render and the user's GT-param render over the content crop — `nega_model.histogram_distance`, a pure *picture-vs-picture* comparison (luma/color/highlight), **independent of how the params were derived**. `luma`/`color`/`hi999` also reported. | rendered hard-clip fraction ≤ `tolerances.clip_max_frac` (else `+1e6` per clipping frame). |
-
 | `inversion_nn` | the SAME picture metric + pixels as `inversion`, scored on the **NN-corrected** render (spec 07). With `cross_validate` every frame is scored by a model trained WITHOUT its roll, next to the analytical result on the same frames → an ADOPT / DON'T verdict. | same clip constraint; ADOPT needs a win on ≥¾ held-out rolls and 0 new clipping frames. |
+| `inversion_nn_direct` | the SAME picture metric + pixels as `inversion`, scored on the render of a **direct NN** (spec 09) — params predicted from the negative + film base + crop alone, the analytical inversion unused. With `cross_validate` every frame is scored by a model trained WITHOUT its roll, next to the base preset's analytical inversion (and the "prior only" single best setting) on the same frames → an ADOPT / DON'T verdict. | same clip constraint; ADOPT needs a win on ≥¾ held-out rolls and 0 new clipping frames. |
+
+**Untouched = approved.** In a session saved with Ground truth → "Save as
+ground-truth roll…" (`gt_session.json`), a frame you didn't edit counts as
+correct as shown, for each kind the session says you reviewed:
+- crop → the stored auto crop;
+- look → the stored settings;
+- film base → the session's base.
+
+Every ground-truth roll is in this format since 2026-12-01 (the older ones were
+converted with identical ground truth). A folder without the file keeps the
+explicit-only meaning. See [`../fixtures/rolls/README.md`](../fixtures/rolls/README.md).
+
+**Film-base-only rolls.** `film_base` and `film_base_nn` calibrate on the
+annotated rolls PLUS `../fixtures/film_base_rolls/<roll>/`: rolls whose film base
+you approved (override, or a session where you tuned the look) but whose crops /
+look aren't marked. Every other kind sees only `../fixtures/rolls/` (the adapter's
+`discover_rolls_for(kind)`; the manager's roll list follows the kind).
+
+`film_base_nn` is a TRAINER kind of the **film_base stage**: `<session>/model/`
+(numpy weights) + a `fitted_stage.json` = the base preset's film_base stage with
+`FILM_BASE_NN_MODEL` pointing at the session; Adopt copies the model to
+`../../presets/stages/film_base/<name>/`. Methods `train` (+ cross-validate / cv
+final fit) and `evaluate` (no torch). Configs `film_base_nn_cv`,
+`film_base_nn_evaluate`. Guide: `auto_negadoctor/docs/calibration_film_base_nn.md`.
+First session (2026-12-01, 8 rolls): wrong rolls 1 → 0 (2410-1: 0.198 → 0.009 D),
+median error 0.0045 → 0.0041 D, ADOPT. Retrain `crop_nn` and `inversion_nn_direct`
+after adopting it: they read the film base.
+
+`crop_nn` is a TRAINER kind of the **crop stage**: it writes `<session>/model/`
+(numpy weights — darktable needs no torch) and a `fitted_stage.json` = the base
+preset's crop stage with `CROP_NN_MODEL` pointing at the session; the manager's
+Results → *Adopt as stage preset…* copies the model to
+`../../presets/stages/crop/<name>/` and points the stage at it. Methods `train`
+(+ cross-validate / cv final fit) and `evaluate`. Configs `crop_nn_cv`,
+`crop_nn_evaluate`. Guide: `auto_negadoctor/docs/calibration_crop_nn.md`.
+
+`inversion_nn_direct` is the same kind of TRAINER for the **inversion stage**:
+`<session>/model/` (numpy weights) + a `fitted_stage.json` = the base preset's
+inversion stage with `INVERSION_NN_MODEL` pointing at the session; Adopt copies
+the model to `../../presets/stages/inversion/<name>/`. Methods `train`
+(+ cross-validate / cv final fit) and `evaluate` (no torch). Configs
+`inversion_nn_direct_cv`, `inversion_nn_direct_evaluate`. Guide:
+`auto_negadoctor/docs/calibration_inversion_nn_direct.md`. First session
+(2026-11-30): held-out 0.0488 → 0.0376, ADOPT.
 
 `inversion_nn` is a TRAINER kind: instead of fitted constants it writes a trained
 model to `<session>/model/` (adopt = copy it to `auto_negadoctor/presets/<name>/`).
@@ -334,6 +383,30 @@ its rolls, so it is roughly K× a normal fit — narrow `fit.params` and/or use
 `*_<kind>_cv_<NN>/` folder (see below) and appended to `INDEX_<kind>.md` with a
 `loro(<inner method>)` method cell and a `held-out base->cand [VERDICT]` headline.
 
+## `retrain_chain` — a PIPELINE kind
+
+[`../retrain_chain.py`](../retrain_chain.py) is the kind `retrain_chain` (config
+`configs/retrain_chain.json`; the manager shows it in a group of its own above
+the stages, its parameters as dropdowns). It runs the NN pipeline's sessions in
+order, each on the preset the step before produced:
+
+1. a vignette check (`vignette_default`, method none — re-fit only when a roll
+   is rejected);
+2. `film_base_nn_cv`;
+3. `crop_nn_cv_nn_base`;
+4. `inversion_nn_direct_cv_nn_base`.
+
+Each winning step is adopted (stage preset `<prefix>_<tag>` + preset
+`chain_<tag>_<n>_<step>`, the last one `chain_<tag>`). The step sessions are
+ordinary session folders here. The chain records one of its own,
+`<date>_retrain_chain_NN/`: config.json (incl. what it resolved: base, tag, step
+configs), results.json, report.md (one row per step: config, base, sessions,
+verdict, action), chain.log; plus a row in `INDEX_retrain_chain.md`. Parameters
+(`fit`): method run / plan, base_preset ("" = darktable's active preset), tag,
+start_at / stop_after, activate (0/1), `<step>_config`. (`chains/` holds the
+summary of one earlier run, from before the chain recorded sessions.) Walkthrough:
+[`../../docs/adding_a_gt_roll.md`](../../docs/adding_a_gt_roll.md).
+
 ## Session folder layout
 
 ```
@@ -341,7 +414,9 @@ calibrations/
     INDEX_crop.md  INDEX_inversion.md  INDEX_vignette.md   # per-kind leaderboards
     configs/{crop,inversion,vignette}_default.json         # copy + edit per session
     <YYYY-MM-DD_HHMMSS>_<kind>_<NN>/
-        config.json        # INPUTS: kind, rolls, metric, git_commit, fit{...}
+        config.json        # INPUTS: kind, rolls, metric, git_commit, fit{...},
+                           #   base_preset + base_stages (what it ran ON TOP OF —
+                           #   fit.base_preset / --base-preset, default `default`)
         results.json       # OUTPUTS: wall_seconds (+ per-roll prep), trial_count,
                            #   objective init->final, trace (convergence: per-
                            #   method, the best-so-far curve, + cycles/
@@ -351,8 +426,12 @@ calibrations/
                            #   tables, worst-frames list
         fitted_params.json # RECORD-ONLY best constants — adopt by hand into
                            #   auto_negadoctor.py (git stays the source of truth)
-        fitted_preset.json # complete DROP-IN preset = DEFAULT_TUNING + fitted{};
-                           #   adopt = cp it into ../../presets/<name>.json
+        fitted_preset.json # complete DROP-IN preset = base preset + fitted{}
+        fitted_stage.json  # (stage kinds + film_base_nn / crop_nn / inversion_nn_direct) ONLY the calibrated stage + _meta
+                           #   provenance incl. the upstream stages it saw; adopt
+                           #   = manager Results -> "Adopt as stage preset…", or
+                           #   cp into ../../presets/stages/<kind>/<name>.json
+                           #   (see ../../presets/README.md "Staged presets")
     <YYYY-MM-DD_HHMMSS>_<kind>_cv_<NN>/                    # a --cross-validate run
         config.json        # as above, with fit.cross_validate / fit.cv_final_fit
         results.json       # folds[], stability[], verdict, mean held-out base/cand,

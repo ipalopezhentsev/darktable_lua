@@ -1,0 +1,30 @@
+{
+  "_meta": {
+    "stage": "vignette",
+    "created": "2026-11-30",
+    "migrated_from": [
+      "presets/default.json",
+      "presets/default_calib_on_two.json",
+      "presets/default_calib_on_two_pca.json",
+      "presets/default_better_crop_and_inversion.json"
+    ],
+    "note": "split out of the original single-file preset(s) on 2026-11-30; the calibration it came from (rolls, upstream stages) was not recorded"
+  },
+  "holder_mask": {
+    "BORDER_DARK_THR": 0.02,
+    "BORDER_PAD_FRAC": 0.004
+  },
+  "envelope": {
+    "VIG_DOWNSAMPLE_FRAC": 0.003625,
+    "VIG_INSET_FRAC": 0.007125000000000001,
+    "VIG_BINS": 22,
+    "VIG_PROFILE_PCT": 98.77734375,
+    "VIG_MIN_BIN_SAMPLES": 25
+  },
+  "profile": {
+    "VIG_MIN_STRENGTH": 0.02,
+    "VIG_PEAK_CENTER_FRAC": 0.15,
+    "VIG_TAIL_CUT_REL": 0.97,
+    "VIG_TAIL_JUMP_MAX": 1.5
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "kind": "film_base_nn",
+  "rolls": [],
+  "comment": "NN film base (the swept default regime: hidden 16, 5 members, mode radius 0.01 D, bias on): leave-one-roll-out verdict vs the analytical film base + the final model trained on all rolls.",
+  "fit": {
+    "method": "train",
+    "cross_validate": true,
+    "cv_final_fit": true,
+    "base_preset": "default_nn_crop_and_nn_direct_inversion",
+    "hidden": "16",
+    "ensemble": 5,
+    "mode_radius": 0.01,
+    "bias": 1
+  }
+}

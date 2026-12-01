@@ -1,0 +1,39 @@
+{
+  "_meta": {
+    "stage": "film_base",
+    "session": "2026-11-30_123633_film_base_03",
+    "created": "2026-11-30T12:36:20",
+    "rolls": [
+      "2512-2601-1"
+    ],
+    "objective": {
+      "initial": 0.0,
+      "final": 0.0
+    },
+    "fitted": [],
+    "comment": "staged-preset provenance check",
+    "base_preset": "default_better_crop_and_inversion",
+    "upstream": {
+      "vignette": {
+        "name": "default",
+        "digest": "466d5e4e3f14b1d4"
+      }
+    }
+  },
+  "mask": {
+    "BASE_GB_TOL": 1.05,
+    "BASE_MIN_LUMA": 0.04,
+    "BASE_MIN_RG_RATIO": 1.2,
+    "BASE_UNIFORMITY_MAX": 0.05,
+    "BASE_WIN_FRAC": 0.016,
+    "CLIP_FRAC_MAX": 0.02
+  },
+  "rectangle": {
+    "BASE_SCAN_STRIDE_FRAC": 0.004,
+    "BASE_MASK_SOLID_FRAC": 0.7,
+    "BASE_REL_DENSITY_TOL": 0.1
+  },
+  "roll": {
+    "BASE_AREA_MIN_FRAC": 0.008
+  }
+}

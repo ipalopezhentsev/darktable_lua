@@ -104,9 +104,12 @@ local function parse_nega_results(results_file_path)
       end
     elseif status == "VIGNETTE" then
       local lens_params = rest:match("|params=([%w%+/=]+)$")
+      -- plain-hex copy of the same blob (newer results only): apply patches each
+      -- image's own EXIF lens identity into it (lens_params_for_image)
+      local params_hex = rest:match("|params_hex=(%x+)|")
       local strength = rest:match("strength=([%d%.%-]+)")
       if lens_params then
-        vignette = { params = lens_params, strength = strength }
+        vignette = { params = lens_params, params_hex = params_hex, strength = strength }
         dlog.msg(dlog.info, "parse_nega_results",
           "Vignette correction found, strength=" .. tostring(strength))
       end
@@ -657,10 +660,68 @@ local function apply_crop_new_item(image, crop)
   return true, nil
 end
 
--- Helper: Create lens module XML entry (modversion 10; params blob built by
--- Python: lensfun template for the user's rig with the fitted manual
--- vignette and the lensfun vignetting flag cleared)
-local function create_lens_module_xml(num, params_gz)
+-- Byte offsets of the lens-identity fields in darktable's lens-module params
+-- (dt_iop_lens_params_t, modversion 10, 356 bytes): the floats crop factor /
+-- focal length / aperture / focus distance and the two char[128] lensfun search
+-- strings. Everything else in the blob (method, modify flags, fine-tunes, the
+-- fitted manual vignette) comes from Python's template.
+local LENS_PARAMS_BYTES = 356
+local LENS_OFF_CROP, LENS_OFF_FOCAL, LENS_OFF_APERTURE, LENS_OFF_DISTANCE = 16, 20, 24, 28
+local LENS_OFF_CAMERA, LENS_OFF_LENS, LENS_NAME_BYTES = 36, 164, 128
+
+-- Overwrite the bytes at `byte_off` of a hex blob with `patch_hex`.
+local function hex_patch(hex, byte_off, patch_hex)
+  local s = byte_off * 2
+  return hex:sub(1, s) .. patch_hex .. hex:sub(s + #patch_hex + 1)
+end
+
+-- A NUL-padded C string of `size` bytes, as hex.
+local function cstring_hex(str, size)
+  str = str:sub(1, size - 1)
+  local h = str:gsub(".", function(c) return string.format("%02x", c:byte()) end)
+  return h .. string.rep("00", size - #str)
+end
+
+-- darktable's _lens_sanitize (lens.cc): cut an EXIF lens name at the first
+-- " or " / " (" — exiv2 lists ambiguous lens IDs as "A or B" — before lensfun
+-- searches for it.
+local function sanitize_lens_name(name)
+  local cut = #name + 1
+  for i, pat in ipairs({ " or ", " (" }) do
+    local pos = name:find(pat, 1, true)
+    if pos and pos > 1 and pos < cut then cut = pos end
+  end
+  return name:sub(1, cut - 1)
+end
+
+-- The roll's lens-module params for ONE image: Python's plain-hex template (with
+-- the fitted manual vignette) with the lens IDENTITY taken from this image's own
+-- EXIF, the same way darktable's lens module fills its defaults (reload_defaults:
+-- camera = EXIF model, lens = sanitized EXIF lens, focal/aperture/crop from EXIF,
+-- focus distance 1000 when unknown) — lensfun then resolves both names. Returns
+-- nil (caller falls back to the template blob) when there is no hex template
+-- (results from an older run) or the image has no camera/lens EXIF.
+local function lens_params_for_image(template_hex, image)
+  if not template_hex or #template_hex ~= 2 * LENS_PARAMS_BYTES then return nil end
+  local model = image.exif_model or ""
+  local lens = sanitize_lens_name(image.exif_lens or "")
+  if model == "" or lens == "" then return nil end
+  local hex = template_hex
+  hex = hex_patch(hex, LENS_OFF_CAMERA, cstring_hex(model, LENS_NAME_BYTES))
+  hex = hex_patch(hex, LENS_OFF_LENS, cstring_hex(lens, LENS_NAME_BYTES))
+  local focal, aperture = image.exif_focal_length or 0, image.exif_aperture or 0
+  local distance, crop = image.exif_focus_distance or 0, image.exif_crop or 0
+  if focal > 0 then hex = hex_patch(hex, LENS_OFF_FOCAL, float_to_le_hex(focal)) end
+  if aperture > 0 then hex = hex_patch(hex, LENS_OFF_APERTURE, float_to_le_hex(aperture)) end
+  hex = hex_patch(hex, LENS_OFF_DISTANCE, float_to_le_hex(distance > 0 and distance or 1000.0))
+  if crop > 0 then hex = hex_patch(hex, LENS_OFF_CROP, float_to_le_hex(crop)) end
+  return hex
+end
+
+-- Helper: Create lens module XML entry (modversion 10). `params` is either the
+-- per-image plain-hex blob (lens_params_for_image) or Python's gz template blob;
+-- darktable reads both encodings.
+local function create_lens_module_xml(num, params)
   return string.format([[     <rdf:li
       darktable:num="%d"
       darktable:operation="lens"
@@ -672,16 +733,26 @@ local function create_lens_module_xml(num, params_gz)
       darktable:multi_priority="0"
       darktable:blendop_version="14"
       darktable:blendop_params="gz11eJxjYIAACQYYOOHEgAZY0QWAgBGLGANDgz0Ej1Q+dcF/IADRAGpyHQU="/>]],
-    num, params_gz)
+    num, params)
 end
 
--- Apply the roll's lens-module entry (vignette correction) to an image's
--- XMP. If an ENABLED lens entry exists it is left untouched (user-managed -
--- the export was then already corrected and the Python-side estimate is
--- near zero, so no double correction). A disabled entry gets its params
--- replaced and re-enabled; otherwise a new entry is inserted.
+-- Apply the roll's lens-module entry (vignette correction) to an image's XMP.
+-- `vignette` is parse_nega_results' table: the per-image params are built from
+-- its plain-hex template + this image's EXIF lens identity
+-- (lens_params_for_image), falling back to the gz template blob for results
+-- written by an older run.
+--   * Frame already INVERTED (active negadoctor): the analysis export had the
+--     lens module DISABLED (clean continuous-edit export), so the fitted
+--     vignette is ours to write: a NEW lens history entry on top, like the
+--     crop/negadoctor ones. This also replaces a stale entry from an earlier
+--     run (e.g. one carrying another lens's identity).
+--   * Not inverted yet, ENABLED lens entry: left untouched (user-managed - the
+--     export was already corrected by it, so the estimate is ~0; no double
+--     correction).
+--   * Otherwise a disabled entry gets its params replaced and re-enabled, or a
+--     new entry is inserted.
 -- Returns "applied", "kept" or false, error_msg.
-local function apply_lens_in_place(image, params_gz)
+local function apply_lens_in_place(image, vignette)
   local outcome = nil
   local success, error_msg = pcall(function()
     local xmp_content, xmp_path = read_xmp(image)
@@ -691,6 +762,31 @@ local function apply_lens_in_place(image, params_gz)
     if not xmp_content then
       error("XMP sidecar does not exist yet for " .. image.filename ..
             " - open the image once in darkroom so darktable creates it")
+    end
+
+    local params = lens_params_for_image(vignette.params_hex, image)
+    if params then
+      dlog.msg(dlog.info, "apply_lens_in_place", string.format(
+        "%s: lens from EXIF: camera='%s' lens='%s' focal=%s f/%s",
+        image.filename, tostring(image.exif_model), tostring(image.exif_lens),
+        tostring(image.exif_focal_length), tostring(image.exif_aperture)))
+    else
+      params = vignette.params
+      dlog.msg(dlog.warn, "apply_lens_in_place", image.filename ..
+        ": no EXIF lens identity or no hex template (old results) - using the" ..
+        " template's camera/lens")
+    end
+
+    if has_enabled_module(xmp_content, "negadoctor") then
+      local new_num
+      xmp_content, new_num = insert_history_entry(xmp_content, function(num)
+        return create_lens_module_xml(num, params)
+      end)
+      dlog.msg(dlog.info, "apply_lens_in_place", string.format(
+        "Inverted frame: inserted new lens entry at num=%d", new_num))
+      finalize_xmp(image, xmp_path, xmp_content, "apply_lens_in_place")
+      outcome = "applied"
+      return
     end
 
     local existing = nil
@@ -712,7 +808,7 @@ local function apply_lens_in_place(image, params_gz)
     if existing then
       local new_entry = existing.text
         :gsub('darktable:params="[^"]*"',
-              'darktable:params="' .. params_gz .. '"')
+              'darktable:params="' .. params .. '"')
         :gsub('darktable:enabled="%d"', 'darktable:enabled="1"')
       xmp_content = xmp_content:sub(1, existing.s - 1) .. new_entry ..
                     xmp_content:sub(existing.e + 1)
@@ -723,21 +819,12 @@ local function apply_lens_in_place(image, params_gz)
       dlog.msg(dlog.info, "apply_lens_in_place",
         string.format("Replaced existing lens entry num=%d", existing.num))
     else
-      local scanned_max = find_max_history_num(xmp_content)
-      local new_history_num = math.max(scanned_max, current_history_end - 1) + 1
-      local new_history_end = new_history_num + 1
-      local module_xml = create_lens_module_xml(new_history_num, params_gz)
-      local before_seq_end = xmp_content:find("</rdf:Seq>%s*</darktable:history>")
-      if not before_seq_end then
-        error("Could not find history sequence end tag in XMP")
-      end
-      xmp_content = xmp_content:sub(1, before_seq_end - 1) .. "\n" ..
-                    module_xml .. "\n" ..
-                    xmp_content:sub(before_seq_end)
-      xmp_content = xmp_content:gsub('darktable:history_end="%d+"',
-        string.format('darktable:history_end="%d"', new_history_end))
+      local new_num
+      xmp_content, new_num = insert_history_entry(xmp_content, function(num)
+        return create_lens_module_xml(num, params)
+      end)
       dlog.msg(dlog.info, "apply_lens_in_place",
-        string.format("Inserted lens entry at num=%d", new_history_num))
+        string.format("Inserted lens entry at num=%d", new_num))
     end
 
     finalize_xmp(image, xmp_path, xmp_content, "apply_lens_in_place")
@@ -990,12 +1077,20 @@ local function export_and_detect(images, debug_ui_mode, annotate_apply)
     local function fmt_float(val)
       return (string.format("%.6f", val or 0):gsub(",", "."))
     end
+    -- free-text EXIF (camera/lens names) must not break the |-separated line
+    local function fmt_text(val)
+      return ((val or ""):gsub("[|\r\n]", " "))
+    end
     for safe_name, image in pairs(filename_to_image) do
-      ef:write(string.format("%s|exposure=%s|aperture=%s|iso=%s\n",
+      -- camera/lens/focal are rig provenance for the session (strings last)
+      ef:write(string.format("%s|exposure=%s|aperture=%s|iso=%s|focal=%s|camera=%s|lens=%s\n",
         safe_name,
         fmt_float(image.exif_exposure),
         fmt_float(image.exif_aperture),
-        fmt_float(image.exif_iso)))
+        fmt_float(image.exif_iso),
+        fmt_float(image.exif_focal_length),
+        fmt_text(image.exif_model),
+        fmt_text(image.exif_lens)))
     end
     ef:close()
   else
@@ -1204,7 +1299,7 @@ local function export_and_edit()
         -- vignette (lens) first - it precedes negadoctor in the pipe, and the
         -- negadoctor params assume vignette-corrected input.
         if vignette and vignette.params then
-          local lens_outcome, lens_err = apply_lens_in_place(original_image, vignette.params)
+          local lens_outcome, lens_err = apply_lens_in_place(original_image, vignette)
           if lens_outcome == "applied" then
             stats.lens_applied = stats.lens_applied + 1
           elseif lens_outcome == "kept" then
@@ -1335,7 +1430,7 @@ local function export_apply_from_folder()
 
         -- vignette (lens) first - it precedes negadoctor in the pipe.
         if vignette and vignette.params then
-          local lens_outcome, lens_err = apply_lens_in_place(original_image, vignette.params)
+          local lens_outcome, lens_err = apply_lens_in_place(original_image, vignette)
           if lens_outcome == "applied" then
             stats.lens_applied = stats.lens_applied + 1
           elseif lens_outcome == "kept" then

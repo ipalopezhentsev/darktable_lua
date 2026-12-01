@@ -1,0 +1,29 @@
+{
+  "_meta": {
+    "stage": "film_base",
+    "created": "2026-11-30",
+    "migrated_from": [
+      "presets/default.json",
+      "presets/default_calib_on_two.json",
+      "presets/default_calib_on_two_pca.json",
+      "presets/default_better_crop_and_inversion.json"
+    ],
+    "note": "split out of the original single-file preset(s) on 2026-11-30; the calibration it came from (rolls, upstream stages) was not recorded"
+  },
+  "mask": {
+    "BASE_GB_TOL": 1.05,
+    "BASE_MIN_LUMA": 0.04,
+    "BASE_MIN_RG_RATIO": 1.2,
+    "BASE_UNIFORMITY_MAX": 0.05,
+    "BASE_WIN_FRAC": 0.016,
+    "CLIP_FRAC_MAX": 0.02
+  },
+  "rectangle": {
+    "BASE_SCAN_STRIDE_FRAC": 0.004,
+    "BASE_MASK_SOLID_FRAC": 0.7,
+    "BASE_REL_DENSITY_TOL": 0.1
+  },
+  "roll": {
+    "BASE_AREA_MIN_FRAC": 0.008
+  }
+}

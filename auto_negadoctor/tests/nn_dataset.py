@@ -68,13 +68,24 @@ def _preset_label(preset):
 def _cache_key(roll, preset):
     h = hashlib.sha256()
     h.update(f"ds{DATASET_VERSION}|feat{nn_model.FEATURE_VERSION}".encode())
-    h.update(Path(an._tuning.preset_path(preset)).read_bytes())
+    # the preset's RESOLVED values (a staged preset's file only names its stage
+    # presets — hashing the file would miss an edit to one of them) + the NN
+    # crop model its crop stage may use (weights by content)
+    cfg = an._tuning.load(preset)
+    h.update(json.dumps(an._tuning.to_mapping(cfg), sort_keys=True).encode())
+    if cfg.CROP_NN_MODEL:
+        import crop_nn
+        md = crop_nn.resolve_model_dir(cfg.CROP_NN_MODEL)
+        for f in (crop_nn.META_FILE, crop_nn.WEIGHTS_FILE):
+            h.update((md / f).read_bytes())
     for f in roll["fixtures"]:
         h.update(str(f.relative_to(roll["dir"])).encode())
         h.update(f.read_bytes())
         dbg = f.parent / f.name.replace("_annotations.json", "_debug_nega.json")
         if dbg.is_file():
             h.update(dbg.read_bytes())
+    # saved sessions approve untouched frames' auto look (gt_session.json)
+    h.update(rqt.gt_manifest_digest(roll["fixtures"]).encode())
     for p in roll["images"]:
         st = Path(p).stat()
         h.update(f"{Path(p).name}|{st.st_size}|{int(st.st_mtime)}".encode())

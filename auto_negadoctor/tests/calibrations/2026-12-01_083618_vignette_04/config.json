@@ -1,0 +1,29 @@
+{
+  "kind": "vignette",
+  "rolls": [
+    "2506-1",
+    "2510-11-1",
+    "2511-12-1",
+    "2512-2601-1"
+  ],
+  "fit": {
+    "method": "none",
+    "epsilon": 0.0005,
+    "max_iters": 10,
+    "tolerances": {},
+    "params": "all",
+    "base_preset": "default_nn_base_nn_crop_and_nn_direct_inversion"
+  },
+  "comment": "retrain chain 01Dec2026, step 1 (vignette) on default_nn_base_nn_crop_and_nn_direct_inversion: check",
+  "base_preset": "default_nn_base_nn_crop_and_nn_direct_inversion",
+  "base_stages": {
+    "vignette": "default",
+    "film_base": "nn_base_01Dec2026",
+    "crop": "nn_crop_01Dec2026",
+    "inversion": "nn_direct_01Dec2026"
+  },
+  "metric": "vignette_fit_rejected_count + median_residual",
+  "created": "2026-12-01T08:36:01",
+  "git_commit": "675c750",
+  "command_line": "C:\\Users\\ilyap\\AppData\\Local\\darktable\\lua\\ilya\\auto_negadoctor\\tests\\run_calibration.py --config C:\\Users\\ilyap\\AppData\\Local\\darktable\\lua\\ilya\\auto_negadoctor\\tests\\calibrations\\configs\\vignette_default.json --base-preset default_nn_base_nn_crop_and_nn_direct_inversion --comment retrain chain 01Dec2026, step 1 (vignette) on default_nn_base_nn_crop_and_nn_direct_inversion: check --method none"
+}

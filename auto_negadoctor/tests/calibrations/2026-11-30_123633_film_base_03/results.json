@@ -1,0 +1,59 @@
+{
+  "wall_seconds": 12.59,
+  "prep_seconds": 11.78,
+  "prep_seconds_by_roll": {
+    "2512-2601-1": 11.78
+  },
+  "trial_count": 1,
+  "objective_initial": 0.0,
+  "objective_final": 0.0,
+  "trace": {
+    "method": "none",
+    "trials": 1,
+    "best_objective": 0.0,
+    "improvements": [
+      {
+        "trial": 1,
+        "objective": 0.0
+      }
+    ]
+  },
+  "principal_components": null,
+  "init": {},
+  "fitted": {},
+  "aggregate": {
+    "wrong_rolls": 0,
+    "n_rolls": 1,
+    "max_error_d": 0.0012,
+    "median_error_d": 0.0012,
+    "base_tol_d": 0.02,
+    "downsample": 2
+  },
+  "per_roll": {
+    "2512-2601-1": {
+      "n": 1,
+      "winner": "DSC_0001",
+      "error_d": 0.0012,
+      "right": true,
+      "approved": "DSC_0001",
+      "approved_source": "approved_auto"
+    }
+  },
+  "per_frame": [
+    {
+      "roll": "2512-2601-1",
+      "stem": "DSC_0001",
+      "error_d": 0.0012,
+      "right": true,
+      "gt_stem": "DSC_0001",
+      "gt_source": "approved_auto",
+      "gt_value": "re-measured",
+      "winner_rect_frac": [
+        0.4935,
+        0.0299,
+        0.02,
+        0.8204
+      ]
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "reviewed": [
+    "film_base"
+  ],
+  "meaning": "for each reviewed kind, a frame without an edit is approved as the UI showed it (its stored auto result is the ground truth)",
+  "converted_from": [
+    "darktable-session"
+  ],
+  "note": "converted by tests/convert_legacy_gt.py: the same ground truth as the legacy sessions; a kind is reviewed only where every frame already had explicit ground truth for it",
+  "saved": "2026-12-01T19:30:53",
+  "frames": 37
+}

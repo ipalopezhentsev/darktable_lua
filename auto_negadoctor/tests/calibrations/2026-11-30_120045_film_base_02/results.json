@@ -1,0 +1,450 @@
+{
+  "wall_seconds": 183.66,
+  "prep_seconds": 39.94,
+  "prep_seconds_by_roll": {
+    "2506-1": 10.33,
+    "2510-11-1": 9.87,
+    "2511-12-1": 9.43,
+    "2512-2601-1": 10.31
+  },
+  "trial_count": 50,
+  "objective_initial": 0.0,
+  "objective_final": 0.0,
+  "trace": {
+    "method": "grid",
+    "trials": 50,
+    "best_objective": 0.0,
+    "improvements": [
+      {
+        "trial": 1,
+        "objective": 0.0
+      }
+    ],
+    "grid_total": 50,
+    "points": [
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.02
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.04
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.06
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.08
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.1
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.12
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.14
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.16
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.18
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.2
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.22
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.24
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.26
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.28
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.3
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.32
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.34
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.36
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.38
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.4
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.42
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.44
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.46
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.48
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.5
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.52
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.54
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.56
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.58
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.6
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.62
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.64
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.66
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.68
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.7
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.72
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.74
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.76
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.78
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.8
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.82
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.84
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.86
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.88
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.9
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.92
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.94
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.96
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 0.98
+        },
+        "objective": 0.0
+      },
+      {
+        "params": {
+          "BASE_REL_DENSITY_TOL": 1.0
+        },
+        "objective": 0.0
+      }
+    ],
+    "optimal_range": {
+      "BASE_REL_DENSITY_TOL": [
+        0.02,
+        1.0
+      ]
+    },
+    "optimal_range_open": {
+      "BASE_REL_DENSITY_TOL": [
+        true,
+        true
+      ]
+    }
+  },
+  "principal_components": null,
+  "init": {
+    "BASE_REL_DENSITY_TOL": 0.1
+  },
+  "fitted": {
+    "BASE_REL_DENSITY_TOL": 0.1
+  },
+  "aggregate": {
+    "wrong_rolls": 0,
+    "n_rolls": 4,
+    "max_error_d": 0.0064,
+    "median_error_d": 0.0033,
+    "base_tol_d": 0.02,
+    "downsample": 2
+  },
+  "per_roll": {
+    "2506-1": {
+      "n": 1,
+      "winner": "DSC_0002",
+      "error_d": 0.0042,
+      "right": true,
+      "approved": "DSC_0002",
+      "approved_source": "approved_auto"
+    },
+    "2510-11-1": {
+      "n": 1,
+      "winner": "DSC_0040",
+      "error_d": 0.0024,
+      "right": true,
+      "approved": "DSC_0040",
+      "approved_source": "approved_auto"
+    },
+    "2511-12-1": {
+      "n": 1,
+      "winner": "DSC_0002",
+      "error_d": 0.0064,
+      "right": true,
+      "approved": "DSC_0002",
+      "approved_source": "approved_auto"
+    },
+    "2512-2601-1": {
+      "n": 1,
+      "winner": "DSC_0001",
+      "error_d": 0.0012,
+      "right": true,
+      "approved": "DSC_0001",
+      "approved_source": "approved_auto"
+    }
+  },
+  "per_frame": [
+    {
+      "roll": "2506-1",
+      "stem": "DSC_0002",
+      "error_d": 0.0042,
+      "right": true,
+      "gt_stem": "DSC_0002",
+      "gt_source": "approved_auto",
+      "gt_value": "re-measured",
+      "winner_rect_frac": [
+        0.4014,
+        0.0359,
+        0.02,
+        0.9281
+      ]
+    },
+    {
+      "roll": "2510-11-1",
+      "stem": "DSC_0040",
+      "error_d": 0.0024,
+      "right": true,
+      "gt_stem": "DSC_0040",
+      "gt_source": "approved_auto",
+      "gt_value": "re-measured",
+      "winner_rect_frac": [
+        0.028,
+        0.0359,
+        0.2172,
+        0.1737
+      ]
+    },
+    {
+      "roll": "2511-12-1",
+      "stem": "DSC_0002",
+      "error_d": 0.0064,
+      "right": true,
+      "gt_stem": "DSC_0002",
+      "gt_source": "approved_auto",
+      "gt_value": "re-measured",
+      "winner_rect_frac": [
+        0.0521,
+        0.0359,
+        0.4054,
+        0.9281
+      ]
+    },
+    {
+      "roll": "2512-2601-1",
+      "stem": "DSC_0001",
+      "error_d": 0.0012,
+      "right": true,
+      "gt_stem": "DSC_0001",
+      "gt_source": "approved_auto",
+      "gt_value": "re-measured",
+      "winner_rect_frac": [
+        0.4935,
+        0.0299,
+        0.02,
+        0.8204
+      ]
+    }
+  ]
+}

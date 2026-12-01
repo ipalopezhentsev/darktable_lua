@@ -1,0 +1,436 @@
+"""NN film base (specs/10_nn_film_base.md) — fixture-free.
+
+  - the numpy cell scorer production runs == the torch net it is trained as
+  - the inputs are resolution-independent (an exact 2x frame gives the same cells)
+  - the cells see what the model needs: the base strip, a brighter NEUTRAL leak and
+    denser scene are separable by the roll-relative features
+  - model save/load + its kind / feature-version guards
+  - process_roll_prefix / process_roll with the film_base stage's
+    FILM_BASE_NN_MODEL: the model's base replaces the analytical winner for every
+    frame's Dmin (analytical kept as provenance, session dict carries it); a
+    missing model keeps the analytical base; B&W rolls skip it; a user override
+    still wins
+  - FILM_BASE_NN_MODEL in the film_base stage, and the digest rule (an unset model
+    leaves the stage digest unchanged)
+  - kind-aware roll discovery: the film-base-only rolls reach the film-base kinds
+    and no other
+  - END TO END on synthetic rolls: a film_base_nn session through the shared
+    runner (leave-one-roll-out fixes a roll the "analytical" gets wrong + final
+    model + fitted_stage.json pointing at it) and the calibration manager's "Adopt
+    as stage preset" installing it into a temp presets folder.
+
+Run: uv run python tests/test_film_base_nn.py   (the torch parts need `uv sync --group nn`)
+"""
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+import numpy as np
+
+TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(os.path.dirname(TESTS_DIR)))   # repo root
+sys.path.insert(0, os.path.dirname(TESTS_DIR))
+sys.path.insert(0, TESTS_DIR)
+import auto_negadoctor as an  # noqa: E402
+import film_base_nn as fbn  # noqa: E402
+import tuning  # noqa: E402
+
+FAILURES = []
+
+
+def check(name, cond, detail=""):
+    print(f"  [{'PASS' if cond else 'FAIL'}] {name}" + (f"  ({detail})" if detail else ""))
+    if not cond:
+        FAILURES.append(name)
+
+
+def _has_torch():
+    try:
+        import torch  # noqa: F401
+        return True
+    except ImportError:
+        print("  [SKIP] torch not installed (uv sync --group nn)")
+        return False
+
+
+def synth_frame(base, factor, seed, w=fbn.CANON_W, h=None, strip=True, leak=False):
+    """A colour negative frame, linear: base*factor*10^-density. Scene densities
+    0.08..1.3 (textured, a slightly shifted hue), a thin base strip (2.5% of the
+    width, density 0), optionally a bright NEUTRAL backlight leak, holder border."""
+    h = h or int(w * 2 / 3)
+    rng = np.random.default_rng(seed)
+    yy, xx = np.mgrid[0:h, 0:w] / max(h, w)
+    d = 0.08 + 1.2 * (0.5 + 0.5 * np.sin(7 * xx + seed) * np.cos(5 * yy + 2 * seed))
+    d = d[..., None] * np.array([1.0, 1.04, 1.1]) + 0.01 * rng.standard_normal((h, w, 1))
+    lin = np.asarray(base) * factor * 10.0 ** (-d)
+    if strip:
+        x0, sw = int(0.4 * w), max(int(0.025 * w), 4)
+        lin[int(0.1 * h):int(0.9 * h), x0:x0 + sw] = np.asarray(base) * factor
+    if leak:
+        lin[int(0.05 * h):int(0.12 * h), int(0.7 * w):int(0.78 * w)] = \
+            factor * np.max(base) * 2.5
+    b = max(3, h // 30)
+    lin[:b], lin[-b:], lin[:, :b], lin[:, -b:] = 1e-3, 1e-3, 1e-3, 1e-3
+    return lin.astype(np.float32)
+
+
+def synth_roll(base, n=5, seed=0, leak_every=2):
+    """(frame_pixels list, stems, factors) of a synthetic roll."""
+    rng = np.random.default_rng(seed)
+    pix, stems, facs = [], [], []
+    for k in range(n):
+        f = float(rng.uniform(0.01, 0.04))
+        lin = synth_frame(base, f, seed * 31 + k, strip=(k % 2 == 0),
+                          leak=(k % leak_every == 1))
+        pix.append(fbn.frame_pixels(lin, f))
+        stems.append(f"F{k}")
+        facs.append(f)
+    return pix, stems, facs
+
+
+def random_model(hidden=(8,), members=2, seed=0, radius=0.01):
+    rng = np.random.default_rng(seed)
+    w = {"mu": rng.normal(0, 1, fbn.N_FEATURES), "sd": rng.uniform(0.5, 2, fbn.N_FEATURES)}
+    for k in range(members):
+        n_in = fbn.N_FEATURES
+        for i, h in enumerate(hidden):
+            w[f"m{k}.l{i}.w"] = rng.normal(0, 0.5, (h, n_in))
+            w[f"m{k}.l{i}.b"] = rng.normal(0, 0.1, h)
+            n_in = h
+        w[f"m{k}.head.w"] = rng.normal(0, 0.5, (1, n_in))
+        w[f"m{k}.head.b"] = rng.normal(0, 0.1, 1)
+    meta = {"kind": fbn.MODEL_KIND, "feature_version": fbn.FEATURE_VERSION,
+            "members": members, "hidden": list(hidden), "mode_radius": radius,
+            "bias": [0.001, -0.002, 0.003]}
+    return fbn.FilmBaseModel(meta, w)
+
+
+# ---------------------------------------------------------------------------
+
+def test_numpy_matches_torch():
+    print("numpy cell scorer == the torch net it is trained as:")
+    if not _has_torch():
+        return
+    import torch
+    import film_base_nn_train as tr
+    torch.manual_seed(3)
+    for hidden in ([16], [8, 4], []):
+        net = tr.make_net(hidden).double()
+        x = np.random.default_rng(1).normal(0, 2, (500, fbn.N_FEATURES))
+        want = net(torch.tensor(x))[:, 0].detach().numpy()
+        got = fbn.forward(tr.export_net(net), "", len(hidden), x)
+        check(f"hidden {hidden or 'none'}: logits equal", np.allclose(want, got, atol=1e-10),
+              f"max diff {np.abs(want - got).max():.2e}")
+
+
+def test_resolution_invariance():
+    print("resolution independence (an exact 2x frame gives the same cells):")
+    base = np.array([0.9, 0.5, 0.3])
+    lin = synth_frame(base, 0.02, 7, w=1600, h=1066, leak=True)
+    big = np.repeat(np.repeat(lin, 2, axis=0), 2, axis=1)
+    a, b = fbn.frame_pixels(lin, 0.02), fbn.frame_pixels(big, 0.02)
+    check("same canonical size + kept pixels", a["canon"] == b["canon"]
+          and len(a["L"]) == len(b["L"]), f"{a['canon']} {len(a['L'])} vs {len(b['L'])}")
+    check("same pixel colours", np.allclose(a["L"], b["L"], atol=1e-5))
+    ca, cb = fbn.roll_cells([a]), fbn.roll_cells([b])
+    check("same cells + features", ca["X"].shape == cb["X"].shape
+          and np.allclose(ca["X"], cb["X"], atol=1e-4))
+
+
+def test_cells():
+    print("colour cells: base strip vs neutral leak vs scene:")
+    base = np.array([1.2, 0.66, 0.38])
+    pix, _s, _f = synth_roll(base, n=6, seed=2, leak_every=2)
+    c = fbn.roll_cells(pix)
+    y = np.log10(base)
+    near = np.abs(c["m"] - y).max(axis=1) <= 0.01
+    leak = c["X"][:, fbn.FEATURE_NAMES.index("level_vs_anchor")] > \
+        c["X"][near, fbn.FEATURE_NAMES.index("level_vs_anchor")].max() + 0.1
+    check("the base colour is a cell cluster", near.any(), f"{int(near.sum())} cells")
+    check("a brighter leak exists in the cells", leak.any())
+    mc = fbn.FEATURE_NAMES.index("min_chroma")
+    check("the leak is neutral, the base orange (min_chroma)",
+          c["X"][leak, mc].max() < c["X"][near, mc].min() - 0.1)
+    fr = fbn.FEATURE_NAMES.index("log2_frames")
+    check("the base cells appear on several frames",
+          c["X"][near, fr].max() >= np.log2(3 + 1) - 1e-9)
+
+
+def test_model_io(tmp):
+    print("model save / load + guards:")
+    m = random_model()
+    base = np.array([1.0, 0.55, 0.32])
+    pix, stems, facs = synth_roll(base, n=4, seed=4)
+    d = Path(tmp) / "fb_model"
+    m.save(d)
+    m2 = fbn.FilmBaseModel.load(d)
+    r1 = m.predict_roll(pix, stems, facs)
+    r2 = m2.predict_roll(pix, stems, facs)
+    check("reloaded model predicts the same base (float32 weights)",
+          np.allclose(r1["rgb_norm"], r2["rgb_norm"], rtol=1e-4), r2["rgb_norm"])
+    check("winner_rgb = rgb_norm x the winner's factor",
+          np.allclose(r1["winner_rgb"], np.asarray(r1["rgb_norm"]) * r1["winner_factor"]))
+    check("a model folder path resolves to itself", fbn.resolve_model_dir(d) == d)
+    for bad, why in (({"kind": "crop_nn"}, "kind"), ({"feature_version": 99}, "version")):
+        try:
+            fbn.FilmBaseModel(dict(m.meta, **bad), m.weights)
+            check(f"a wrong {why} is refused", False)
+        except ValueError:
+            check(f"a wrong {why} is refused", True)
+
+
+def test_process_roll(tmp):
+    print("process_roll with the film_base stage's FILM_BASE_NN_MODEL:")
+    from test_bw import _make_roll, ORANGE_TINT, BW_TINT
+    m = random_model(seed=5)
+    d = Path(tmp) / "proll_fb_model"
+    m.save(d)
+    m = fbn.FilmBaseModel.load(d)
+    cfg = an.DEFAULT_TUNING._replace(FILM_BASE_NN_MODEL="", CROP_NN_MODEL="",
+                                     INVERSION_NN_MODEL="")
+    with tempfile.TemporaryDirectory() as rt:
+        paths = _make_roll(rt, ORANGE_TINT, n=3, w=240, h=180)
+        ana = an.process_roll_prefix(paths, {}, cfg=cfg)
+        pre = an.process_roll_prefix(paths, {}, cfg=cfg._replace(FILM_BASE_NN_MODEL=str(d)))
+        # recompute the prediction exactly as production does
+        good = [f for f in ana["frames"] if not f.get("error")]
+        lins = [an.load_frame(f["path"], f.get("vignette"))[1] for f in good]
+        want = m.predict_roll([fbn.frame_pixels(lin, f["exposure_factor"])
+                               for lin, f in zip(lins, good)],
+                              [f["stem"] for f in good],
+                              [f["exposure_factor"] for f in good])
+        nn = pre["base_nn"]
+        check("the prefix's base = the model's prediction",
+              np.allclose(pre["winner_rgb"], want["winner_rgb"], rtol=1e-12)
+              and pre["winner_stem"] == want["winner_stem"], f"{pre['winner_rgb']}")
+        check("the analytical winner is kept as provenance",
+              nn["analytical"]["stem"] == ana["winner_stem"]
+              and np.allclose(nn["analytical"]["winner_rgb"], ana["winner_rgb"]))
+        check("no frame keeps its NN pixels", all("_fbn" not in f for f in pre["frames"]))
+        frames, roll = an.process_roll(paths, {}, cfg=cfg._replace(
+            FILM_BASE_NN_MODEL=str(d)), prep=pre)
+        ok = [f for f in frames if not f.get("error")]
+        check("every frame's Dmin is transferred from the NN base",
+              ok and all(np.allclose(f["params"]["Dmin"], an.dmin_for_frame(
+                  want["winner_rgb"], want["winner_factor"], f["exposure_factor"]))
+                  for f in ok))
+        sd = an.frame_session_dict(ok[0], roll)
+        check("session dict carries film_base.nn", sd["film_base"].get("nn", {})
+              .get("model") == d.name and "rgb_norm" in sd["film_base"]["nn"])
+        ovr = {"winner_rgb": [0.9, 0.5, 0.3], "winner_factor": 1.0, "source_stem": "X"}
+        fo, ro = an.process_roll(paths, {}, cfg=cfg._replace(FILM_BASE_NN_MODEL=str(d)),
+                                 base_override=ovr)
+        check("a user override still wins (auto_base = the NN's)",
+              ro["winner_rgb"] == ovr["winner_rgb"]
+              and ro["auto_base"]["stem"] == want["winner_stem"])
+        bad = an.process_roll_prefix(paths, {}, cfg=cfg._replace(
+            FILM_BASE_NN_MODEL="no_such_model"))
+        check("a missing model keeps the analytical base (+ says why)",
+              bad["winner_rgb"] == ana["winner_rgb"] and bad["base_nn"].get("error"))
+        plain = an.process_roll_prefix(paths, {}, cfg=cfg)
+        check("no model: no base_nn, analytical unchanged",
+              plain["base_nn"] is None and plain["winner_rgb"] == ana["winner_rgb"])
+    with tempfile.TemporaryDirectory() as rt:
+        paths = _make_roll(rt, BW_TINT, n=3, w=240, h=180)
+        pre = an.process_roll_prefix(paths, {}, cfg=cfg._replace(FILM_BASE_NN_MODEL=str(d)))
+        check("B&W roll: grey base kept, model skipped",
+              pre["bw"] and pre["base_nn"].get("skipped"))
+
+
+def test_schema_field():
+    print("FILM_BASE_NN_MODEL in the film_base stage + the digest rule:")
+    cfg = tuning.load("default")
+    check("older presets load with the analytical default", cfg.FILM_BASE_NN_MODEL == "")
+    check("it belongs to the film_base stage",
+          tuning.STAGE_OF["FILM_BASE_NN_MODEL"] == "film_base")
+    stored = json.loads((Path(tuning.PRESETS_DIR) / "stages" / "crop"
+                         / "nn_crop_30Nov2026.json").read_text())
+    rec = stored["_meta"]["upstream"]["film_base"]["digest"]
+    check("an UNSET model leaves the stage digest as recorded before the field existed",
+          tuning.stage_digest(cfg, "film_base") == rec,
+          f"{tuning.stage_digest(cfg, 'film_base')} vs {rec}")
+    c2 = cfg._replace(FILM_BASE_NN_MODEL="mymodel")
+    check("a SET model changes the digest",
+          tuning.stage_digest(c2, "film_base") != tuning.stage_digest(cfg, "film_base"))
+
+
+def test_discovery(tmp):
+    print("kind-aware roll discovery (film-base-only rolls):")
+    import run_calibration as rc
+    import run_quality_tests as rqt
+    d = Path(tmp) / "fb_rolls" / "FBROLL"
+    d.mkdir(parents=True)
+    (d / "DSC_0001.tif").write_bytes(b"")
+    o_dir = rqt.FILM_BASE_ROLLS_DIR
+    rqt.FILM_BASE_ROLLS_DIR = d.parent
+    try:
+        fb = [r["id"] for r in rc.discover_kind_rolls("film_base_nn")]
+        fb2 = [r["id"] for r in rc.discover_kind_rolls("film_base")]
+        crop = [r["id"] for r in rc.discover_kind_rolls("crop")]
+        inv = [r["id"] for r in rc.discover_kind_rolls("inversion_nn_direct")]
+        check("film_base_nn + film_base see it", "FBROLL" in fb and "FBROLL" in fb2)
+        check("crop / inversion kinds don't", "FBROLL" not in crop and "FBROLL" not in inv)
+        check("filtering by id works", [r["id"] for r in rc.discover_kind_rolls(
+            "film_base", ["FBROLL"])] == ["FBROLL"])
+        check("the adapter routes through it",
+              "FBROLL" in [r["id"] for r in rc.ADAPTER.discover_rolls_for("film_base_nn")])
+    finally:
+        rqt.FILM_BASE_ROLLS_DIR = o_dir
+
+
+# ---------------------------------------------------------------------------
+# End to end
+# ---------------------------------------------------------------------------
+
+BASES = {"R1": [1.2, 0.66, 0.38], "R2": [0.8, 0.42, 0.26], "R3": [1.0, 0.6, 0.30],
+         "R4": [0.7, 0.36, 0.25]}
+
+
+def _synth_datasets():
+    """Four synthetic rolls in film_base_nn_dataset's format; the 'analytical'
+    base is right on three and picks a denser scene colour on R3."""
+    out = {}
+    for i, (rid, base) in enumerate(BASES.items()):
+        pix, stems, facs = synth_roll(np.asarray(base), n=5, seed=10 + i)
+        c = fbn.roll_cells(pix)
+        ana = list(np.asarray(base) * (0.7 if rid == "R3" else 1.0))
+        out[rid] = dict({k: c[k] for k in ("X", "m", "cnt", "pair_cell", "pair_frame",
+                                           "pair_cnt")},
+                        roll=rid, bw=False, stems=stems, factors=facs,
+                        gt={"source": "override", "stem": "F0"}, gt_norm=list(base),
+                        gt_how="stored", analytical_stem="F2", analytical_norm=ana)
+    return out
+
+
+def test_end_to_end(tmp):
+    print("film_base_nn session (runner) -> fitted_stage.json -> manager adopt:")
+    if not _has_torch():
+        return
+    import film_base_nn_dataset
+    import run_calibration as rc
+    ds = _synth_datasets()
+    o_load, o_dir, o_disc = (film_base_nn_dataset.load_roll, rc.CALIB_DIR,
+                             rc.discover_kind_rolls)
+    film_base_nn_dataset.load_roll = lambda roll, preset, log=print: ds[roll["id"]]
+    rc.CALIB_DIR = Path(tmp) / "calibrations"
+    rc.discover_kind_rolls = lambda kind, roll_ids=None: [{"id": r} for r in BASES]
+    o_calib = fbn.CALIB_DIR
+    fbn.CALIB_DIR = rc.CALIB_DIR
+    try:
+        session = rc.run_session({"kind": "film_base_nn", "rolls": list(BASES),
+                                  "fit": {"method": "train", "cross_validate": True,
+                                          "cv_final_fit": True, "epochs": 150,
+                                          "ensemble": 1, "hidden": "8"}})
+    finally:
+        film_base_nn_dataset.load_roll = o_load
+        rc.discover_kind_rolls = o_disc
+    try:
+        res = json.loads((session / "results.json").read_text())
+        agg = res["aggregate"]
+        check("held-out: the roll the analytical gets wrong is fixed, none breaks",
+              agg["base_wrong_rolls"] == 1 and agg["wrong_rolls"] == 0
+              and agg["new_wrong_rolls"] == 0,
+              json.dumps({k: agg[k] for k in ("wrong_rolls", "base_wrong_rolls",
+                                              "max_error_d")}))
+        check("verdict ADOPT", agg.get("verdict") == "ADOPT")
+        check("final model written", (session / "model" / fbn.META_FILE).is_file())
+        st = json.loads((session / "fitted_stage.json").read_text())
+        meta = st["_meta"]
+        check("fitted_stage = the film_base stage with FILM_BASE_NN_MODEL -> this session",
+              st["nn"]["FILM_BASE_NN_MODEL"] == session.name
+              and meta["stage"] == "film_base"
+              and meta["model_field"] == "FILM_BASE_NN_MODEL"
+              and meta["kind"] == "film_base_nn", json.dumps(meta)[:200])
+        check("provenance: upstream vignette only",
+              set((meta.get("upstream") or {})) == {"vignette"}, meta.get("upstream"))
+        check("the session name resolves to its model until adopted",
+              fbn.resolve_model_dir(session.name) == session / "model")
+        _manager_adopt(session, tmp)
+    finally:
+        rc.CALIB_DIR, fbn.CALIB_DIR = o_dir, o_calib
+
+
+def _manager_adopt(session, tmp):
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6 import QtWidgets
+    from common.calibration import calib_ui
+    from common.calibration.schema import TuningSchema
+    import run_calibration as rc
+    base = tuning.load("default")
+    d = Path(tmp) / "presets"
+    s = TuningSchema(tuning.FIELDS, tuning.GROUPS, str(d), pipeline=tuning.PIPELINE)
+    for st in s.PIPELINE:
+        s.dump_stage(base, st, s.stage_path(st, "default"), {"stage": st})
+    s.dump_composite({st: "default" for st in s.PIPELINE}, s.preset_path("default"))
+
+    class TmpAdapter(rc.NegaAdapter):
+        schema = s
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])  # noqa: F841
+    ui = calib_ui.CalibManagerUI(TmpAdapter(), rc.__file__, rc.CALIB_DIR / "configs")
+    answers = iter(["fb_synth", "default__fb_synth"])
+    o_get = QtWidgets.QInputDialog.getText
+    o_q, o_i = QtWidgets.QMessageBox.question, QtWidgets.QMessageBox.information
+    o_c = QtWidgets.QMessageBox.critical
+    errors = []
+    QtWidgets.QInputDialog.getText = staticmethod(lambda *a, **k: (next(answers), True))
+    QtWidgets.QMessageBox.question = staticmethod(lambda *a, **k: QtWidgets.QMessageBox.Yes)
+    QtWidgets.QMessageBox.information = staticmethod(lambda *a, **k: None)
+    QtWidgets.QMessageBox.critical = staticmethod(lambda *a, **k: errors.append(a[2]))
+    o_sel = ui._selected_session
+    ui._selected_session = lambda: session
+    o_stage = fbn.STAGE_DIR
+    fbn.STAGE_DIR = Path(s.stage_dir("film_base"))
+    try:
+        ui._adopt_stage()
+        check("adopt raised no error box", not errors, errors)
+        sp = Path(s.stage_path("film_base", "fb_synth"))
+        body = json.loads(sp.read_text())
+        check("stage preset written, pointing at the adopted model name",
+              body["nn"]["FILM_BASE_NN_MODEL"] == "fb_synth")
+        check("model folder copied beside it",
+              (sp.parent / "fb_synth" / fbn.META_FILE).is_file()
+              and fbn.resolve_model_dir("fb_synth") == sp.parent / "fb_synth")
+        cfg, info = s.load_with_info("default__fb_synth")
+        check("new preset = default with the NN film base stage",
+              cfg.FILM_BASE_NN_MODEL == "fb_synth"
+              and info["stages"]["film_base"]["ref"] == "fb_synth")
+        groups = [(g[0], g[1]) for g in ui._stage_groups()]
+        check("manager lists film_base_nn right after film_base (2a)",
+              any(k == "film_base_nn" and lbl.startswith("2a.") for k, lbl in groups),
+              [g[1][:24] for g in ui._stage_groups()])
+        ui.kind_cb.setCurrentText("film_base_nn")
+        ui._on_kind_selected()
+        check("the roll list follows the kind",
+              ui._roll_ids == ui._discover_roll_ids("film_base_nn"))
+    finally:
+        fbn.STAGE_DIR = o_stage
+        QtWidgets.QInputDialog.getText = o_get
+        QtWidgets.QMessageBox.question, QtWidgets.QMessageBox.information = o_q, o_i
+        QtWidgets.QMessageBox.critical = o_c
+        ui._selected_session = o_sel
+        ui.close()
+
+
+def main():
+    sys.stdout.reconfigure(errors="replace")
+    test_numpy_matches_torch()
+    test_resolution_invariance()
+    test_cells()
+    test_schema_field()
+    with tempfile.TemporaryDirectory() as tmp:
+        test_model_io(tmp)
+        test_process_roll(tmp)
+        test_discovery(tmp)
+        test_end_to_end(tmp)
+    print()
+    if FAILURES:
+        print(f"FAILED ({len(FAILURES)}): {', '.join(FAILURES)}")
+        sys.exit(1)
+    print("ALL NN-FILM-BASE TESTS PASSED")
+
+
+if __name__ == "__main__":
+    main()

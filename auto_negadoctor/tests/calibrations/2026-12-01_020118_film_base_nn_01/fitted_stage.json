@@ -1,0 +1,51 @@
+{
+  "_meta": {
+    "stage": "film_base",
+    "session": "2026-12-01_020118_film_base_nn_01",
+    "created": "2026-12-01T01:56:52",
+    "rolls": [
+      "2506-1",
+      "2510-11-1",
+      "2511-12-1",
+      "2512-2601-1",
+      "2305-1",
+      "2404-06-1",
+      "2406-07-1",
+      "2410-1"
+    ],
+    "objective": 0.0,
+    "fitted": [
+      "FILM_BASE_NN_MODEL"
+    ],
+    "kind": "film_base_nn",
+    "comment": "NN film base (the swept default regime: hidden 16, 5 members, mode radius 0.01 D, bias on): leave-one-roll-out verdict vs the analytical film base + the final model trained on all rolls.",
+    "base_preset": "default_nn_crop_and_nn_direct_inversion",
+    "upstream": {
+      "vignette": {
+        "name": "default",
+        "digest": "466d5e4e3f14b1d4"
+      }
+    },
+    "model_dir": "model",
+    "model_field": "FILM_BASE_NN_MODEL"
+  },
+  "mask": {
+    "BASE_GB_TOL": 1.05,
+    "BASE_MIN_LUMA": 0.04,
+    "BASE_MIN_RG_RATIO": 1.2,
+    "BASE_UNIFORMITY_MAX": 0.05,
+    "BASE_WIN_FRAC": 0.016,
+    "CLIP_FRAC_MAX": 0.02
+  },
+  "rectangle": {
+    "BASE_SCAN_STRIDE_FRAC": 0.004,
+    "BASE_MASK_SOLID_FRAC": 0.7,
+    "BASE_REL_DENSITY_TOL": 0.1
+  },
+  "roll": {
+    "BASE_AREA_MIN_FRAC": 0.008
+  },
+  "nn": {
+    "FILM_BASE_NN_MODEL": "2026-12-01_020118_film_base_nn_01"
+  }
+}

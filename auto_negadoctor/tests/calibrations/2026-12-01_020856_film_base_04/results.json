@@ -1,0 +1,227 @@
+{
+  "wall_seconds": 100.45,
+  "prep_seconds": 93.63,
+  "prep_seconds_by_roll": {
+    "2506-1": 11.36,
+    "2510-11-1": 12.13,
+    "2511-12-1": 11.36,
+    "2512-2601-1": 11.33,
+    "2305-1": 11.97,
+    "2404-06-1": 11.38,
+    "2406-07-1": 11.62,
+    "2410-1": 12.48
+  },
+  "trial_count": 1,
+  "objective_initial": 0.1776,
+  "objective_final": 0.1776,
+  "trace": {
+    "method": "none",
+    "trials": 1,
+    "best_objective": 0.1776,
+    "improvements": [
+      {
+        "trial": 1,
+        "objective": 0.1776
+      }
+    ]
+  },
+  "principal_components": null,
+  "init": {},
+  "fitted": {},
+  "aggregate": {
+    "wrong_rolls": 1,
+    "n_rolls": 8,
+    "max_error_d": 0.1976,
+    "median_error_d": 0.0055,
+    "base_tol_d": 0.02,
+    "downsample": 2
+  },
+  "per_roll": {
+    "2506-1": {
+      "n": 1,
+      "winner": "DSC_0002",
+      "error_d": 0.0042,
+      "right": true,
+      "approved": "DSC_0002",
+      "approved_source": "approved_auto"
+    },
+    "2510-11-1": {
+      "n": 1,
+      "winner": "DSC_0040",
+      "error_d": 0.0024,
+      "right": true,
+      "approved": "DSC_0040",
+      "approved_source": "approved_auto"
+    },
+    "2511-12-1": {
+      "n": 1,
+      "winner": "DSC_0002",
+      "error_d": 0.0064,
+      "right": true,
+      "approved": "DSC_0002",
+      "approved_source": "approved_auto"
+    },
+    "2512-2601-1": {
+      "n": 1,
+      "winner": "DSC_0001",
+      "error_d": 0.0012,
+      "right": true,
+      "approved": "DSC_0001",
+      "approved_source": "approved_auto"
+    },
+    "2305-1": {
+      "n": 1,
+      "winner": "DSC_0001",
+      "error_d": 0.0063,
+      "right": true,
+      "approved": "DSC_0001",
+      "approved_source": "approved_auto"
+    },
+    "2404-06-1": {
+      "n": 1,
+      "winner": "DSC_0001",
+      "error_d": 0.0047,
+      "right": true,
+      "approved": "DSC_0001",
+      "approved_source": "approved_auto"
+    },
+    "2406-07-1": {
+      "n": 1,
+      "winner": "DSC_0002",
+      "error_d": 0.0106,
+      "right": true,
+      "approved": "DSC_0001",
+      "approved_source": "override"
+    },
+    "2410-1": {
+      "n": 1,
+      "winner": "DSC_0030",
+      "error_d": 0.1976,
+      "right": false,
+      "approved": "DSC_0001",
+      "approved_source": "override"
+    }
+  },
+  "per_frame": [
+    {
+      "roll": "2506-1",
+      "stem": "DSC_0002",
+      "error_d": 0.0042,
+      "right": true,
+      "gt_stem": "DSC_0002",
+      "gt_source": "approved_auto",
+      "gt_value": "re-measured",
+      "winner_rect_frac": [
+        0.4014,
+        0.0359,
+        0.02,
+        0.9281
+      ]
+    },
+    {
+      "roll": "2510-11-1",
+      "stem": "DSC_0040",
+      "error_d": 0.0024,
+      "right": true,
+      "gt_stem": "DSC_0040",
+      "gt_source": "approved_auto",
+      "gt_value": "re-measured",
+      "winner_rect_frac": [
+        0.028,
+        0.0359,
+        0.2172,
+        0.1737
+      ]
+    },
+    {
+      "roll": "2511-12-1",
+      "stem": "DSC_0002",
+      "error_d": 0.0064,
+      "right": true,
+      "gt_stem": "DSC_0002",
+      "gt_source": "approved_auto",
+      "gt_value": "re-measured",
+      "winner_rect_frac": [
+        0.0521,
+        0.0359,
+        0.4054,
+        0.9281
+      ]
+    },
+    {
+      "roll": "2512-2601-1",
+      "stem": "DSC_0001",
+      "error_d": 0.0012,
+      "right": true,
+      "gt_stem": "DSC_0001",
+      "gt_source": "approved_auto",
+      "gt_value": "re-measured",
+      "winner_rect_frac": [
+        0.4935,
+        0.0299,
+        0.02,
+        0.8204
+      ]
+    },
+    {
+      "roll": "2305-1",
+      "stem": "DSC_0001",
+      "error_d": 0.0063,
+      "right": true,
+      "gt_stem": "DSC_0001",
+      "gt_source": "approved_auto",
+      "gt_value": "re-measured",
+      "winner_rect_frac": [
+        0.5546,
+        0.0778,
+        0.028,
+        0.8503
+      ]
+    },
+    {
+      "roll": "2404-06-1",
+      "stem": "DSC_0001",
+      "error_d": 0.0047,
+      "right": true,
+      "gt_stem": "DSC_0001",
+      "gt_source": "approved_auto",
+      "gt_value": "re-measured",
+      "winner_rect_frac": [
+        0.6186,
+        0.0719,
+        0.028,
+        0.8503
+      ]
+    },
+    {
+      "roll": "2406-07-1",
+      "stem": "DSC_0002",
+      "error_d": 0.0106,
+      "right": true,
+      "gt_stem": "DSC_0001",
+      "gt_source": "override",
+      "gt_value": "re-measured",
+      "winner_rect_frac": [
+        0.6667,
+        0.7844,
+        0.2693,
+        0.1377
+      ]
+    },
+    {
+      "roll": "2410-1",
+      "stem": "DSC_0030",
+      "error_d": 0.1976,
+      "right": false,
+      "gt_stem": "DSC_0001",
+      "gt_source": "override",
+      "gt_value": "re-measured",
+      "winner_rect_frac": [
+        0.7868,
+        0.5629,
+        0.1001,
+        0.1856
+      ]
+    }
+  ]
+}

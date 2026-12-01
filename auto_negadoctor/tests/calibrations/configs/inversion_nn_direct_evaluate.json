@@ -1,0 +1,10 @@
+{
+  "kind": "inversion_nn_direct",
+  "rolls": [],
+  "comment": "Score an adopted direct NN inversion model (set 'model') on the selected rolls - e.g. a NEW roll it never saw. Empty model = the base preset's analytical inversion alone.",
+  "fit": {
+    "method": "evaluate",
+    "base_preset": "default_nn_crop_and_inversion",
+    "model": ""
+  }
+}

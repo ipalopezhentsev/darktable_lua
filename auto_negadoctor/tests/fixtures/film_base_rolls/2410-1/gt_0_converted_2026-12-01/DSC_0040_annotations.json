@@ -1,0 +1,12 @@
+{
+  "stem": "DSC_0040",
+  "patch_corrections": {},
+  "print_overrides": {
+    "black": {
+      "applied": -0.253262748662777,
+      "corrected": -0.278262748662777
+    }
+  },
+  "wb_overrides": {},
+  "patch_notes": {}
+}

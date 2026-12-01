@@ -67,6 +67,33 @@ def test_optimizers_find_min():
     check("spsa converges", abs(x["a"] - 0.3) < 0.02, x)
 
 
+def test_grid_plateau_middle():
+    print("1-param grid on a PLATEAU objective (e.g. count of wrong rolls):")
+    spec = {"a": {"range": [0.0, 1.0], "grid_step": 0.1, "init": 0.0}}
+    x, obj, n, tr = rc.optimize(lambda p: 0.0 if 0.25 <= p["a"] <= 0.75 else 1.0,
+                                spec, {"method": "grid", "verbose": False})
+    check("optimal range recorded", tr.get("optimal_range") == {"a": [0.3, 0.7]},
+          tr.get("optimal_range"))
+    check("fit = MIDDLE of the plateau, not its lower edge", abs(x["a"] - 0.5) < 1e-9, x)
+    check("every grid point recorded", len(tr.get("points") or []) == 11)
+    # a plateau that runs into the search bound: its 'middle' would only be the
+    # middle of the bounds, so the current value is kept when it's inside...
+    edge = lambda p: 0.0 if p["a"] <= 0.6 else 1.0          # noqa: E731
+    x, obj, n, tr = rc.optimize(edge, dict(spec, a=dict(spec["a"], init=0.2)),
+                                {"method": "grid", "verbose": False})
+    check("open-ended plateau holding the current value: kept",
+          abs(x["a"] - 0.2) < 1e-9 and tr["optimal_range_open"] == {"a": [True, False]},
+          (x, tr.get("optimal_range_open")))
+    # ...and when the current value is WRONG it moves into the plateau
+    x, obj, n, tr = rc.optimize(edge, dict(spec, a=dict(spec["a"], init=0.9)),
+                                {"method": "grid", "verbose": False})
+    check("current value wrong: moves to the plateau's middle", abs(x["a"] - 0.3) < 1e-9, x)
+    x, obj, n, tr = rc.optimize(lambda p: (p["a"] - 0.3) ** 2, spec,
+                                {"method": "grid", "verbose": False})
+    check("a unique minimum is unchanged (run of one)",
+          abs(x["a"] - 0.3) < 1e-9 and tr["optimal_range"] == {"a": [0.3, 0.3]}, x)
+
+
 def test_coordinate_descent_two_params():
     print("coordinate descent on a 2-D bowl (min at (0.6, 0.2)):")
     spec = {"a": {"range": [0.0, 1.0], "init": 0.0},
@@ -208,6 +235,69 @@ def test_crop_fields_split_identical():
     check("_crop_decide honours a per-trial cfg override on cached fields",
           tighter != split and max(tighter) <= int(max(h, w) * tight_frac),
           (split, tighter))
+
+
+def test_inversion_crop_cache():
+    """The inversion full path computes the content crop ONCE (an.attach_crop_cache)
+    and every trial's stage B1 reuses it: identical results, no content_crop call
+    while only inversion constants vary — but a crop-stage change or a film-base
+    override recomputes it, and _down_prefix scales it onto the small grid.
+    Synthetic orange roll, no fixtures."""
+    print("inversion full path: content crop computed once (no TIFF fixtures):")
+    from test_bw import _make_roll, ORANGE_TINT
+    calls = []
+    orig = an.content_crop
+
+    def spy(*a, **k):
+        calls.append(1)
+        return orig(*a, **k)
+
+    def run(prep, cfg, **kw):
+        calls.clear()
+        frames, _roll = an.process_roll(paths, {}, cfg=cfg, prep=prep, **kw)
+        return [f for f in frames if not f.get("error")], len(calls)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        paths = _make_roll(tmp, ORANGE_TINT, n=3, w=240, h=180)
+        cfg = an.DEFAULT_TUNING
+        prefix = an.process_roll_prefix(paths, {}, cfg=cfg)
+        ref, _ = an.process_roll(paths, {}, cfg=cfg, prep=prefix)
+        ref = [f for f in ref if not f.get("error")]
+        n = an.attach_crop_cache(prefix, ref, cfg)
+        check("attach_crop_cache caches every analysed frame",
+              n == len(ref) == 3, (n, len(ref)))
+        an.content_crop = spy
+        try:
+            same, k = run(prefix, cfg)
+            check("same cfg: crop reused (no content_crop call), params identical",
+                  k == 0 and [f["params"] for f in same] == [f["params"] for f in ref]
+                  and [f["border"] for f in same] == [f["border"] for f in ref],
+                  k)
+            check("the precomputed-crop entry never leaks into results",
+                  not any("_crop_cache" in f for f in same))
+            other = cfg.PRINT_GAMMA + 0.5
+            _f, k = run(prefix, reg.to_tuning({"PRINT_GAMMA": other}))
+            check("an inversion-constant trial reuses the crop", k == 0, k)
+            _f, k = run(prefix, reg.to_tuning({"BORDER_MAX_FRAC": 0.05}))
+            check("a crop-stage change recomputes the crop", k == n, k)
+            _f, k = run(prefix, cfg, base_override={
+                "winner_rgb": [v * 0.9 for v in prefix["winner_rgb"]],
+                "winner_factor": prefix["winner_factor"]})
+            check("a film-base override recomputes the crop", k == n, k)
+            down = rc._down_prefix(prefix, 2)
+            pf = next(f for f in prefix["frames"] if f.get("_crop_cache"))
+            df = next(f for f in down["frames"] if f["stem"] == pf["stem"])
+            lin_d = df["_loaded"][1]
+            check("_down_prefix scales the cached crop onto the small grid",
+                  tuple(df["_crop_cache"]["shape"]) == lin_d.shape[:2]
+                  and df["_crop_cache"]["border"] == rc._scale_border(
+                      pf["_crop_cache"]["border"], pf["width"], lin_d.shape[1])
+                  and pf["_crop_cache"]["shape"] == (pf["height"], pf["width"]),
+                  (df["_crop_cache"], pf["_crop_cache"]))
+            _f, k = run(down, cfg)
+            check("a downsampled trial reuses the scaled crop", k == 0, k)
+        finally:
+            an.content_crop = orig
 
 
 def test_registry_apply_restore():
@@ -535,15 +625,38 @@ def test_tuning_presets():
     nested = tuning.to_nested(dflt)
     leaves = [n for kind in nested.values() for sub in kind.values() for n in sub]
     check("to_nested partitions FIELDS exactly", sorted(leaves) == sorted(tuning.FIELDS))
-    check("top level is the calibration kinds",
-          list(nested) == ["crop", "inversion", "vignette"], list(nested))
-    check("dump writes nested (kinds at top level)", set(json.load(
-        open(tuning.preset_path("default")))) == {"crop", "inversion", "vignette"})
+    pipeline = ["vignette", "film_base", "crop", "inversion"]
+    check("top level is the calibration kinds, in pipeline order",
+          list(nested) == pipeline, list(nested))
+    check("every top-level group is a calibration kind",
+          set(nested) <= set(rc.ADAPTER.kinds()), sorted(rc.ADAPTER.kinds()))
+    check("dump writes nested (kinds at top level)", list(json.load(
+        open(tuning.preset_path("default")))) == pipeline)
     # an OLD flat preset still loads (back-compat)
     with tempfile.TemporaryDirectory() as d:
         fp = os.path.join(d, "flat.json")
         json.dump(tuning.to_mapping(dflt), open(fp, "w"))
         check("flat preset still loads", tuning.load(fp) == dflt)
+    # an OLD nested preset (film_base under inversion, predating the defaulted
+    # fields) still loads — the shipped named presets and NN base copies are so
+    old = tuning.to_nested(dflt)
+    fb = old.pop("film_base")
+    old["inversion"]["film_base"] = {n: v for sub in fb.values() for n, v in sub.items()
+                                     if n != "BASE_REL_DENSITY_TOL"}
+    old["vignette"]["profile"].pop("VIG_TAIL_JUMP_MAX")
+    with tempfile.TemporaryDirectory() as d:
+        fp = os.path.join(d, "old_nested.json")
+        json.dump(old, open(fp, "w"))
+        back = tuning.load(fp)
+        check("old nested preset loads; added fields take their defaults",
+              back == dflt._replace(BASE_REL_DENSITY_TOL=0.1, VIG_TAIL_JUMP_MAX=1.5))
+    try:
+        missing = dict(tuning.to_mapping(dflt))
+        missing.pop("BASE_MIN_LUMA")
+        tuning.from_mapping(missing)
+        check("a missing field WITHOUT a default still fails", False)
+    except ValueError:
+        check("a missing field WITHOUT a default still fails", True)
 
 
 def test_random_search_parallel_equivalence():
@@ -622,12 +735,14 @@ def test_spsa_parallel_equivalence():
 
 def main():
     test_optimizers_find_min()
+    test_grid_plateau_middle()
     test_coordinate_descent_two_params()
     test_convergence_trace()
     test_contributions()
     test_principal_components()
     test_crop_overtrim_metric()
     test_crop_fields_split_identical()
+    test_inversion_crop_cache()
     test_to_tuning_builds_cfg()
     test_tuning_presets()
     test_random_search_parallel_equivalence()

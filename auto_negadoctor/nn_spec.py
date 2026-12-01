@@ -331,14 +331,21 @@ def preset_file(preset):
 
 
 def preset_digest(preset):
-    """Fingerprint of a tuning preset's VALUES (canonical JSON — key order and
-    formatting don't count): tells whether a parent preset still equals a
-    model's frozen copy. None when the preset file doesn't exist."""
+    """Fingerprint of a tuning preset's resolved VALUES: tells whether a parent
+    preset still equals a model's frozen copy. Computed on the LOADED constants,
+    not the file text, so a layout change — a staged preset referencing
+    presets/stages/ files instead of inline values, a constant added later with
+    its default — doesn't count as a change. None when the file doesn't exist;
+    an unloadable file falls back to its canonical raw JSON."""
     p = preset_file(preset)
     if not p.is_file():
         return None
-    canon = json.dumps(json.loads(p.read_text(encoding="utf-8")),
-                       sort_keys=True, separators=(",", ":"))
+    try:
+        import tuning   # light (schema only); kept lazy so this module stays import-light
+        values = tuning.to_mapping(tuning.load(str(p)))
+    except Exception:   # noqa: BLE001 — still give a fingerprint of a broken file
+        values = json.loads(p.read_text(encoding="utf-8"))
+    canon = json.dumps(values, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canon.encode("utf-8")).hexdigest()[:16]
 
 
@@ -355,14 +362,22 @@ def base_source(name_or_path):
 
 def base_status(name_or_path):
     """How a model relates to its parent preset:
-      parent        the preset it was trained on (name, provenance)
+      parent        the preset its base copy corresponds to: the preset it was
+                    trained on, or — for a REBASED model (model.json `rebased`:
+                    its base copy was later swapped, e.g. onto another crop
+                    stage) — the preset that copy now equals
+      trained_on    the preset it was trained on (provenance)
+      rebased       model.json's `rebased` record, or None
       frozen        True = it runs on its own copy (parent edits can't touch it)
       parent_state  "same" | "changed" (the parent was edited since training) |
                     "missing" (the parent was deleted). For a legacy model
                     without a copy only "missing" is detectable.
       usable        False only for a legacy model whose parent is gone."""
     d = resolve_model_dir(name_or_path)
-    parent = model_meta(d).get("base_preset") or ""
+    meta = model_meta(d)
+    rebased = meta.get("rebased") or None
+    trained_on = meta.get("base_preset") or ""
+    parent = (rebased or {}).get("base_preset") or trained_on
     snap = d / BASE_SNAPSHOT
     frozen = snap.is_file()
     if not parent or not preset_file(parent).is_file():
@@ -372,7 +387,8 @@ def base_status(name_or_path):
     else:
         state = "same"
     return {"parent": parent, "frozen": frozen, "parent_state": state,
-            "usable": frozen or state != "missing"}
+            "usable": frozen or state != "missing", "trained_on": trained_on,
+            "rebased": rebased}
 
 
 def label_to_model(label):

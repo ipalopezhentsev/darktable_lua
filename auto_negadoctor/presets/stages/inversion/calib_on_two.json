@@ -1,0 +1,63 @@
+{
+  "_meta": {
+    "stage": "inversion",
+    "created": "2026-11-30",
+    "migrated_from": [
+      "presets/default_calib_on_two.json",
+      "presets/default_better_crop_and_inversion.json"
+    ],
+    "note": "split out of the original single-file preset(s) on 2026-11-30; the calibration it came from (rolls, upstream stages) was not recorded"
+  },
+  "neutral_patch": {
+    "MIN_PATCH_DENSITY": 0.05,
+    "PATCH_CHROMA_FLOOR": 0.02,
+    "PATCH_CHROMA_MAX": 0.35,
+    "PATCH_LUMA_FLOOR": 0.02,
+    "PATCH_STRIDE_DIV": 2,
+    "PATCH_UNIFORMITY_MAX": 0.575,
+    "PATCH_WIN_FRAC": 0.049375,
+    "HIGHLIGHT_CLIP_FRAC_MAX": 0.02,
+    "SHADOW_MIN_LUMA": 0.005,
+    "MIN_WIN_FRAC": 0.016
+  },
+  "levels": {
+    "P_LOW": 1.73046875,
+    "P_HIGH": 99.54453125000002,
+    "DMAX_DEFAULT": 1.9131874999999998,
+    "OFFSET_DEFAULT": 0.01914062500000001,
+    "HIGHLIGHT_BAND_PCT": [
+      71.875,
+      98.5
+    ]
+  },
+  "white_balance": {
+    "WB_LOW_DESAT": 0.0,
+    "WB_HIGH_DESAT": 0.0,
+    "WB_LOW_BAND_PCT": [
+      8.4375,
+      20.1171875
+    ],
+    "WB_HIGH_BAND_PCT": [
+      70.0,
+      95.0
+    ],
+    "WB_LOW_PRIOR": [
+      1.0921874999999999,
+      0.73828125,
+      0.68046875
+    ],
+    "WB_HIGH_PRIOR": [
+      1.81171875,
+      1.36953125,
+      1.0640625
+    ],
+    "WB_REGION_MIN_FRAC": 0.0001
+  },
+  "print": {
+    "PRINT_GAMMA": 4.501953125,
+    "PRINT_HI_CEIL": 0.9648046875,
+    "PRINT_HI_PCT": 99.91933593750001,
+    "PRINT_CLIP_BUDGET": 0.003,
+    "PRINT_TUNE_ITERS": 11
+  }
+}

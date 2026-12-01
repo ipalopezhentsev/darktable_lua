@@ -20,37 +20,71 @@ belong in a schema — a "different" value there is a corrupt sidecar, not a dif
 look — so each feature keeps those inline in its source.
 """
 import collections
+import hashlib
 import json
 import os
 
-_Field = collections.namedtuple("_Field", "kind doc")
+_Field = collections.namedtuple("_Field", "kind doc default")
+_NO_DEFAULT = object()
 
 
-def _F(doc, kind="float"):
+def _F(doc, kind="float", default=_NO_DEFAULT):
     """A schema entry. `kind` drives load-time coercion so a JSON `2` stays an int
-    and a JSON `[5, 30]` becomes the `(5.0, 30.0)` tuple the code expects."""
-    return _Field(kind, doc)
+    and a JSON `[5, 30]` becomes the `(5.0, 30.0)` tuple the code expects.
+
+    `default` is ONLY for a field ADDED after presets already exist: a preset that
+    predates it (an older named preset, an NN model's frozen base copy, a recorded
+    calibration session) loads with this value instead of failing validation, and
+    without its file being rewritten (which would change its digest). Fields
+    without a default stay mandatory."""
+    return _Field(kind, doc, default)
 
 
 class TuningSchema:
     """Holds a feature's FIELDS + GROUPS and serves its `Tuning` type + preset I/O.
 
-    `fields`  OrderedDict name -> _F(doc, kind in {float,int,tuple}).
+    `fields`  OrderedDict name -> _F(doc, kind in {float,int,tuple,bool,str}) — a
+              `str` field is a non-numeric SETTING (e.g. the name of a trained model
+              a stage uses), never fittable.
     `groups`  OrderedDict kind -> OrderedDict sub_stage -> [field names]; purely a
               cosmetic layout for the preset JSON (load flattens it). MUST partition
               FIELDS exactly (asserted) so a new constant can't be silently dropped.
     `presets_dir`  directory bare preset NAMEs resolve into (NAME -> NAME.json).
+    `pipeline`     optional ordered list of top-level GROUPS (= STAGES) forming a
+              processing chain: each stage runs on the output of the ones before it
+              (its UPSTREAM), so a stage preset calibrated on one upstream is only
+              trustworthy on that upstream. Enables the upstream checks below.
+
+    STAGED PRESETS. Each top-level group is a STAGE. A preset file maps every stage
+    to EITHER its values inline (nested by sub-stage, or flat — the classic layout)
+    OR the NAME of a stage preset, `presets/stages/<stage>/<name>.json`, holding
+    only that stage's constants plus a `_meta` block (provenance, and for a
+    calibrated stage the digests of the upstream stages it was calibrated on):
+
+        {"vignette": "default", "film_base": "default",
+         "crop": "tuned_crop1", "inversion": {...inline...}}
+
+    So one calibrated stage can be shared by many presets, and `load_with_info`
+    warns when a preset combines a stage with a different upstream than the one
+    it was calibrated on.
     """
 
-    def __init__(self, fields, groups, presets_dir, type_name="Tuning"):
+    STAGES_SUBDIR = "stages"
+
+    def __init__(self, fields, groups, presets_dir, type_name="Tuning", pipeline=None):
         self.FIELDS = fields
         self.GROUPS = groups
         self.PRESETS_DIR = presets_dir
+        self.PIPELINE = list(pipeline) if pipeline else []
+        assert all(s in groups for s in self.PIPELINE), "pipeline names unknown stages"
+        self.STAGE_OF = {n: stage for stage, subs in groups.items()
+                         for names in subs.values() for n in names}
         self.INT_FIELDS = frozenset(n for n, f in fields.items() if f.kind == "int")
         self.TUPLE_FIELDS = frozenset(n for n, f in fields.items()
                                       if f.kind == "tuple")
         self.BOOL_FIELDS = frozenset(n for n, f in fields.items()
                                      if f.kind == "bool")
+        self.STR_FIELDS = frozenset(n for n, f in fields.items() if f.kind == "str")
 
         # The grouping must cover EXACTLY the field set, once each.
         grouped = [n for kind in groups.values()
@@ -68,6 +102,8 @@ class TuningSchema:
 
     # -- coercion ----------------------------------------------------------
     def _coerce(self, name, val):
+        if name in self.STR_FIELDS:
+            return "" if val is None else str(val)
         if name in self.BOOL_FIELDS:
             return bool(val)
         if name in self.INT_FIELDS:
@@ -78,7 +114,13 @@ class TuningSchema:
 
     def from_mapping(self, raw, source="<mapping>"):
         """Build a Tuning from a flat name->value mapping, validating it covers
-        EXACTLY the schema (no missing or unknown keys) and coercing types."""
+        EXACTLY the schema (no missing or unknown keys) and coercing types. A
+        missing field that declares a `default` (added after older presets were
+        written) takes that default."""
+        raw = dict(raw)
+        for n, f in self.FIELDS.items():
+            if n not in raw and f.default is not _NO_DEFAULT:
+                raw[n] = f.default
         missing = [n for n in self.FIELDS if n not in raw]
         unknown = [n for n in raw if n not in self.FIELDS]
         if missing or unknown:
@@ -93,6 +135,8 @@ class TuningSchema:
         Raises on a stray/unknown key."""
         flat = {} if _flat is None else _flat
         for k, v in tree.items():
+            if k == "_meta":           # provenance, not values
+                continue
             if k in self.FIELDS:
                 if k in flat:
                     raise ValueError(f"preset {source}: field {k!r} appears twice")
@@ -115,11 +159,147 @@ class TuningSchema:
 
     def load(self, preset="default"):
         """Load + validate a preset (NAME or path) into an immutable Tuning. The
-        JSON may be nested by GROUPS or a flat name->value map (both accepted)."""
+        JSON may be nested by GROUPS or a flat name->value map (both accepted), and
+        any stage may be a reference to a stage preset (see the class doc)."""
+        return self.load_with_info(preset)[0]
+
+    def load_with_info(self, preset="default"):
+        """(Tuning, info). info = {"path", "stages": {stage: {"ref": stage-preset
+        name or None (inline), "meta": the stage file's _meta or {}, "digest"}},
+        "warnings": [str]} — a warning per stage calibrated on a DIFFERENT upstream
+        (stage values) than this preset gives it."""
         path = self.preset_path(preset)
         with open(path, encoding="utf-8") as fh:
             raw = json.load(fh)
-        return self.from_mapping(self._flatten(raw, path), source=path)
+        return self.resolve(raw, source=path)
+
+    def resolve(self, raw, source="<preset>"):
+        """(Tuning, info) of an in-memory preset mapping — what load_with_info does
+        after reading the file; lets a UI check a stage combination (its upstream
+        warnings) before writing it."""
+        flat, refs = {}, {}
+        for k, v in raw.items():
+            if k in self.GROUPS and isinstance(v, str):
+                sflat, smeta = self.read_stage(k, v)
+                for n, val in sflat.items():
+                    if n in flat:
+                        raise ValueError(f"preset {source}: field {n!r} appears twice")
+                    flat[n] = val
+                refs[k] = {"ref": v, "meta": smeta}
+            else:
+                self._flatten({k: v}, source, flat)
+        cfg = self.from_mapping(flat, source=source)
+        stages = {s: {"ref": (refs.get(s) or {}).get("ref"),
+                      "meta": (refs.get(s) or {}).get("meta") or {},
+                      "digest": self.stage_digest(cfg, s)} for s in self.GROUPS}
+        return cfg, {"path": source, "stages": stages,
+                     "warnings": self.upstream_warnings(stages)}
+
+    # -- stages ------------------------------------------------------------
+    def stage_fields(self, stage):
+        return [n for names in self.GROUPS[stage].values() for n in names]
+
+    def upstream_of(self, stage):
+        """The stages a stage runs on (earlier in the pipeline); [] without one."""
+        return (self.PIPELINE[:self.PIPELINE.index(stage)]
+                if stage in self.PIPELINE else [])
+
+    def stage_dir(self, stage):
+        return os.path.join(self.PRESETS_DIR, self.STAGES_SUBDIR, stage)
+
+    def stage_path(self, stage, name):
+        """A stage preset selector -> path: a bare NAME lives in
+        presets/stages/<stage>/NAME.json; a path is used verbatim."""
+        if (os.sep in name or (os.altsep and os.altsep in name)
+                or name.endswith(".json")):
+            return name
+        return os.path.join(self.stage_dir(stage), name + ".json")
+
+    def list_stage_presets(self, stage):
+        d = self.stage_dir(stage)
+        return sorted(f[:-5] for f in os.listdir(d)
+                      if f.endswith(".json")) if os.path.isdir(d) else []
+
+    def read_stage(self, stage, name):
+        """(flat values, _meta) of a stage preset; validates that it holds only
+        that stage's constants (a missing one that has a default is filled later)."""
+        path = self.stage_path(stage, name)
+        with open(path, encoding="utf-8") as fh:
+            raw = json.load(fh)
+        flat = self._flatten(raw, path)
+        foreign = sorted(n for n in flat if self.STAGE_OF.get(n) != stage)
+        if foreign:
+            raise ValueError(f"stage preset {path}: not {stage} constants: {foreign}")
+        return flat, raw.get("_meta") or {}
+
+    def stage_values(self, cfg, stage):
+        flat = self.to_mapping(cfg)
+        return collections.OrderedDict((n, flat[n]) for n in self.stage_fields(stage))
+
+    def stage_digest(self, cfg, stage):
+        """Fingerprint of a stage's VALUES (canonical JSON): two presets with the
+        same values for a stage agree, whatever file or layout they came from.
+
+        An UNSET optional setting — a str field at its empty default, e.g. "no
+        NN model" — is left out: adding such a field to a stage later then keeps
+        the digests other stages already recorded as their upstream (the stage's
+        behaviour is unchanged until a value is set)."""
+        vals = collections.OrderedDict(
+            (n, v) for n, v in self.stage_values(cfg, stage).items()
+            if not (n in self.STR_FIELDS and v == ""
+                    and self.FIELDS[n].default == ""))
+        canon = json.dumps(vals, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(canon.encode("utf-8")).hexdigest()[:16]
+
+    def upstream_warnings(self, stages):
+        """Warnings for stages whose recorded calibration upstream (_meta.upstream:
+        {stage: {"digest", "name"}}) differs from the upstream values they now sit
+        on. `stages` = load_with_info's info["stages"]."""
+        out = []
+        for s, st in stages.items():
+            for up, rec in ((st["meta"] or {}).get("upstream") or {}).items():
+                if up in stages and rec.get("digest") and \
+                        rec["digest"] != stages[up]["digest"]:
+                    now = stages[up]["ref"] or "inline values"
+                    out.append(f"{s} '{st['ref'] or 'inline'}' was calibrated on "
+                               f"{up} '{rec.get('name') or '?'}', but here {up} is "
+                               f"'{now}' (different values)")
+        return out
+
+    def describe(self, preset):
+        """One line per preset for tooltips: 'vignette: default · crop: x · …'."""
+        _cfg, info = self.load_with_info(preset)
+        return " · ".join(f"{s}: {st['ref'] or 'inline'}"
+                          for s, st in info["stages"].items())
+
+    def dump_stage(self, cfg, stage, path, meta=None):
+        """Write ONE stage of a Tuning as a stage preset (+ optional _meta)."""
+        nested = self.to_nested(cfg)[stage]
+        body = collections.OrderedDict()
+        if meta:
+            body["_meta"] = meta
+        body.update(nested)
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(body, fh, indent=2)
+            fh.write("\n")
+
+    def dump_composite(self, stages, path, meta=None):
+        """Write a preset whose stages are given as {stage: stage-preset NAME or
+        an inline {sub: {field: value}} / flat dict}. Every stage is required; the
+        result is validated by loading it back."""
+        missing = [s for s in self.GROUPS if s not in stages]
+        if missing:
+            raise ValueError(f"composite preset needs every stage; missing {missing}")
+        body = collections.OrderedDict()
+        if meta:
+            body["_meta"] = meta
+        for s in self.GROUPS:
+            body[s] = stages[s]
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(body, fh, indent=2)
+            fh.write("\n")
+        self.load(path)
 
     def to_mapping(self, cfg):
         """Tuning -> a FLAT JSON-ready dict (tuples become lists)."""

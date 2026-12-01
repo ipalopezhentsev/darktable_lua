@@ -1,0 +1,49 @@
+{
+  "_meta": {
+    "stage": "film_base",
+    "session": "2026-12-01_020856_film_base_04",
+    "created": "2026-12-01T02:07:16",
+    "rolls": [
+      "2506-1",
+      "2510-11-1",
+      "2511-12-1",
+      "2512-2601-1",
+      "2305-1",
+      "2404-06-1",
+      "2406-07-1",
+      "2410-1"
+    ],
+    "objective": {
+      "initial": 0.1776,
+      "final": 0.1776
+    },
+    "fitted": [],
+    "comment": "analytical film base on the 8 film-base ground-truth rolls (4 fixture rolls + 4 film-base-only rolls of 2026-11-30); the baseline of film_base_nn",
+    "base_preset": "default_nn_crop_and_nn_direct_inversion",
+    "upstream": {
+      "vignette": {
+        "name": "default",
+        "digest": "466d5e4e3f14b1d4"
+      }
+    }
+  },
+  "mask": {
+    "BASE_GB_TOL": 1.05,
+    "BASE_MIN_LUMA": 0.04,
+    "BASE_MIN_RG_RATIO": 1.2,
+    "BASE_UNIFORMITY_MAX": 0.05,
+    "BASE_WIN_FRAC": 0.016,
+    "CLIP_FRAC_MAX": 0.02
+  },
+  "rectangle": {
+    "BASE_SCAN_STRIDE_FRAC": 0.004,
+    "BASE_MASK_SOLID_FRAC": 0.7,
+    "BASE_REL_DENSITY_TOL": 0.1
+  },
+  "roll": {
+    "BASE_AREA_MIN_FRAC": 0.008
+  },
+  "nn": {
+    "FILM_BASE_NN_MODEL": ""
+  }
+}

@@ -1,0 +1,341 @@
+# Adding a ground-truth roll and retraining on it
+
+Three things, and only the first is manual:
+
+1. **Mark the roll** in the debug UI: fix only what is wrong — base, crops, look.
+   Whatever you leave untouched counts as correct.
+2. **Ground truth → Save as ground-truth roll…** in the same window: the files go
+   where the calibrations read them.
+3. **Calibration manager → Configs → `retrain_chain` → Enqueue ▶**: vignette (only if needed) → NN
+   film base → NN crop → direct NN inversion, each step trained on the previous
+   step's result, adopted when it wins. About an hour, unattended.
+
+Then switch darktable to the new preset: set the config's `activate` to yes, or
+edit `presets/active.txt`.
+
+**Why this order.** Each stage works on what the stages before it produced:
+
+- the film base is read from vignette-corrected frames;
+- the crop finds the picture's edges by comparing pixels with the film base;
+- the inversion reads the negative inside the crop, relative to the film base.
+
+A model sees the inputs its upstream stages give it. Change an upstream stage
+and the model gets inputs it was never trained on, so retrain every stage after
+the one you changed.
+
+The vignette is the exception: it is estimated per roll, from that roll's own
+frames, at run time. Its calibration only tunes the estimator so it never gives
+up on a roll. So it is checked, and re-fitted only when the new roll fails.
+
+**What is not retrained:**
+
+| analytical stage | constants it uses |
+|---|---|
+| crop | `better_crop` |
+| inversion | `calib_on_two` |
+| film base | `default` |
+
+The NN stages keep these only as a fallback (B&W rolls, NN errors) and as the
+baseline the ADOPT verdicts compare against.
+
+---
+
+## 1. Mark the roll in darktable
+
+**Untouched = correct.** Review every frame, and fix only what is wrong. For
+whatever you say you reviewed when saving (step 2), a frame you didn't touch
+counts as right exactly as the UI showed it: its auto crop, its auto look, the
+roll's film base.
+
+1. In lighttable, select every frame of the new roll.
+2. Run **AutoNegadoctor**. The debug UI opens with the active preset's result.
+3. Review in this order. Each later item is computed from the earlier ones, and
+   the UI re-analyzes as you go.
+   1. **Film base.** Check the gold GLOBAL box and the `film base:` info line.
+      If the base is wrong: go to a frame where the true base is visible (a
+      divider strip, the rebate) and press `1`. Drag a rectangle around the true
+      base, then choose **Adjust → Set global film base from this frame**. The
+      whole roll is re-analyzed on that base.
+   2. **Crops.** Where a crop is wrong, press `8` and drag a rectangle around
+      the true picture content, or drag single edges.
+   3. **Look.** Where a frame looks wrong, use the wb wheels and the print
+      parameters (`4`–`7`).
+
+**Marking everything in one session is fine.** The chain still trains the stages
+in pipeline order, because each marking is stored as a target that doesn't
+depend on which models produced the starting point:
+
+| marking | stored as | what a training step compares it with |
+|---|---|---|
+| vignette | nothing (no marking) | — |
+| film base | a location: your override patch, or the base shown | re-measured on the frames as corrected by the vignette of that step |
+| crop | the true content rectangle (fractions of the frame): yours, or the auto crop shown | the crop predicted from that step's vignette + film base |
+| look | the picture you approved: your final settings (or the auto ones shown), incl. the base on screen | the picture rendered from that step's vignette + film base + crop |
+
+Each trainer takes its inputs from the preset the previous chain step produced,
+and its target from your markings. The only ordering that matters is while
+marking: fix the film base before tuning the look. A base override re-analyzes
+the roll, so look edits made before it would need redoing.
+
+If the vignette is re-fitted, the look target is rendered on the newly corrected
+frames. It then differs slightly from what you saw, in the corners only.
+
+You can split the work over two darktable runs, for example crops one evening
+and the look another. Do step 2 at the end of each run: each save adds its own
+session folder to the roll.
+
+## 2. Save it as a ground-truth roll
+
+In the same debug UI window, choose **Ground truth → Save as ground-truth roll…**
+(the menu only appears in a window opened by the AutoNegadoctor action). The
+dialog asks for:
+
+- **roll id**: pre-filled from the folder your raws sit in, e.g. `2603-1`;
+- **session folder**: `gt_<date>_<time>`;
+- **I reviewed the film base / crops / look**: all ticked by default. For each
+  ticked kind, an untouched frame counts as correct as shown. Untick what you
+  didn't look at, e.g. the look on a crops-only evening. With only the film base
+  ticked, the roll goes to `tests/fixtures/film_base_rolls/<roll>/` (only the
+  film-base calibrations read it); otherwise it goes to
+  `tests/fixtures/rolls/<roll>/`.
+
+It then:
+
+- **hard-links** the TIFF exports into the roll folder. They are stored on disk
+  only once, and they survive deleting the darktable temp folder. darktable never
+  rewrites an export: a fresh export goes to a new temp folder.
+- merges `exif_params.txt` and `source_paths.txt` into the roll folder;
+- **copies** every frame's `*_debug_nega.json` (the settings shown) and
+  `*_annotations.json` (your edits; an empty one for an untouched frame) into
+  the session folder, plus `gt_session.json`, which records what you reviewed.
+  The UI keeps rewriting its own copies, so later edits don't leak into the
+  ground truth.
+- shows what the calibrations will get from the roll, and flags (`!`) the
+  frames that fall out and why. A full roll should show:
+  - crop ground truth N/N (it says how many are "approved as shown");
+  - look ground truth N/N;
+  - a film base (`override` or `approved_auto`);
+  - no `!` lines.
+
+It refuses rather than overwrites:
+- a session folder that already exists;
+- a TIFF of the same name but different size (a re-export at another width);
+- missing EXIF;
+- missing settings files.
+
+A second pass, for example the look after the crops, reuses the TIFFs already
+there. A saved session's verdict covers every frame for what it reviewed: when
+two sessions judge the same thing, the folder whose name sorts last wins. The
+dated default names keep that chronological. A crops-only pass therefore
+replaces the earlier crops, edited or not, but leaves the look and film base of
+the earlier session alone.
+
+All eight ground-truth rolls are in this format since 2026-12-01: the older
+ones were converted, see below. A session folder without `gt_session.json`
+still keeps the old meaning: only explicit edits count, plus the base a look
+was tuned on.
+
+Close the window as usual afterwards. Apply back to darktable as you like; the
+temp folder can now be deleted.
+
+**Without the UI**, for a temp folder you kept:
+
+```
+uv run python auto_negadoctor/tests/add_gt_roll.py "%TEMP%\darktable_autonegadoctor_<n>" [--roll 2603-1] [--reviewed film_base,crop,look]
+```
+
+To check every ground-truth roll at any time:
+
+```
+uv run python auto_negadoctor/tests/check_gt_rolls.py [roll_id]
+```
+
+## 3. Retrain the chain
+
+The chain is a calibration kind of its own, `retrain_chain`. Open the
+calibration manager (darktable action **AutoNegadoctor_Calibration**). In the
+**Configs** tab, its group **▶ retrain_chain** sits above the stages and holds
+the config `retrain_chain`. Select it, adjust it, and click **Enqueue ▶**. Save
+a variant with **Save As…** like any config.
+
+- **method**: `run`, or `plan`, which only prints the base, the tag and every
+  name it would write.
+- **base preset** (the dropdown): the preset the chain starts from. Empty means
+  darktable's active preset.
+- **tag**: empty means today's date, e.g. `02Dec2026`, with `b`, `c`, … when
+  taken.
+- **start_at / stop_after**: the first and last step; all four by default.
+- **activate**: yes switches `presets/active.txt` to the final preset, when it
+  is consistent.
+- **vignette_config / film_base_config / crop_config / inversion_config**: which
+  config each step runs. Each dropdown offers that kind's configs; **Open ▸**
+  beside it loads the chosen config into the editor, asking first if you have
+  unsaved edits. The chain sets each step's base preset itself.
+
+It runs as one queue job with its live output, and needs `uv sync --group nn`
+(PyTorch for training). From a terminal:
+
+```
+uv run python auto_negadoctor/tests/run_calibration.py --config auto_negadoctor/tests/calibrations/configs/retrain_chain.json [--method plan]
+```
+
+### What it does
+
+| step | session (config) | wins when | adopted as |
+|---|---|---|---|
+| 1. vignette | `vignette_default`, method `none` | no roll rejected → **no re-fit**, the vignette stays | — |
+| | otherwise `vignette_default` re-fitted | then 0 rolls rejected | `vignette_<tag>` |
+| 2. film base | `film_base_nn_cv` (your 5 rolls + the film-base-only rolls) | no roll newly wrong (> 0.02 D) and fewer wrong than the analytical search (or as few, no larger error) | `nn_base_<tag>` |
+| 3. crop | `crop_nn_cv_nn_base` | lower held-out total than the analytical crop **and** better on ¾ of the rolls (4 of 5) | `nn_crop_<tag>` |
+| 4. inversion | `inversion_nn_direct_cv_nn_base` | better than the analytical inversion on ¾ of the rolls (4 of 5) and no new clipping frames | `nn_direct_<tag>` |
+
+Every step:
+- is an ordinary recorded session in `tests/calibrations/`, listed in the Results
+  tab like any other;
+- runs on the preset the step before produced;
+- when it wins, is adopted exactly like **Results → Adopt as stage preset…**: the
+  stage preset plus its model folder, and a preset with that stage swapped in —
+  `chain_<tag>_1_vignette`, `chain_<tag>_2_film_base`, `chain_<tag>_3_crop`.
+
+The result of step 4 is **`chain_<tag>`**.
+
+**When a step doesn't win**, the chain keeps the stage the base preset already
+has, but only if nothing upstream of it changed in this run. If something
+upstream did change, keeping the stage would mean running it on inputs it never
+saw, so the chain **stops** and darktable stays unchanged. Example: the vignette
+was re-fitted, then the film base loses, so the old film base model can't stay.
+
+The chain never overwrites an existing preset or model; it stops with an error
+instead. It switches `active.txt` only when asked, and only when `chain_<tag>`
+has no upstream warnings, i.e. every stage sits on what it was trained on.
+
+**Results.**
+- **Summary:** the chain records a session of its own,
+  `tests/calibrations/<date>_retrain_chain_NN/`. It shows in the **Results** tab
+  under the ▶ retrain_chain group; double-clicking the finished job jumps there.
+  Its report has one row per step: config, base, session links, the verdict line
+  and what was done. `chain.log` holds the full output, and
+  `INDEX_retrain_chain.md` gets a row.
+- **Final preset:** `chain_<tag>` appears in the manager's Presets tab and the
+  debug UI's preset dropdown. To compare old and new, run AutoNegadoctor on any
+  roll and switch between the two.
+- **Resume after a stop or error:** the report says how. Set start_at to the
+  step that stopped, the base preset to the last preset made, and keep the same
+  tag.
+
+**Did the new roll help?** The verdicts compare against the analytical stage, not
+against the model darktable runs now. Compare the old rolls' held-out numbers
+with the previous session of the same kind (`tests/calibrations/INDEX_<kind>.md`
+→ `report.md`). In both, each roll is scored by a model that never saw it.
+
+**Budget** (from the 4-roll runs, scaled up):
+
+| step | time |
+|---|---|
+| vignette check | under 1 min |
+| NN film base | ~5 min |
+| NN crop | ~35 min |
+| direct NN inversion | ~10 min |
+
+`tests/nn_cache/` holds the training caches, per roll for each base preset trained
+on: about 0.3 GB for the inversion, 55 MB for the crop and 10 MB for the film base.
+It never drops the caches of older presets. Delete those you no longer train
+on; they're rebuilt when needed.
+
+---
+
+## By hand (what the chain automates)
+
+Same steps in the calibration manager:
+1. In the Configs tab, pick the config from the table above and set its base
+   preset (the dropdown).
+2. Click **Enqueue ▶**.
+3. Read the verdict in the Results tab.
+4. Click **Adopt as stage preset…** and answer **Yes** to "Also create a preset
+   that uses it". That preset is the next step's base.
+
+For the vignette, run with method **none** first and re-fit only when a roll is
+rejected. Finally, write the last preset into `presets/active.txt`.
+
+Manual file placement, equivalent to step 2:
+
+| from the darktable temp folder | to |
+|---|---|
+| `*.tif`, `exif_params.txt`, `source_paths.txt` | `auto_negadoctor/tests/fixtures/rolls/<roll_id>/` |
+| `*_annotations.json`, `*_debug_nega.json` | `…/<roll_id>/<session name>/` |
+
+If you copy by hand between two darktable runs on the same frames, copy the first
+run's files out before starting the second. A re-run may reuse the temp folder
+and replace its annotation files.
+
+## Converting the older rolls to the new format
+
+**Done on 2026-12-01 for all eight rolls.** Each now holds a single
+`gt_0_converted_2026-12-01/` session:
+- the four full rolls: film base, crops and look reviewed;
+- the night rolls: film base reviewed.
+
+The ground truth was verified identical before the old folders were removed:
+`correct-crops/` + `correct-inversion/`, and `darktable-session/` on the night
+rolls. They're in git history, and all of them are also in
+`C:\tmp\gt_legacy_backup_2026-12-01.zip`.
+
+For any other roll you still have in the old layout:
+
+1. **Check:** run `uv run python auto_negadoctor/tests/convert_legacy_gt.py`.
+   It's a dry run: for every roll it builds the converted session in a temp copy
+   and checks that it gives exactly the same ground truth, both alone and next to
+   the old folders. That covers crops, look, the settings each look renders
+   from, and the film base.
+2. **Convert:** run it again with `--write`. Each roll gets
+   `gt_0_converted_<date>/`, holding every frame's merged edits, the settings its
+   look was tuned on, and `gt_session.json`. A kind is declared reviewed only
+   where every frame already has explicit ground truth: film base, crops and
+   look on the four full rolls; film base only on the night rolls. So nothing
+   new gets approved.
+3. **Delete the old folders** once you're happy, e.g.
+   `git rm -r <roll>/correct-crops <roll>/correct-inversion`. Until then they're
+   harmless: the converted session sorts after them and wins.
+
+Afterwards:
+- The next training run rebuilds its caches for these rolls, because the file
+  layout changed. Results are identical.
+- The old analytical crop calibration stops counting the 6 frames cropped in
+  both folders (on 2506-1 and 2511-12-1) twice.
+
+**Reviewing a saved roll again:**
+1. In darktable, run **AutoNegadoctor_Apply_From_Folder** and pick
+   `<roll>/gt_0_converted_<date>/`, or any saved session. It finds the TIFFs in
+   the roll folder.
+2. Fix what's wrong. Your changes are saved straight into that folder, which
+   stays in the new format: untouched = approved.
+
+Two cautions:
+- On close, "apply annotations back to darktable" is ticked by default. It
+  writes the ground truth into the darktable images you have selected, matched
+  by file name. Untick it if you only reviewed.
+- Switching the preset dropdown there re-saves every frame's stored settings
+  under that preset, so your look edits then sit on the new analysis. Only do it
+  on purpose.
+
+## Variants
+
+- **Film base only**: you checked the base but not crops or the look. Save with
+  only "I reviewed the film base" ticked. Only step 2 learns from it, but still run the whole
+  chain: crop and inversion must be retrained on a new film base model.
+- **B&W roll**: the NN stages are colour-only and skip it; it keeps the
+  analytical base search and crop. Only the vignette check uses it.
+- **Several new rolls**: save them all, then run the chain once.
+
+## Afterwards
+
+Commit:
+- the roll's JSON files plus `exif_params.txt` and `source_paths.txt` (the TIFFs
+  are git-ignored);
+- the new presets and `presets/stages/*/<name>.json` with their model folders;
+- the sessions under `tests/calibrations/` (the chain's own included);
+- `active.txt`.
+
+Keep the intermediate `chain_<tag>_<n>_*` presets: the sessions record them as
+their base. After a fresh checkout, get the TIFFs back as described in
+`tests/fixtures/rolls/README.md`.

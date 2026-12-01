@@ -63,6 +63,39 @@ ROLL_2511_12_1_E = [84.0253, 85.3364, 87.0038, 86.8614, 86.6443, 86.4116,
     111.2731]
 
 
+# roll 2410-2503-1 — Sigma 50mm macro + JJC holder (another rig): a real,
+# strong, smooth falloff (~1.5x at r=0.75, cross-checked against the unexposed
+# rebate on DSC_0010), then the LAST bin collapses (holder/shadow in the outer
+# ring): target steps 4.08x. Captured 2026-11-30 at 2000px, 21 bins.
+ROLL_2410_2503_1_R = [0.023, 0.068, 0.114, 0.159, 0.205, 0.25, 0.295, 0.341,
+    0.386, 0.432, 0.477, 0.523, 0.568, 0.614, 0.659, 0.705, 0.75, 0.795, 0.841,
+    0.886, 0.932]
+ROLL_2410_2503_1_E = [16.031, 16.3644, 16.2488, 16.5268, 16.1713, 16.3885,
+    16.5064, 16.2872, 15.7357, 15.0328, 14.69, 14.1342, 13.512, 12.6682,
+    11.9291, 11.5067, 11.2574, 10.4294, 9.4569, 8.5833, 2.1028]
+
+
+def test_holder_jump_tail_cut():
+    """A sudden collapse of the outermost ring is holder intrusion, not
+    vignetting: it must be cut, or the fit pins at its range limits (strength 1,
+    steepness 1, residual 1.14) and over-brightens every edge."""
+    print("roll 2410-2503-1 (outer-ring holder jump):")
+    params, info = an.fit_vignette_profile(
+        ROLL_2410_2503_1_R, ROLL_2410_2503_1_E, used=35)
+    check("vignette found", params is not None, str(info.get("reason")))
+    if params:
+        check("jump bin cut (20 of 21 bins kept)", info["bins"] == 20,
+              f"bins={info.get('bins')}")
+        check("fit no longer degenerate (residual < 0.05)",
+              info["residual"] < 0.05, str(info.get("residual")))
+        check("steepness off its range limit", params["steepness"] < 0.99,
+              str(params["steepness"]))
+        # the kept profile itself says ~1.47x at r=0.75 — the model must follow it
+        mult = float(an.nm.vignette_spline(0.75, **params))
+        check("correction at r=0.75 ~1.47x (data), not ~1.76x",
+              approx(mult, 1.47, 0.08), f"{mult:.3f}")
+
+
 def test_reference_roll_unchanged():
     print("roll 2512-2601-1 (reference, centre-brightest):")
     params, info = an.fit_vignette_profile(
@@ -163,6 +196,7 @@ def main():
     test_reference_roll_unchanged()
     test_central_dip_roll_now_corrected()
     test_corner_leak_tail_still_cut()
+    test_holder_jump_tail_cut()
     test_frame_cache_envelope_identical()
     print()
     if FAILURES:

@@ -1,0 +1,37 @@
+{
+  "stem": "DSC_0039",
+  "patch_corrections": {},
+  "print_overrides": {
+    "D_max": {
+      "applied": 1.9163203189595595,
+      "corrected": 3.23
+    },
+    "black": {
+      "applied": 0.0038894251894929788,
+      "corrected": 0.138
+    },
+    "exposure": {
+      "applied": 1.150385176561534,
+      "corrected": 1.2058078276907604
+    },
+    "gamma": {
+      "applied": 4.672492064960668,
+      "corrected": 4.09
+    }
+  },
+  "wb_overrides": {
+    "shadows": {
+      "applied": [
+        0.6597561178668776,
+        0.6708073656315023,
+        1.0
+      ],
+      "corrected": [
+        0.5851262143112365,
+        0.8715764126553737,
+        1.0
+      ]
+    }
+  },
+  "patch_notes": {}
+}

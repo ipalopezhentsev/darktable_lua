@@ -1,0 +1,36 @@
+{
+  "kind": "inversion_nn_direct",
+  "rolls": [
+    "2506-1",
+    "2510-11-1",
+    "2511-12-1",
+    "2512-2601-1"
+  ],
+  "comment": "Direct NN inversion (the swept default regime: linear, anchored tone, gray-world wb, 5 members): leave-one-roll-out verdict vs the analytical inversion + the final model trained on all rolls.",
+  "fit": {
+    "method": "train",
+    "cross_validate": true,
+    "cv_final_fit": true,
+    "base_preset": "default_nn_crop_and_inversion",
+    "epochs": 60,
+    "ensemble": 5,
+    "hidden": "",
+    "shrink": 1.0,
+    "tone_mode": "anchored",
+    "wb_gray": 1,
+    "jitter_views": 4,
+    "params": {}
+  },
+  "base_preset": "default_nn_crop_and_inversion",
+  "base_stages": {
+    "vignette": "default",
+    "film_base": "default",
+    "crop": "nn_crop_30Nov2026",
+    "inversion": "calib_on_two"
+  },
+  "stage": "inversion",
+  "metric": "histogram_emd_total of the DIRECT NN's render (params predicted from the negative alone) vs GT-render \u2014 the inversion metric + pixels; with cross-validation every frame is scored by a model that never saw its roll",
+  "created": "2026-11-30T22:22:06",
+  "git_commit": "675c750",
+  "command_line": "auto_negadoctor/tests/run_calibration.py --config auto_negadoctor/tests/calibrations/configs/inversion_nn_direct_cv.json"
+}

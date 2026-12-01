@@ -1,0 +1,59 @@
+{
+  "_meta": {
+    "stage": "crop",
+    "session": "2026-11-30_172035_crop_nn_01",
+    "created": "2026-11-30T16:52:47",
+    "rolls": [
+      "2506-1",
+      "2510-11-1",
+      "2511-12-1",
+      "2512-2601-1"
+    ],
+    "objective": 1.497429315543088,
+    "fitted": [
+      "CROP_NN_MODEL"
+    ],
+    "kind": "crop_nn",
+    "comment": "NN crop (the swept default regime): leave-one-roll-out verdict vs the analytical better_crop + the final model trained on all rolls.",
+    "base_preset": "default_better_crop_and_inversion",
+    "upstream": {
+      "vignette": {
+        "name": "default",
+        "digest": "466d5e4e3f14b1d4"
+      },
+      "film_base": {
+        "name": "default",
+        "digest": "6508abe6573c5716"
+      }
+    },
+    "model_dir": "model",
+    "model_field": "CROP_NN_MODEL",
+    "adopted": "2026-11-30T17:21:10",
+    "model": "nn_crop_30Nov2026/ (copied from 2026-11-30_172035_crop_nn_01/model)"
+  },
+  "border": {
+    "BORDER_MAX_FRAC": 0.08
+  },
+  "content": {
+    "HOLDER_LUMA_THR": 0.026601562500000002,
+    "CROP_JUNK_LINE_FRAC": 0.09687500000000002,
+    "CROP_LEAK_MARGIN_D": 0.03421875,
+    "CROP_REBATE_MARGIN_D": 0.12687500000000002,
+    "CROP_REBATE_LINE_FRAC": 0.18265625,
+    "CROP_REBATE_TERM_FRAC": 0.04,
+    "CROP_REBATE_MAX_FRAC": 0.026875000000000003,
+    "CROP_REBATE_HUE_TOL": 0.02,
+    "CROP_REBATE_WIDE_MAX_D": 0.387109375,
+    "CROP_REBATE_WIDE_LINE_FRAC": 0.8,
+    "CROP_REBATE_BAND_HUE_TOL": 0.009375,
+    "CROP_REBATE_WIDE_FRAC": 0.55,
+    "CROP_PAD_FRAC": 0.005000000000000001,
+    "CROP_SHADOW_REL": 0.7468750000000001,
+    "CROP_SHADOW_MAX_FRAC": 0.0309375,
+    "CROP_SHADOW_CORE_FRAC": 0.0166875,
+    "CROP_GAP_TOL_FRAC": 0.0153125
+  },
+  "nn": {
+    "CROP_NN_MODEL": "nn_crop_30Nov2026"
+  }
+}

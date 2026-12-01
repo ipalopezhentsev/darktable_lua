@@ -1,0 +1,24 @@
+{
+  "kind": "film_base",
+  "rolls": [
+    "2506-1",
+    "2510-11-1",
+    "2511-12-1",
+    "2512-2601-1"
+  ],
+  "comment": "grid over BASE_REL_DENSITY_TOL: the report's optimal range = every value that gets each roll's approved base right; the fit takes its middle",
+  "fit": {
+    "method": "grid",
+    "downsample": 2,
+    "tolerances": {
+      "base_tol_d": 0.02
+    },
+    "params": {
+      "BASE_REL_DENSITY_TOL": {}
+    }
+  },
+  "metric": "sum over rolls of the global film base's density error beyond base_tol_d vs the APPROVED base (your override, else the inversion GT session's stored winner)",
+  "created": "2026-11-30T11:52:51",
+  "git_commit": "675c750",
+  "command_line": "auto_negadoctor/tests/run_calibration.py --config auto_negadoctor/tests/calibrations/configs/film_base_tol_grid.json"
+}

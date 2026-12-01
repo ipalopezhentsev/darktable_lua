@@ -122,5 +122,14 @@
     }
   },
   "format": 1,
-  "feature_version": 1
+  "feature_version": 1,
+  "rebased": {
+    "date": "2026-11-30",
+    "base_preset": "default_nn_crop_and_inversion",
+    "trained_base_copy": "base_preset_trained.json",
+    "changed_stages": {
+      "crop": "better_crop -> nn_crop_30Nov2026"
+    },
+    "note": "runs on base_preset.json (staged: vignette default, film_base default, crop nn_crop_30Nov2026, inversion calib_on_two) instead of the copy it was trained on; base_preset (above) stays the training provenance"
+  }
 }

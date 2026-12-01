@@ -1643,6 +1643,8 @@ class NegadoctorDebugUI(DebugUIBase):
         ("┊", "#00ff88", "Corrected position"),
         ("▒", "#ff6060", "Rejected outside crop (M)"),
         ("□", "#44ee44", "User crop (true content)"),
+        ("┊", "#999999", "Auto crop (crop selected; NN or analytical)"),
+        ("┊", "#c080ff", "Analytical crop under an NN crop (crop selected)"),
         ("■", "#ff3030", "Clipped highlights (L)"),
         ("■", "#4080ff", "Clipped shadows (L)"),
     ]
@@ -1794,6 +1796,12 @@ class NegadoctorDebugUI(DebugUIBase):
         cmd(adj, "Snapshot current settings", self._take_snapshot, "S")
         cmd(adj, "Restore to snapshot", self._restore_snapshot, "Z")
         cmd(adj, "Compare with snapshot", self._toggle_snapshot_compare, "D")
+
+        # Ground truth: only a session with fresh exports (the darktable action)
+        # has the TIFFs + EXIF a ground-truth roll needs.
+        if self.run_mode:
+            gt = self.menu_cascade(menubar, "Ground truth")
+            cmd(gt, "Save as ground-truth roll…", self._save_as_gt_roll)
 
     def extend_help_menu(self, helpm):
         self.menu_command(helpm, "Marker legend…", self._show_legend)
@@ -2227,9 +2235,10 @@ class NegadoctorDebugUI(DebugUIBase):
             ordered.append(n)
             kids = children.get(n, [])
             ordered += kids
+            tip = [f"Tuning preset presets/{n}.json"] + self._preset_stage_lines(n)
+            info[n] = (n, "\n".join(tip), True)
             if kids:
-                tip = [f"Tuning preset presets/{n}.json",
-                       f"Base preset of NN model(s): {', '.join(kids)}"]
+                tip.append(f"Base preset of NN model(s): {', '.join(kids)}")
                 if set(kids) - legacy:
                     tip.append("Each model runs on its own frozen copy of this preset "
                                "taken at training, so editing it doesn't change "
@@ -2240,6 +2249,18 @@ class NegadoctorDebugUI(DebugUIBase):
                                "keep it unchanged, or retrain the model.")
                 info[n] = (n, "\n".join(tip), True)
         return ordered + orphans, info
+
+    @staticmethod
+    def _preset_stage_lines(name):
+        """Tooltip lines: which stage preset each pipeline stage uses (staged
+        presets, presets/stages/) + any upstream-mismatch warnings."""
+        import auto_negadoctor as an
+        try:
+            _cfg, inf = an._tuning.load_with_info(name)
+        except Exception as e:   # noqa: BLE001
+            return [f"(can't read: {e})"]
+        out = [f"  {s}: {st['ref'] or 'inline values'}" for s, st in inf["stages"].items()]
+        return out + [f"⚠ {w}" for w in inf["warnings"]]
 
     @staticmethod
     def _nn_preset_entry(label, name, meta, st):
@@ -2258,7 +2279,21 @@ class NegadoctorDebugUI(DebugUIBase):
         lines = [f"NN model presets/{name}/",
                  f"Base preset: {parent} — the analysis runs on it, then the model "
                  "corrects each frame."]
-        if st["frozen"]:
+        rb = st.get("rebased")
+        if rb:
+            lines.append(
+                f"REBASED {rb.get('date', '')}: trained on "
+                f"{st.get('trained_on') or '?'}, it now runs on presets/{name}/"
+                f"{nn_spec.BASE_SNAPSHOT} = {parent} ("
+                + ", ".join(f"{k}: {v}" for k, v in
+                            (rb.get("changed_stages") or {}).items())
+                + "). Its corrections were learned on the original base's "
+                "results; retrain (calibration kind inversion_nn) on the new base "
+                f"to fit them to it. The trained copy is kept as presets/{name}/"
+                f"{rb.get('trained_base_copy', '?')}.")
+            lines += ["Its base, by stage:"] + NegadoctorDebugUI._preset_stage_lines(
+                str(nn_spec.resolve_model_dir(name) / nn_spec.BASE_SNAPSHOT))
+        elif st["frozen"]:
             lines.append(f"It runs on its OWN frozen copy of that preset "
                          f"(presets/{name}/{nn_spec.BASE_SNAPSHOT}, taken at "
                          f"training), so editing or deleting presets/{parent}.json "
@@ -2448,6 +2483,88 @@ class NegadoctorDebugUI(DebugUIBase):
                                     f"{stem}{self.ANNOTATION_SUFFIX}")
             if os.path.exists(ann_path):
                 self._auto_save(stem)
+
+    # -- Ground truth → Save as ground-truth roll… (docs/adding_a_gt_roll.md) ----
+    def _gt_roll_dialog(self, guess):
+        """Ask roll id / session folder / what was reviewed. Returns
+        (roll_id, session_name, reviewed kinds) or None."""
+        from PySide6 import QtWidgets
+        import add_gt_roll as agr
+        dlg = QtWidgets.QDialog(self.root)
+        dlg.setWindowTitle("Save as ground-truth roll")
+        form = QtWidgets.QFormLayout(dlg)
+        intro = QtWidgets.QLabel(
+            "Copies this session's markings (+ the settings shown) and hard-links "
+            "its TIFF exports + EXIF into the calibration fixtures. Then run the "
+            "calibration manager's config retrain_chain.\n\n"
+            "Tick what you REVIEWED in this session: for those, a frame you didn't "
+            "touch counts as correct exactly as shown.")
+        intro.setWordWrap(True)
+        form.addRow(intro)
+        roll_edit = QtWidgets.QLineEdit(guess or "")
+        form.addRow("roll id", roll_edit)
+        sess_edit = QtWidgets.QLineEdit(agr.default_session_name())
+        form.addRow("session folder", sess_edit)
+        boxes = {}
+        for kind, text in (("film_base", "film base"), ("crop", "crops"),
+                           ("look", "look (wb + print)")):
+            boxes[kind] = QtWidgets.QCheckBox(f"I reviewed the {text}")
+            boxes[kind].setChecked(True)
+            form.addRow(boxes[kind])
+        where = QtWidgets.QLabel()
+
+        def _where():
+            fb_only = not (boxes["crop"].isChecked() or boxes["look"].isChecked())
+            where.setText("→ tests/fixtures/" + ("film_base_rolls/ (only the film-base "
+                                                 "calibrations read it)" if fb_only
+                                                 else "rolls/"))
+        for b in boxes.values():
+            b.toggled.connect(lambda _on: _where())
+        _where()
+        form.addRow(where)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok
+                                        | QtWidgets.QDialogButtonBox.Cancel)
+        bb.accepted.connect(dlg.accept)
+        bb.rejected.connect(dlg.reject)
+        form.addRow(bb)
+        if dlg.exec() != QtWidgets.QDialog.Accepted:
+            return None
+        return (roll_edit.text().strip(), sess_edit.text().strip(),
+                [k for k, b in boxes.items() if b.isChecked()])
+
+    def _save_as_gt_roll(self):
+        """Put this session's frames, EXIF and annotations into the calibration
+        fixtures (tests/add_gt_roll.py) and show what the calibrations will get
+        from the roll (tests/check_gt_rolls.py)."""
+        from PySide6 import QtWidgets
+        tests = str(Path(__file__).resolve().parent / "tests")
+        if tests not in sys.path:
+            sys.path.insert(0, tests)
+        import add_gt_roll as agr
+        if not self.images:
+            return
+        # the on-disk session must be what the screen shows (as on close)
+        if getattr(self, "_session_switched", False):
+            self._persist_active_session(self._current_preset_label)
+        got = self._gt_roll_dialog(agr.guess_roll_id(self.session_dir))
+        if not got:
+            return
+        roll_id, session_name, reviewed = got
+        lines = []
+        try:
+            res = agr.save_gt_roll(self.session_dir, roll_id, session_name,
+                                   reviewed=reviewed,
+                                   stems=[im["stem"] for im in self.images],
+                                   log=lines.append)
+            report = agr.check_text(roll_id, res["reviewed"] == ["film_base"])
+        except Exception as e:   # noqa: BLE001
+            QtWidgets.QMessageBox.critical(self.root, "Save as ground-truth roll",
+                                           str(e))
+            return
+        QtWidgets.QMessageBox.information(
+            self.root, "Save as ground-truth roll",
+            "\n".join(lines) + "\n\n" + report + "\n\nNext: calibration manager → "
+            "Configs → retrain_chain → Enqueue (docs/adding_a_gt_roll.md).")
 
     def _capture_exported_baseline(self):
         """Remember the constants + preset name the baked "(as exported)" state
@@ -2969,12 +3086,39 @@ class NegadoctorDebugUI(DebugUIBase):
             d.append("★ GLOBAL film-base winner (auto)")
         elif fb.get("global_winner_stem"):
             d.append(f"auto global base from {fb['global_winner_stem']}")
+        nnb = fb.get("nn")
+        if nnb and not self.global_base_override:
+            # NN film base (specs/10): the roll's base colour is the model's
+            ana = nnb.get("analytical") or {}
+            if nnb.get("error") or nnb.get("skipped"):
+                d.append(f"film base: analytical (NN {nnb.get('model', '?')} NOT "
+                         f"used: {nnb.get('error') or nnb.get('skipped')})")
+            else:
+                d.append(f"film base: NN model {nnb.get('model', '?')}"
+                         + (f"  (analytical was {ana.get('stem')}, "
+                            f"{nnb.get('delta_vs_analytical_d', 0):.3f} D away)"
+                            if ana else ""))
         if p:
             d.append(f"Dmax={p['D_max']:.2f}  "
                      f"black {self._fmt_print('black', p.get('black'))}  "
                      f"gamma {self._fmt_print('gamma', p.get('gamma'))}  "
                      f"gloss {self._fmt_print('soft_clip', p.get('soft_clip'))}  "
                      f"exp {self._fmt_print('exposure', p.get('exposure'))}")
+        inv = img_dict.get("inversion_nn")
+        if inv:
+            # direct NN inversion (specs/09): the params above are the model's
+            pa = img_dict.get("params_analytical") or {}
+            if inv.get("error") or inv.get("skipped"):
+                d.append(f"inversion: analytical (direct NN {inv.get('model', '?')} "
+                         f"NOT used: {inv.get('error') or inv.get('skipped')})")
+            else:
+                d.append(f"inversion: direct NN model {inv.get('model', '?')}")
+                if pa:
+                    d.append(f"  analytical was: black "
+                             f"{self._fmt_print('black', pa.get('black'))}  gamma "
+                             f"{self._fmt_print('gamma', pa.get('gamma'))}  gloss "
+                             f"{self._fmt_print('soft_clip', pa.get('soft_clip'))}"
+                             f"  exp {self._fmt_print('exposure', pa.get('exposure'))}")
         v = img_dict.get("vignette")
         d.append(f"vignette: s={v['strength']:.2f} r={v['radius']:.2f} "
                  f"st={v['steepness']:.2f}" if v else "vignette: none")
@@ -3485,10 +3629,19 @@ class NegadoctorDebugUI(DebugUIBase):
     # Crop correction helpers
     # ------------------------------------------------------------------
 
-    def _auto_content_rect(self, img_dict):
-        """Content rect implied by the automatic border trim."""
-        l, t, r, b = img_dict.get("border") or (0, 0, 0, 0)
+    def _auto_content_rect(self, img_dict, border=None):
+        """Content rect implied by the automatic border trim (or `border`)."""
+        l, t, r, b = border or img_dict.get("border") or (0, 0, 0, 0)
         return [l, t, img_dict["width"] - l - r, img_dict["height"] - t - b]
+
+    @staticmethod
+    def _nn_crop_active(img_dict):
+        """True when this frame's auto crop came from an NN crop model
+        (specs/08_nn_crop.md): the session carries the analytical crop it
+        replaced and the model's info without an error / skip."""
+        info = img_dict.get("crop_nn") or {}
+        return bool(img_dict.get("border_analytical")) and not (
+            info.get("error") or info.get("skipped") or info.get("fallback"))
 
     def _crop_rect(self, img_dict):
         return self.annotations[img_dict["stem"]].get("crop_correction")
@@ -4100,8 +4253,15 @@ class NegadoctorDebugUI(DebugUIBase):
             self._draw_rect(crop, "#ffff00" if sel else "#44ee44", "patches",
                             width=3 if sel else 2, label="crop")
         if self.selected_patch == CROP_NAME:
+            nn_crop = self._nn_crop_active(img_dict)
             self._draw_rect(self._auto_content_rect(img_dict), "#999999",
-                            "patches", width=1, dash=(4, 4), label="auto")
+                            "patches", width=1, dash=(4, 4),
+                            label="auto (NN)" if nn_crop else "auto")
+            if nn_crop:
+                # the analytical crop the NN replaced, for comparison
+                self._draw_rect(self._auto_content_rect(
+                    img_dict, img_dict["border_analytical"]), "#c080ff",
+                    "patches", width=1, dash=(2, 4), label="analytical")
 
         # Global film base marker (gold box on the winning frame's local base).
         # The cross-frame text badges all moved to the status bar (see
@@ -4151,9 +4311,13 @@ class NegadoctorDebugUI(DebugUIBase):
         elif ovr:
             parts.append((f"global base ← {ovr['source_stem']} (override)", "#ffd700"))
         elif fb.get("is_global_winner"):
-            parts.append(("★ global film-base winner", "#ffd700"))
+            parts.append(("★ global film-base winner"
+                          + (" (NN)" if (fb.get("nn") or {}).get("rgb_norm") else ""),
+                          "#ffd700"))
         elif fb.get("global_winner_stem"):
-            parts.append((f"global base from {fb['global_winner_stem']}", "#ffd700"))
+            parts.append((f"global base from {fb['global_winner_stem']}"
+                          + (" (NN)" if (fb.get("nn") or {}).get("rgb_norm") else ""),
+                          "#ffd700"))
         if self._base_preview_active():
             parts.append(("film-base PREVIEW (Dmin only) — "
                           + ("re-analyzing…" if getattr(self, "_reanalyzing", False)
@@ -4724,6 +4888,23 @@ class NegadoctorDebugUI(DebugUIBase):
             lines = ["Crop: true photo-content area (audits holder detection)",
                      f"  auto (border trim), x,y,w,h as frac of frame: "
                      f"{self._fmt_rect(auto_rect, img_dict)}"]
+            info = img_dict.get("crop_nn") or {}
+            if self._nn_crop_active(img_dict):
+                spread = info.get("spread_p10_p90") or []
+                lines.append(
+                    f"  auto = NN crop model {info.get('model')} (analytical: "
+                    f"{self._fmt_rect(self._auto_content_rect(img_dict, img_dict['border_analytical']), img_dict)})")
+                if spread:
+                    lines.append("  NN uncertainty (p10-p90 width, frac) L/T/R/B: "
+                                 + " / ".join(f"{v:.3f}" for v in spread))
+                kept = [n for n, src in zip("LTRB", info.get("source") or [])
+                        if str(src).startswith("analytical")]
+                if kept:
+                    lines.append(f"  wide-rebate guard kept the analytical edge(s): "
+                                 f"{', '.join(kept)}")
+            elif info:
+                lines.append(f"  NN crop model {info.get('model')} NOT used: "
+                             f"{info.get('error') or info.get('skipped') or info.get('fallback')}")
             if crop:
                 lines.append(f"  CORRECTED: {self._fmt_rect(crop, img_dict)}")
                 lines.append("  Re-render recomputes percentiles, D_max, "

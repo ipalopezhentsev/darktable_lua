@@ -1,0 +1,18 @@
+{
+  "kind": "inversion_nn_direct",
+  "rolls": [],
+  "comment": "Direct NN inversion retrained on the NN film base + the retrained NN crop (nn_base_01Dec2026 / nn_crop_01Dec2026; otherwise the swept default regime): leave-one-roll-out verdict vs the analytical inversion + the final model trained on all rolls.",
+  "fit": {
+    "method": "train",
+    "cross_validate": true,
+    "cv_final_fit": true,
+    "base_preset": "default_nn_base_nn_crop_and_inversion",
+    "epochs": 60,
+    "ensemble": 5,
+    "hidden": "",
+    "shrink": 1.0,
+    "tone_mode": "anchored",
+    "wb_gray": 1,
+    "jitter_views": 4
+  }
+}

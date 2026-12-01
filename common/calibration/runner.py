@@ -40,6 +40,7 @@ from pathlib import Path
 import numpy as np
 
 BIG_PENALTY = 1e6   # per rejected / constraint-violating / clipping frame
+GRID_POINTS_MAX = 2000   # grid traces record every point up to this many
 
 
 def _sorted(d):
@@ -50,6 +51,31 @@ def _sorted(d):
 # ---------------------------------------------------------------------------
 # Feature adapter
 # ---------------------------------------------------------------------------
+
+class Choice:
+    """A method parameter picked from a list — the calibration manager shows a
+    dropdown (a plain type shows a text box). `options`: a list, or a zero-arg
+    callable returning one (re-read whenever the panel is rebuilt); each item a
+    value or a (value, label) pair. `blank`: when set, an extra first entry ""
+    labelled with it (= unset: the parameter is left out of the config).
+    `link="config"`: the values are config names (files in the manager's configs
+    folder) — the manager adds an "Open ▸" button that loads the chosen one."""
+
+    def __init__(self, options, blank=None, link=None):
+        self._options = options
+        self.blank = blank
+        self.link = link
+
+    def options(self):
+        opts = self._options() if callable(self._options) else self._options
+        out = [("", self.blank)] if self.blank is not None else []
+        for o in opts:
+            out.append(tuple(o) if isinstance(o, (tuple, list)) else (o, str(o)))
+        return out
+
+    def __repr__(self):
+        return "choice"
+
 
 class CalibrationAdapter:
     """The feature-specific surface the runner drives. Subclass it (like a debug-UI
@@ -80,6 +106,15 @@ class CalibrationAdapter:
                        method combo + "method parameters" panel).
       tolerance_fields {kind: [(name, type), ...]} — free-form options shown in the
                        manager's tolerances panel (stored under fit.tolerances).
+      trainer_stage    {kind: stage} — a trainer that produces a preset STAGE (e.g.
+                       negadoctor's `crop_nn` trains a model the `crop` stage
+                       selects): its session records the base preset + the
+                       upstream stages like a stage kind does, and when the
+                       trainer returns `stage_model_field` (the stage constant
+                       naming its model) the runner writes fitted_stage.json =
+                       the base preset's stage with that constant pointing at
+                       the session (its _meta.model_dir / model_field tell the
+                       manager's Adopt what to copy and rename).
     and override `fittable(kind)` to list what its params table offers.
 
     HELP (optional, any kind) — what the manager shows to explain a kind:
@@ -90,22 +125,54 @@ class CalibrationAdapter:
                     "guide": markdown}}           the kind's "Guide…" page
             Every key is optional; the manager has built-in text for the generic
             optimizer methods and toggles.
+
+    PIPELINE kinds (optional) — a config whose kind runs a multi-session
+    PIPELINE instead of one session (e.g. negadoctor's `retrain_chain`: one
+    session per stage, each adopted before the next):
+      pipelines        {kind: run(config) -> exit code}. Runs like any config
+                       (`run_calibration.py --config …`, the manager's queue) and
+                       records ONE session folder of its own (<date>_<kind>_NN:
+                       config.json / results.json / report.md) beside the
+                       sessions it ran, so it lists in the manager's Results.
+                       fit.base_preset = the preset it starts from. Use
+                       common/calibration/adopt.py to adopt like the manager.
+      pipeline_methods {kind: {method: [(name, type, default), ...]}} — its
+                       methods + parameters (a `Choice` type shows as a dropdown).
+    Its help comes from docs[kind], its group header from stage_notes[kind]; the
+    manager puts a pipeline kind in a group of its own, above the stages.
+
+    `default_base_label(kind, method)` names what an empty fit.base_preset means
+    for a kind (the manager's base-preset dropdown shows it).
     """
     registry = None
     schema = None
     calib_dir = None
     evaluators = {}
+    # {kind: one-line description} — the manager groups configs / sessions /
+    # stage presets under one header per kind, in kinds() order (= the feature's
+    # processing pipeline order when it has one), labelled with this text.
+    stage_notes = {}
     metric_name = {}
     description = "Recorded calibration sessions"
     trainers = {}
     trainer_methods = {}
     tolerance_fields = {}
+    trainer_stage = {}
     docs = {}
+    pipelines = {}
+    pipeline_methods = {}
 
     def kinds(self):
-        """Every calibration kind: evaluator kinds, then trainer kinds."""
-        return list(self.evaluators) + [k for k in self.trainers
-                                        if k not in self.evaluators]
+        """Every calibration kind: evaluator kinds, then trainer kinds, then
+        pipeline kinds."""
+        ks = list(self.evaluators) + [k for k in self.trainers
+                                      if k not in self.evaluators]
+        return ks + [k for k in self.pipelines if k not in ks]
+
+    def default_base_label(self, kind, method=None):
+        """What an empty fit.base_preset means for this kind (shown in the
+        manager's base-preset dropdown): the preset the process loads."""
+        return self.base_preset()
 
     def fittable(self, kind):
         """{name: spec} the kind's params table offers (registry by default)."""
@@ -127,6 +194,12 @@ class CalibrationAdapter:
         evaluators define the rest)."""
         raise NotImplementedError
 
+    def discover_rolls_for(self, kind, roll_ids=None):
+        """The rolls ONE kind calibrates on (default: discover_rolls). Override
+        when a kind has ground truth on rolls the others must not see (e.g. a
+        roll whose film base you approved but whose crop / look isn't marked)."""
+        return self.discover_rolls(roll_ids)
+
     # -- parallelism (override for multi-core; serial by default) ----------
     def proc_workers(self, n):
         return 1
@@ -142,6 +215,15 @@ class CalibrationAdapter:
     # -- review (optional) -------------------------------------------------
     def review(self, session_dir, roll_id=None):
         print("This feature does not support --review.")
+        return None
+
+    # -- staged presets (optional) -----------------------------------------
+    def base_preset(self):
+        """The tuning preset this process calibrates ON TOP OF (its values for
+        every non-fitted constant — notably the UPSTREAM stages), or None if the
+        feature doesn't say. A config's `fit.base_preset` must be applied by the
+        feature BEFORE its analysis module is imported (each queued job is its own
+        process), so run_session only checks that it took effect."""
         return None
 
 
@@ -278,12 +360,44 @@ def _grid(objective, spec):
     if hasattr(objective, "total"):
         objective.total = total
     best, bx = None, None
+    points = []
     for combo in product(*(axes[n] for n in names)):
         x = dict(zip(names, combo))
         o = objective(x)
+        points.append((x, o))
         if best is None or o < best:
             best, bx = o, x
-    return bx, {"grid_total": total}
+    extra = {"grid_total": total}
+    if total <= GRID_POINTS_MAX:   # every point, for the report's grid table
+        extra["points"] = [{"params": x, "objective": o} for x, o in points]
+    if len(names) == 1 and points:
+        # ONE param: the best value is often a PLATEAU (e.g. a count-of-wrong-
+        # rolls objective). Record the contiguous best run that holds the first
+        # best as the param's optimal range, and pick within it:
+        #  * both edges FOUND (the values just outside the run score worse): its
+        #    MIDDLE — the most margin on both sides;
+        #  * the run reaches an end of the search range: the margin on that side
+        #    is unknown (the middle would just be the middle of the search
+        #    bounds), so keep the current value if it is in the run — the data
+        #    doesn't ask for a change — else the middle.
+        # A strictly unique minimum is a run of one: continuous objectives are
+        # unchanged.
+        n = names[0]
+        tie = 1e-12 * max(1.0, abs(best))
+        i0 = next(i for i, (_, o) in enumerate(points) if o <= best + tie)
+        i1 = i0
+        while i1 + 1 < len(points) and points[i1 + 1][1] <= best + tie:
+            i1 += 1
+        lo, hi = points[i0][0][n], points[i1][0][n]
+        open_lo, open_hi = i0 == 0, i1 == len(points) - 1
+        init = spec[n].get("init")
+        bx = points[(i0 + i1) // 2][0]
+        if (open_lo or open_hi) and init is not None and lo <= init <= hi:
+            bx = min((p[0] for p in points[i0:i1 + 1]),
+                     key=lambda x: abs(x[n] - init))
+        extra["optimal_range"] = {n: [lo, hi]}
+        extra["optimal_range_open"] = {n: [open_lo, open_hi]}
+    return bx, extra
 
 
 def _step_levels(step, step_min, shrink):
@@ -878,6 +992,22 @@ def _method_desc(fit):
     return f"{fit.get('method', 'none')}({inner})"
 
 
+def _base_lines(config):
+    """Report lines naming the preset the session calibrated on top of."""
+    if not config.get("base_preset"):
+        return []
+    stages = config.get("base_stages") or {}
+    desc = (" (" + " · ".join(f"{s}: {r}" for s, r in stages.items()) + ")"
+            if stages else "")
+    out = [f"- base preset: {config['base_preset']}{desc}"]
+    stage = config.get("stage") or config["kind"]
+    if stage in stages:
+        out.append(f"- the fitted stage is written alone to `fitted_stage.json` — adopt "
+                   f"it as `presets/stages/{stage}/<name>.json` (calibration "
+                   "manager: Results → Adopt as stage preset…)")
+    return out
+
+
 def _write_report(adapter, path, config, results):
     kind = config["kind"]
     lines = []
@@ -888,6 +1018,7 @@ def _write_report(adapter, path, config, results):
     lines.append(f"- git commit: {config.get('git_commit')}")
     lines.append(f"- rolls: {', '.join(config['rolls'])}")
     lines.append(f"- metric: {config['metric']}")
+    lines.extend(_base_lines(config))
     lines.append(f"- fit method: {config['fit']['method']}")
     if config["fit"].get("downsample"):
         lines.append(f"- downsample (calibration-only): "
@@ -921,6 +1052,29 @@ def _write_report(adapter, path, config, results):
                                  f"(−{_fmt(c['improvement'])})")
         elif tr.get("method") == "grid":
             lines.append(f"- grid total combinations: {tr.get('grid_total')}")
+            opens = tr.get("optimal_range_open") or {}
+            for n, (lo, hi) in (tr.get("optimal_range") or {}).items():
+                olo, ohi = opens.get(n, [False, False])
+                if olo or ohi:
+                    side = ("both ends" if olo and ohi
+                            else "the low end" if olo else "the high end")
+                    how = (f"it reaches {side} of the search range, so the data "
+                           "doesn't bound it there: the fit keeps the current "
+                           "value when it is inside, else takes the middle")
+                else:
+                    how = "both edges found: the fit takes its middle"
+                lines.append(f"- **optimal range of {n}: {_fmtv(lo)} … {_fmtv(hi)}** "
+                             f"(every value in it scores the best objective; {how})")
+            pts = tr.get("points") or []
+            if pts and len(pts) <= 200:
+                names = list(pts[0]["params"])
+                lines.append("- every grid point:\n")
+                lines.append("| " + " | ".join(names) + " | objective |")
+                lines.append("|" + "---|" * (len(names) + 1))
+                for p in pts:
+                    lines.append("| " + " | ".join(_fmtv(p["params"][n]) for n in names)
+                                 + f" | {_fmt(p['objective'])} |")
+                lines.append("")
         elif tr.get("method") == "random_search":
             lines.append(f"- samples: {tr.get('n_trials')} (seed {tr.get('seed')})")
         elif tr.get("method") == "cmaes":
@@ -1054,6 +1208,10 @@ def _write_trainer_report(adapter, path, config, results):
     lines.append(f"- rolls: {', '.join(config['rolls'])}")
     lines.append(f"- metric: {config['metric']}")
     lines.append(f"- method: {results.get('method_desc') or fit.get('method')}")
+    if config.get("stage") and (path.parent / "fitted_stage.json").is_file():
+        lines.extend(_base_lines(config))
+    elif config.get("base_preset"):
+        lines.extend(_base_lines(config)[:1])
     lines.append(f"- wall time: {results['wall_seconds']}s "
                  f"(prep {results['prep_seconds']}s)")
     lines.append(f"- objective: {_fmt(results['objective_initial'])} (analytical "
@@ -1107,7 +1265,13 @@ def run_trainer_session(adapter, config):
     run_session: no session for an aborted run)."""
     kind = config["kind"]
     fit = config["fit"]
-    rolls = adapter.discover_rolls(config.get("rolls") or None)
+    # a trainer that produces a preset stage records its base preset + upstream
+    # like a stage kind (and refuses a base the process didn't load)
+    stage = _stage_of(adapter, kind)
+    provenance = _base_and_upstream(adapter, config) if stage else None
+    if stage:
+        config["stage"] = stage
+    rolls = adapter.discover_rolls_for(kind, config.get("rolls") or None)
     if not rolls:
         print(f"SKIP: no {kind} rolls with local source images. "
               "See the feature's fixtures README to repopulate a roll.")
@@ -1136,6 +1300,14 @@ def run_trainer_session(adapter, config):
     finally:
         shutil.rmtree(staging, ignore_errors=True)
 
+    field = results.pop("stage_model_field", None)
+    if stage and field and (session / "model").is_dir():
+        # the stage as the base preset has it, its model constant pointing at
+        # this session (resolvable by session name until adopted)
+        cfg = adapter.registry.to_tuning({})._replace(**{field: session.name})
+        _write_fitted_stage(adapter, session, config, [field], provenance,
+                            results["objective_final"], cfg=cfg,
+                            extra_meta={"model_dir": "model", "model_field": field})
     (session / "config.json").write_text(json.dumps(config, indent=2))
     (session / "results.json").write_text(json.dumps(
         {k: v for k, v in results.items() if k != "report_md"}, indent=2))
@@ -1154,6 +1326,81 @@ def run_trainer_session(adapter, config):
     return session
 
 
+def _is_stage(adapter, kind):
+    """True when `kind` is a preset STAGE of the feature's schema (a top-level
+    GROUPS entry and the schema supports staged presets)."""
+    schema = adapter.schema
+    return hasattr(schema, "dump_stage") and kind in getattr(schema, "GROUPS", {})
+
+
+def _stage_of(adapter, kind):
+    """The preset stage a kind calibrates: the kind itself for a stage kind, a
+    trainer's declared `trainer_stage`, else None."""
+    if _is_stage(adapter, kind):
+        return kind
+    st = (getattr(adapter, "trainer_stage", {}) or {}).get(kind)
+    return st if st and _is_stage(adapter, st) else None
+
+
+def _base_and_upstream(adapter, config):
+    """Check + record the preset this session calibrates ON TOP OF, and — for a
+    stage kind — the upstream stages' values it sees (name + digest). Returns the
+    stage provenance dict (or None) and sets config['base_preset'] /
+    config['base_stages']."""
+    want = (config.get("fit") or {}).get("base_preset") or None
+    have = adapter.base_preset()
+    if want and have and os.path.normcase(str(want)) != os.path.normcase(str(have)):
+        raise SystemExit(
+            f"this session asks for base preset {want!r} but the process loaded "
+            f"{have!r}. fit.base_preset is applied when the feature's calibration "
+            "script starts — run the session through it (CLI / manager), not "
+            "in-process.")
+    if not have:
+        return None
+    config["base_preset"] = have
+    schema, kind = adapter.schema, config["kind"]
+    if not hasattr(schema, "load_with_info"):
+        return None
+    try:
+        _cfg, info = schema.load_with_info(have)
+    except Exception as ex:   # noqa: BLE001 — provenance is best-effort
+        print(f"note: could not describe base preset {have!r}: {ex}")
+        return None
+    config["base_stages"] = {s: st["ref"] or "inline" for s, st in info["stages"].items()}
+    stage = _stage_of(adapter, kind)
+    if stage is None:
+        return None
+    base = adapter.registry.to_tuning({})
+    return {"base_preset": have,
+            "upstream": {t: {"name": info["stages"][t]["ref"] or f"inline in {have}",
+                             "digest": schema.stage_digest(base, t)}
+                         for t in schema.upstream_of(stage)}}
+
+
+def _write_fitted_stage(adapter, session, config, fitted, provenance, objective,
+                        cfg=None, extra_meta=None):
+    """fitted_stage.json: ONLY the calibrated stage's constants, ready to drop into
+    presets/stages/<stage>/<name>.json, with its provenance (the session, the base
+    preset, and the upstream stages it was calibrated on — a preset that later
+    combines it with other upstream values gets a warning). `cfg` overrides the
+    Tuning written (default: the base + `fitted`)."""
+    stage = _stage_of(adapter, config["kind"])
+    if stage is None:
+        return
+    meta = {"stage": stage, "session": session.name, "created": config["created"],
+            "rolls": config["rolls"], "objective": objective,
+            "fitted": sorted(fitted)}
+    if config["kind"] != stage:
+        meta["kind"] = config["kind"]
+    if config.get("comment"):
+        meta["comment"] = config["comment"]
+    meta.update(provenance or {})
+    meta.update(extra_meta or {})
+    if cfg is None:
+        cfg = adapter.registry.to_tuning(fitted)
+    adapter.schema.dump_stage(cfg, stage, str(session / "fitted_stage.json"), meta)
+
+
 def run_session(adapter, config):
     kind = config["kind"]
     if kind in adapter.trainers:
@@ -1162,11 +1409,12 @@ def run_session(adapter, config):
         raise ValueError(f"unknown kind {kind!r}")
     reg = adapter.registry
     fit = config["fit"]
+    provenance = _base_and_upstream(adapter, config)
     spec = build_spec(reg, kind, fit.get("params"))
     if fit.get("method", "none") != "none" and not spec:
         raise ValueError("fit.method is a search but fit.params is empty")
 
-    rolls = adapter.discover_rolls(config.get("rolls") or None)
+    rolls = adapter.discover_rolls_for(kind, config.get("rolls") or None)
     if not rolls:
         print(f"SKIP: no {kind} rolls with local source images. "
               "See the feature's fixtures README to repopulate a roll.")
@@ -1250,6 +1498,9 @@ def run_session(adapter, config):
     # result is then `cp fitted_preset.json presets/<name>.json` — no source edits.
     adapter.schema.dump(reg.to_tuning(results["fitted"]),
                         str(session / "fitted_preset.json"))
+    # ...and the calibrated STAGE alone (staged presets): presets/stages/<kind>/.
+    _write_fitted_stage(adapter, session, config, results["fitted"], provenance,
+                        {"initial": objective_initial, "final": final["objective"]})
     _write_report(adapter, session / "report.md", config, results)
     _append_index(adapter, kind, config, results, session.name)
 
@@ -1303,6 +1554,7 @@ def run_cross_validation(adapter, config):
         raise ValueError(f"unknown kind {kind!r}")
     reg = adapter.registry
     fit = config["fit"]
+    provenance = _base_and_upstream(adapter, config)
     if fit.get("method", "none") == "none":
         raise ValueError("cross-validation needs a search --method — 'none' has "
                          "nothing to validate (candidate would equal the current "
@@ -1311,7 +1563,7 @@ def run_cross_validation(adapter, config):
     if not spec:
         raise ValueError("fit.params is empty — nothing to cross-validate")
 
-    rolls = adapter.discover_rolls(config.get("rolls") or None)
+    rolls = adapter.discover_rolls_for(kind, config.get("rolls") or None)
     if len(rolls) < 2:
         print(f"SKIP: leave-one-roll-out needs >=2 {kind} rolls with local images "
               f"(found {len(rolls)}). See the feature's fixtures README.")
@@ -1428,6 +1680,10 @@ def run_cross_validation(adapter, config):
         # Drop-in preset from the FINAL all-rolls fit — adopt ONLY if verdict == ADOPT.
         adapter.schema.dump(reg.to_tuning(final["fitted"]),
                             str(session / "fitted_preset.json"))
+        _write_fitted_stage(adapter, session, config, final["fitted"], provenance,
+                            {"initial": final["objective_initial"],
+                             "final": final["objective_final"],
+                             "cv_verdict": results.get("verdict")})
     _write_cv_report(adapter, session / "report.md", config, results)
     _append_index_row(
         adapter.calib_dir, kind, session_name=session.name,
@@ -1461,6 +1717,7 @@ def _write_cv_report(adapter, path, config, results):
     L.append(f"- git commit: {config.get('git_commit')}")
     L.append(f"- rolls ({results['n_folds']} folds): {', '.join(config['rolls'])}")
     L.append(f"- metric: {config['metric']} (lower = better)")
+    L.extend(_base_lines(config) if final else _base_lines(config)[:1])
     L.append(f"- inner fit: {_method_desc(config['fit'])}")
     fitp = config["fit"].get("params") or {}
     if fitp:
@@ -1573,6 +1830,8 @@ def load_config(adapter, args):
         config["fit"]["cv_final_fit"] = True
     if getattr(args, "downsample", None) is not None:
         config["fit"]["downsample"] = args.downsample
+    if getattr(args, "base_preset", None):
+        config["fit"]["base_preset"] = args.base_preset
     return config
 
 
@@ -1581,7 +1840,8 @@ def run_main(adapter):
     ap.add_argument("--config", help="path to a session config JSON")
     ap.add_argument("--kind", choices=adapter.kinds(),
                     help="override / set the calibration kind")
-    trainer_methods = sorted({m for ms in adapter.trainer_methods.values()
+    trainer_methods = sorted({m for ms in (list(adapter.trainer_methods.values())
+                                           + list(adapter.pipeline_methods.values()))
                               for m in ms})
     ap.add_argument("--method", choices=["none", "grid", "coordinate_descent",
                                          "random_search", "cmaes", "spsa"]
@@ -1651,6 +1911,11 @@ def run_main(adapter):
                          "and write the adoptable fitted_preset.json (OFF by default — "
                          "the folds alone give the verdict + stability). Adopt only if "
                          "the verdict is ADOPT.")
+    ap.add_argument("--base-preset", dest="base_preset", metavar="NAME",
+                    help="calibrate ON TOP OF this tuning preset (its values for "
+                         "every constant not being fitted — notably the upstream "
+                         "stages); default: the feature's default preset. Same as "
+                         "fit.base_preset in the config")
     ap.add_argument("--review", metavar="SESSION_DIR",
                     help="open the debug UI comparing fitted vs live for a session")
     ap.add_argument("--review-roll", help="roll id to review (default: first)")
@@ -1661,6 +1926,13 @@ def run_main(adapter):
         return 0
 
     config = load_config(adapter, args)
+    if config["kind"] in adapter.pipelines:
+        # a multi-session pipeline (its own process tree, its own session)
+        try:
+            return int(adapter.pipelines[config["kind"]](config) or 0)
+        except KeyboardInterrupt:
+            print("\nInterrupted — pipeline aborted.", file=sys.stderr, flush=True)
+            os._exit(130)
     # CV mode is triggered by the CLI flag OR by `fit.cross_validate` in the config
     # (so a `--config inversion_cv.json` is self-contained).
     cv = getattr(args, "cross_validate", False) or config["fit"].get("cross_validate")

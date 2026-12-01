@@ -1,0 +1,257 @@
+"""Training/evaluation DATASET for the DIRECT NN inversion
+(specs/09_nn_inversion_direct.md).
+
+Per annotated roll, runs the pipeline ONCE under a base preset (its inversion
+stage's model switched OFF, so the baseline is that preset's ANALYTICAL
+inversion) and stores, per GT frame:
+  - the model INPUTS (nn_direct.frame_inputs: features + tone/wb anchors) for the
+    content crop + a few jittered SUB-crops (training-time view augmentation),
+    with the roll context computed over every analysed frame of the roll
+  - the frame's Dmin (film base stage) — the model's params use it unchanged
+  - the negative's pixels inside the SCORING region (the user's hand-drawn crop)
+    at exactly the picture metric's stride + the clip-check rows — so the model
+    is scored on the same pixels as the `inversion` / `inversion_nn` kinds
+  - the analytical params (the baseline) and the GT params (stored GT-folder
+    base + annotations)
+
+Cached under tests/nn_cache/direct/ (gitignored; rebuilt automatically), keyed by
+the base preset's resolved values, the crop model it may use, the annotation
+files, the TIFFs and the feature / dataset versions.
+
+CLI: uv run python auto_negadoctor/tests/nn_direct_dataset.py --preset NAME [--rolls ...]
+"""
+
+import argparse
+import hashlib
+import json
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+TESTS_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(TESTS_DIR.parent.parent))   # repo root -> common
+sys.path.insert(0, str(TESTS_DIR.parent))
+sys.path.insert(0, str(TESTS_DIR))
+
+import auto_negadoctor as an          # noqa: E402
+import nn_direct as nd                # noqa: E402
+import run_quality_tests as rqt       # noqa: E402
+
+DATASET_VERSION = 2          # 2: + the per-view pixel samples (tone "quantile")
+CACHE_DIR = TESTS_DIR / "nn_cache" / "direct"
+N_JITTER_VIEWS = 6          # stored; the trainer uses the first 1 + jitter_views
+JITTER_MAX_FRAC = 0.08
+CLIP_STRIDE_FRAC = an.PRINT_TUNE_SUBSAMPLE_FRAC   # == run_calibration._clip_frac
+PARAM_KEYS = ("film_stock", "Dmin", "wb_high", "wb_low", "D_max", "offset", "black",
+              "gamma", "soft_clip", "exposure")
+
+
+def _label(preset):
+    return Path(str(preset)).stem if preset else an.DEFAULT_PRESET
+
+
+def _base_cfg(preset):
+    """The preset's values with its inversion model OFF: the baseline the direct
+    model must beat is that preset's ANALYTICAL inversion."""
+    return an._tuning.load(preset)._replace(INVERSION_NN_MODEL="")
+
+
+def _cache_key(roll, preset):
+    h = hashlib.sha256()
+    h.update(f"ds{DATASET_VERSION}|feat{nd.FEATURE_VERSION}|v{N_JITTER_VIEWS}"
+             f"|j{JITTER_MAX_FRAC}".encode())
+    cfg = _base_cfg(preset)
+    h.update(json.dumps(an._tuning.to_mapping(cfg), sort_keys=True).encode())
+    if cfg.CROP_NN_MODEL:
+        import crop_nn
+        md = crop_nn.resolve_model_dir(cfg.CROP_NN_MODEL)
+        for f in (crop_nn.META_FILE, crop_nn.WEIGHTS_FILE):
+            h.update((md / f).read_bytes())
+    if cfg.FILM_BASE_NN_MODEL:
+        import film_base_nn
+        md = film_base_nn.resolve_model_dir(cfg.FILM_BASE_NN_MODEL)
+        for f in (film_base_nn.META_FILE, film_base_nn.WEIGHTS_FILE):
+            h.update((md / f).read_bytes())
+    for f in roll["fixtures"]:
+        h.update(str(f.relative_to(roll["dir"])).encode())
+        h.update(f.read_bytes())
+        dbg = f.parent / f.name.replace("_annotations.json", "_debug_nega.json")
+        if dbg.is_file():
+            h.update(dbg.read_bytes())
+    # saved sessions approve untouched frames' auto look (gt_session.json)
+    h.update(rqt.gt_manifest_digest(roll["fixtures"]).encode())
+    for p in roll["images"]:
+        st = Path(p).stat()
+        h.update(f"{Path(p).name}|{st.st_size}|{int(st.st_mtime)}".encode())
+    return h.hexdigest()[:16]
+
+
+def jitter_border(border, shape, rng, max_frac=JITTER_MAX_FRAC):
+    """A random SUB-crop of the content border (each edge pulled in by up to
+    max_frac of its dimension) — = nn_model.jitter_border (torch-free copy)."""
+    h, w = shape[:2]
+    l, t, r, b = border
+    dl, dr = (rng.uniform(0, max_frac, 2) * w).astype(int)
+    dt, db = (rng.uniform(0, max_frac, 2) * h).astype(int)
+    return (l + dl, t + dt, r + dr, b + db)
+
+
+def _rows(lin, border, frac):
+    l, t, r, b = border
+    h, w = lin.shape[:2]
+    s = max(1, int(round(w * frac)))
+    return np.ascontiguousarray(lin[t:h - b:s, l:w - r:s].reshape(-1, 3),
+                                dtype=np.float32)
+
+
+def build_roll(roll, preset, log=print):
+    cfg = _base_cfg(preset)
+    t0 = time.perf_counter()
+    log(f"[nn-direct-data] roll {roll['id']}: analysing {len(roll['images'])} "
+        f"frame(s) under preset {_label(preset)}…")
+    prefix = an.process_roll_prefix(roll["images"], roll["exif"], cfg=cfg)
+    frames, roll_meta = an.process_roll(roll["images"], roll["exif"], cfg=cfg,
+                                        prep=prefix)
+    loaded = {fr["stem"]: fr.get("_loaded") for fr in prefix["frames"]}
+    ok = [fr for fr in frames if not fr.get("error") and "params" in fr
+          and fr.get("border")]
+    bw = bool((roll_meta or {}).get("bw"))
+
+    def _lin(fr):
+        got = loaded.get(fr["stem"])
+        return got[1] if got is not None else an.load_frame(fr["path"],
+                                                            fr.get("vignette"))[1]
+
+    summaries = an._map_frames(lambda fr: nd.density_summary(_lin(fr), fr["border"],
+                                                             fr["dmin"]),
+                               ok, an._proc_workers(len(ok)))
+    ctx = nd.roll_context(summaries)
+    wf = (roll_meta or {}).get("winner_factor") or 0.0
+
+    gt = rqt._load_ground_truth(roll["fixtures"])
+    gt_base = rqt._load_gt_base(roll["fixtures"])
+    gt_crops = rqt._load_gt_crops(roll["fixtures"])
+    items = [fr for fr in ok if fr["stem"] in gt] if not bw else []
+
+    def _one(fr):
+        stem = fr["stem"]
+        lin = _lin(fr)
+        rng = np.random.default_rng(int(hashlib.md5(stem.encode()).hexdigest()[:8], 16))
+        border = tuple(int(v) for v in fr["border"])
+        ef = fr.get("exposure_factor") or 0.0
+        ratio = (ef / wf) if (wf > 0 and ef > 0) else 1.0
+        views = [border] + [jitter_border(border, lin.shape, rng)
+                            for _i in range(N_JITTER_VIEWS)]
+        fa = [nd.frame_inputs(lin, v, fr["dmin"], ctx, ratio) for v in views]
+        sb = rqt.score_border(fr, gt_crops.get(stem), lin.shape)
+        return {
+            "stem": stem,
+            "feats": np.stack([f for f, _a, _s in fa]),
+            "anchors": np.stack([a for _f, a, _s in fa]),
+            "samples": np.stack([s for _f, _a, s in fa]).astype(np.float32),
+            "dmin": [float(v) for v in fr["dmin"][:3]],
+            "eval_rows": _rows(lin, sb, rqt.HIST_SUBSAMPLE_FRAC),
+            "clip_rows": _rows(lin, sb, CLIP_STRIDE_FRAC),
+            "base": {k: fr["params"][k] for k in PARAM_KEYS},
+            "gt": dict(rqt.gt_params_for_frame(fr, gt[stem], gt_base.get(stem))),
+            "border": list(border), "score_border": list(sb),
+        }
+
+    recs = [r for r in an._map_frames(_one, items, an._proc_workers(len(items)))
+            if r is not None]
+    del prefix, loaded, frames
+    log(f"[nn-direct-data] roll {roll['id']}: {len(recs)} GT frame(s) in "
+        f"{time.perf_counter() - t0:.1f}s" + (" (B&W roll: skipped)" if bw else ""))
+    return _pack(roll["id"], preset, recs)
+
+
+def _pack(roll_id, preset, recs):
+    def offs(key):
+        o = [0]
+        for r in recs:
+            o.append(o[-1] + len(r[key]))
+        return np.array(o, np.int64)
+
+    nv = 1 + N_JITTER_VIEWS
+    return {
+        "roll": roll_id, "preset": _label(preset),
+        "stems": [r["stem"] for r in recs],
+        "feats": (np.stack([r["feats"] for r in recs]) if recs
+                  else np.zeros((0, nv, nd.N_FEATURES))),
+        "anchors": (np.stack([r["anchors"] for r in recs]) if recs
+                    else np.zeros((0, nv, 4, 3))),
+        "samples": (np.stack([r["samples"] for r in recs]) if recs
+                    else np.zeros((0, nv, nd.N_SAMPLES, 3), np.float32)),
+        "dmin": (np.array([r["dmin"] for r in recs]) if recs else np.zeros((0, 3))),
+        "eval_rows": (np.concatenate([r["eval_rows"] for r in recs]) if recs
+                      else np.zeros((0, 3), np.float32)),
+        "eval_off": offs("eval_rows"),
+        "clip_rows": (np.concatenate([r["clip_rows"] for r in recs]) if recs
+                      else np.zeros((0, 3), np.float32)),
+        "clip_off": offs("clip_rows"),
+        "base": [r["base"] for r in recs], "gt": [r["gt"] for r in recs],
+        "border": [r["border"] for r in recs],
+        "score_border": [r["score_border"] for r in recs],
+    }
+
+
+_JSON_KEYS = ("stems", "base", "gt", "border", "score_border")
+_ARRAY_KEYS = ("feats", "anchors", "samples", "dmin", "eval_rows", "eval_off",
+               "clip_rows", "clip_off")
+
+
+def _save(ds, path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    meta = {k: ds[k] for k in _JSON_KEYS}
+    meta.update(roll=ds["roll"], preset=ds["preset"])
+    tmp = path.with_suffix(".tmp.npz")
+    np.savez(tmp, meta=np.array(json.dumps(meta)), **{k: ds[k] for k in _ARRAY_KEYS})
+    tmp.replace(path)
+
+
+def _load(path):
+    z = np.load(path, allow_pickle=False)
+    ds = json.loads(str(z["meta"]))
+    for k in _ARRAY_KEYS:
+        ds[k] = z[k]
+    return ds
+
+
+def load_roll(roll, preset, log=print, rebuild=False):
+    """The roll's dataset under `preset` — cached when its key matches, else built."""
+    key = _cache_key(roll, preset)
+    path = CACHE_DIR / f"{roll['id']}__{_label(preset)}__{key}.npz"
+    if path.is_file() and not rebuild:
+        log(f"[nn-direct-data] roll {roll['id']}: cached ({path.name})")
+        return _load(path)
+    ds = build_roll(roll, preset, log)
+    for old in CACHE_DIR.glob(f"{roll['id']}__{_label(preset)}__*.npz"):
+        if old != path:
+            old.unlink()
+    _save(ds, path)
+    return ds
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--preset", default=None)
+    ap.add_argument("--rolls", nargs="+")
+    ap.add_argument("--rebuild", action="store_true")
+    args = ap.parse_args()
+    rolls = rqt.discover_rolls()
+    if args.rolls:
+        rolls = [r for r in rolls if r["id"] in set(args.rolls)]
+    if not rolls:
+        print("SKIP: no rolls with local TIFFs (see fixtures/rolls/README.md)")
+        return 0
+    for r in rolls:
+        ds = load_roll(r, args.preset or an.DEFAULT_PRESET, rebuild=args.rebuild)
+        print(f"  {ds['roll']}: {len(ds['stems'])} frames, feats {ds['feats'].shape}, "
+              f"eval rows {len(ds['eval_rows'])}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

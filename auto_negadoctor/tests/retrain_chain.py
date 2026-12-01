@@ -1,0 +1,640 @@
+"""Retrain the NN pipeline on the current ground-truth rolls, end to end — the
+calibration kind `retrain_chain` (a PIPELINE kind: common/calibration/runner.py).
+
+    calibration manager: Configs → group "retrain_chain" → config retrain_chain
+    uv run python auto_negadoctor/tests/run_calibration.py \\
+        --config auto_negadoctor/tests/calibrations/configs/retrain_chain.json
+    uv run python auto_negadoctor/tests/retrain_chain.py [--base P] [--tag T]
+        [--start-at S] [--stop-after S] [--activate] [--dry-run]   (same, no config)
+
+The steps (docs/adding_a_gt_roll.md), each on the preset the step before produced:
+  1. vignette  — its config evaluated as is (method none); RE-FITTED with the
+                 config's own method only when some roll's vignette is rejected.
+  2. film_base — default config `film_base_nn_cv`                 (NN film base)
+  3. crop      — default config `crop_nn_cv_nn_base`              (NN crop)
+  4. inversion — default config `inversion_nn_direct_cv_nn_base`  (direct NN inversion)
+Every step is an ordinary recorded session (tests/calibrations/<date>_<kind>_NN/)
+run in its own process — the base preset is applied when run_calibration.py
+starts. A step whose verdict wins (ADOPT; for the vignette: no roll rejected) is
+adopted exactly like the manager's Results → "Adopt as stage preset…"
+(common/calibration/adopt.py): stage preset `<prefix>_<tag>` (+ its model folder)
+and a preset = the current base with that stage swapped in — `chain_<tag>_<n>_<step>`,
+the next step's base. A step that does NOT win keeps the base preset's stage,
+which is allowed only while that stage still sits on the upstream values it was
+trained on (no upstream warning); otherwise the chain STOPS, because a stage
+must never run on a different upstream than it learned.
+
+When step 4 is reached the result is written as preset `chain_<tag>`; with
+activate it becomes darktable's (presets/active.txt) — only when it has no
+upstream warnings. The chain records its own session `<date>_retrain_chain_NN/`
+(config / results / report.md / chain.log) + a row in INDEX_retrain_chain.md.
+
+The config (`fit`): method `run` | `plan` (print the plan, run nothing);
+base_preset ("" = darktable's active preset), tag ("" = today's date, + b/c/…
+when taken), start_at / stop_after (step keys), activate (0/1), and
+<step>_config (which config each step runs). Exit code: 0 done / nothing to
+change / plan, 2 stopped, 1 error.
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+import types
+from collections import namedtuple
+from datetime import datetime
+from pathlib import Path
+
+TESTS = Path(__file__).resolve().parent
+FEATURE = TESTS.parent
+ROOT = FEATURE.parent
+for p in (str(ROOT), str(FEATURE)):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+import tuning  # noqa: E402
+from common.calibration import adopt  # noqa: E402
+from common.calibration import runner as calib_runner  # noqa: E402
+
+KIND = "retrain_chain"
+RUNNER = TESTS / "run_calibration.py"
+CALIB_DIR = TESTS / "calibrations"
+CONFIGS_DIR = CALIB_DIR / "configs"
+ACTIVE_FILE = Path(tuning.PRESETS_DIR) / "active.txt"
+GUIDE_FILE = FEATURE / "docs" / "adding_a_gt_roll.md"
+
+Step = namedtuple("Step", "key kind config stage prefix title")
+STEPS = [
+    Step("vignette", "vignette", "vignette_default", "vignette", "vignette",
+         "vignette (check; re-fit only when a roll is rejected)"),
+    Step("film_base", "film_base_nn", "film_base_nn_cv", "film_base", "nn_base",
+         "NN film base"),
+    Step("crop", "crop_nn", "crop_nn_cv_nn_base", "crop", "nn_crop", "NN crop"),
+    Step("inversion", "inversion_nn_direct", "inversion_nn_direct_cv_nn_base",
+         "inversion", "nn_direct", "direct NN inversion"),
+]
+STEP_KEYS = [s.key for s in STEPS]
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
+           "Nov", "Dec")
+
+
+class ChainError(Exception):
+    pass
+
+
+# --------------------------------------------------------------------------
+# the config: parameters (the manager's method-parameter panel) + docs
+# --------------------------------------------------------------------------
+def configs_of_kind(kind, configs_dir=None):
+    """Config names (file stems) in configs/ whose kind is `kind`."""
+    out = []
+    for p in sorted(Path(configs_dir or CONFIGS_DIR).glob("*.json")):
+        try:
+            if json.loads(p.read_text()).get("kind") == kind:
+                out.append(p.stem)
+        except Exception:      # noqa: BLE001 — a broken file just isn't offered
+            pass
+    return out
+
+
+def method_params():
+    """[(name, type, default)] — the same for both methods."""
+    steps = calib_runner.Choice([(s.key, f"{i}. {s.key}") for i, s in
+                           enumerate(STEPS, 1)])
+    params = [("tag", str, ""),
+              ("start_at", steps, STEPS[0].key),
+              ("stop_after", steps, STEPS[-1].key),
+              ("activate", calib_runner.Choice(
+                  [(0, "no — leave presets/active.txt alone"),
+                   (1, "yes — make the final preset darktable's")]), 0)]
+    for s in STEPS:
+        params.append((f"{s.key}_config",
+                       calib_runner.Choice(lambda k=s.kind: configs_of_kind(k),
+                                           link="config"), s.config))
+    return params
+
+
+METHODS = {"run": method_params(), "plan": method_params()}
+
+METHOD_DOCS = {
+    "run": "Retrain the pipeline in pipeline order: vignette check (re-fit only "
+           "when a roll is rejected) → NN film base → NN crop → direct NN "
+           "inversion, each step on the preset the step before produced. A step "
+           "whose held-out verdict wins is adopted (stage preset + a preset with "
+           "it swapped in); a losing step keeps its stage only while nothing "
+           "upstream changed, else the chain stops. About an hour on 5 rolls.",
+    "plan": "Print what `run` would do — the base preset, the tag and every "
+            "name it would write — and run nothing (no session).",
+}
+KNOB_DOCS = {
+    "tag": "Name tag of everything the chain writes: stage presets nn_base_<tag> / "
+           "nn_crop_<tag> / nn_direct_<tag> (+ vignette_<tag> if re-fitted), "
+           "presets chain_<tag>_<n>_<step> and the final chain_<tag>. Empty = "
+           "today's date (02Dec2026), with b / c / … when those names exist. "
+           "Existing names are never overwritten.",
+    "start_at": "First step. To resume a stopped chain: the stopped step, base "
+                "preset = the last preset it made, the same tag.",
+    "stop_after": "Last step. Before 'inversion' no final chain_<tag> preset is "
+                  "written (the later stages would sit on a changed upstream).",
+    "activate": "yes = write the final preset into presets/active.txt (darktable "
+                "uses it from its next run) — only when it has no upstream "
+                "warnings, i.e. every stage sits on what it was trained on.",
+}
+for _s in STEPS:
+    KNOB_DOCS[f"{_s.key}_config"] = (
+        f"The {_s.kind} config step '{_s.key}' runs (its own hyperparameters; "
+        f"the chain sets its base preset). Default {_s.config}.")
+
+
+def calibration_docs():
+    try:
+        guide = GUIDE_FILE.read_text(encoding="utf-8")
+    except OSError:
+        guide = ""
+    return {"methods": METHOD_DOCS, "knobs": KNOB_DOCS, "guide": guide}
+
+
+def chain_options(fit):
+    """The chain's options from a config's `fit` (defaults filled in, checked)."""
+    fit = fit or {}
+    o = {"method": fit.get("method") or "run",
+         "base_preset": fit.get("base_preset") or "",
+         "tag": str(fit.get("tag") or "").strip(),
+         "start_at": fit.get("start_at") or STEP_KEYS[0],
+         "stop_after": fit.get("stop_after") or STEP_KEYS[-1],
+         "activate": bool(int(fit.get("activate") or 0)),
+         "configs": {s.key: fit.get(f"{s.key}_config") or s.config for s in STEPS}}
+    if o["method"] not in METHODS:
+        raise ChainError(f"method {o['method']!r}: expected one of {list(METHODS)}")
+    for k in ("start_at", "stop_after"):
+        if o[k] not in STEP_KEYS:
+            raise ChainError(f"{k} {o[k]!r}: expected one of {STEP_KEYS}")
+    if STEP_KEYS.index(o["stop_after"]) < STEP_KEYS.index(o["start_at"]):
+        raise ChainError("stop_after comes before start_at")
+    return o
+
+
+# --------------------------------------------------------------------------
+# names
+# --------------------------------------------------------------------------
+def date_tag(now=None):
+    """'02Dec2026' — the date style the adopted presets already use (locale-free)."""
+    now = now or datetime.now()
+    return f"{now.day:02d}{_MONTHS[now.month - 1]}{now.year}"
+
+
+def step_names(tag, step):
+    """(stage preset name, preset name written after the step)."""
+    i = STEP_KEYS.index(step.key)
+    preset = f"chain_{tag}" if i == len(STEPS) - 1 else f"chain_{tag}_{i + 1}_{step.key}"
+    return f"{step.prefix}_{tag}", preset
+
+
+def taken_names(schema, tag, steps):
+    """The names among `steps`' outputs (+ the final preset) that exist already."""
+    out = []
+    for st in steps:
+        stage_name, preset = step_names(tag, st)
+        sp = Path(schema.stage_path(st.stage, stage_name))
+        for p in (sp, sp.parent / stage_name, Path(schema.preset_path(preset))):
+            if p.exists():
+                out.append(str(p))
+    final = Path(schema.preset_path(f"chain_{tag}"))
+    if final.exists() and str(final) not in out:
+        out.append(str(final))
+    return out
+
+
+def free_tag(schema, base_tag, steps):
+    """base_tag, else base_tag + b / c / … — the first whose names are all free."""
+    for suffix in [""] + [chr(c) for c in range(ord("b"), ord("z") + 1)]:
+        tag = base_tag + suffix
+        if not taken_names(schema, tag, steps):
+            return tag
+    raise ChainError(f"no free tag left for {base_tag!r}")
+
+
+# --------------------------------------------------------------------------
+# active.txt
+# --------------------------------------------------------------------------
+def read_active_entry(path=ACTIVE_FILE):
+    """The first non-blank, non-# line of presets/active.txt (None if none)."""
+    if not Path(path).is_file():
+        return None
+    for raw in Path(path).read_text(encoding="utf-8-sig").splitlines():
+        entry = raw.strip()
+        if entry and not entry.startswith("#"):
+            return entry
+    return None
+
+
+def write_active_entry(name, path=ACTIVE_FILE):
+    """Replace the entry line of active.txt (comments kept); returns the old one."""
+    path = Path(path)
+    lines = path.read_text(encoding="utf-8-sig").splitlines() if path.is_file() else []
+    old = None
+    for i, raw in enumerate(lines):
+        entry = raw.strip()
+        if entry and not entry.startswith("#"):
+            old, lines[i] = entry, name
+            break
+    else:
+        lines.append(name)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return old
+
+
+def default_base_label(method=None):
+    """The manager's base-preset dropdown: what an empty base_preset means."""
+    return f"darktable's active preset: {read_active_entry() or 'default'}"
+
+
+# --------------------------------------------------------------------------
+# running one session
+# --------------------------------------------------------------------------
+def run_session(step, config_name, base, extra_args, comment, log):
+    """Run one calibration session in its own process (base preset applied at
+    start, as the manager does) and return its session folder. Raises ChainError
+    when it fails or records no session."""
+    cmd = [sys.executable, "-u", str(RUNNER), "--config",
+           str(CONFIGS_DIR / f"{config_name}.json"), "--base-preset", base,
+           "--comment", comment] + list(extra_args)
+    log(f"$ {' '.join(cmd[2:])}")
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+    proc = subprocess.Popen(cmd, cwd=str(TESTS), env=env, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT)
+    session = None
+    for raw in proc.stdout:
+        line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+        log(line)
+        if line.startswith("Session written:"):
+            session = Path(line.split(":", 1)[1].strip())
+    rc = proc.wait()
+    if rc != 0:
+        raise ChainError(f"{config_name} exited with code {rc}")
+    if session is None or not (session / "config.json").is_file():
+        raise ChainError(f"{config_name} recorded no session (see the log above)")
+    return session
+
+
+def session_outcome(step, session):
+    """(wins, one-line verdict) of a finished session."""
+    res = json.loads((session / "results.json").read_text())
+    if step.key == "vignette":
+        agg = res.get("aggregate") or {}
+        rej = agg.get("rejected_rolls")
+        bad = [r for r, v in (res.get("per_roll") or {}).items()
+               if isinstance(v, dict) and v.get("rejected")]
+        line = (f"rejected rolls {rej}{' (' + ', '.join(bad) + ')' if bad else ''}, "
+                f"median residual {agg.get('median_residual')}")
+        return rej == 0, line
+    verdict = res.get("verdict") or {}
+    line = ""
+    rep = session / "report.md"
+    if rep.is_file():
+        line = next((ln.strip().replace("**", "") for ln in
+                     rep.read_text(encoding="utf-8").splitlines()
+                     if ln.startswith("**Verdict")), "")
+    return bool(verdict.get("adopt")), line or f"verdict {verdict}"
+
+
+def check_step_configs(configs, configs_dir=None):
+    """Every step's config exists and is of the step's kind."""
+    for st in STEPS:
+        name = configs[st.key]
+        p = Path(configs_dir or CONFIGS_DIR) / f"{name}.json"
+        try:
+            kind = json.loads(p.read_text()).get("kind")
+        except Exception as ex:     # noqa: BLE001
+            raise ChainError(f"step {st.key}: config {name!r}: {ex}")
+        if kind != st.kind:
+            raise ChainError(f"step {st.key}: config {name!r} is a {kind!r} config, "
+                             f"not {st.kind!r}")
+
+
+# --------------------------------------------------------------------------
+# the chain
+# --------------------------------------------------------------------------
+def adopter_ns():
+    """What adopt.session_stage needs from an adapter: kind -> stage for trainers."""
+    return types.SimpleNamespace(trainer_stage={s.kind: s.stage for s in STEPS
+                                                if s.kind != s.stage})
+
+
+def run_chain(base, tag, steps, configs=None, schema=None, runner=run_session,
+              log=print, activate=False, active_file=ACTIVE_FILE, comment=""):
+    """Run `steps` on top of preset `base`; returns the summary dict.
+    `runner(step, config_name, base, extra_args, comment, log)` -> session dir."""
+    schema = schema or tuning._schema
+    configs = dict({s.key: s.config for s in STEPS}, **(configs or {}))
+    summary = {"base": base, "tag": tag, "steps": [], "final": None, "warnings": [],
+               "activated": None, "status": "done", "started": datetime.now()}
+    if not steps:
+        return summary
+    state = {"base": base, "changed": False}
+    try:
+        _run_steps(summary, state, tag, steps, configs, schema, runner, log, comment)
+    except ChainError as ex:
+        log(f"[chain] ERROR: {ex}")
+        summary["status"] = f"error: {ex}"
+        summary["resume_base"] = state["base"]
+        if summary["steps"]:
+            summary["steps"][-1].setdefault("action", f"ERROR: {ex}")
+    base, changed = state["base"], state["changed"]
+    summary["last_preset"] = base
+    if summary["status"] != "done":
+        return summary
+    reached_end = steps[-1].key == STEPS[-1].key
+    if not changed:
+        summary["status"] = "unchanged"
+        return summary
+    if reached_end:
+        final = f"chain_{tag}"
+        if base != final:      # the last step(s) kept their stage: copy under the name
+            adopt.write_composite(schema, adopt.composite_stages(schema, base, {}),
+                                  schema.preset_path(final))
+        summary["final"] = final
+        _cfg, info = schema.load_with_info(final)
+        summary["warnings"] = info["warnings"]
+        if activate and not info["warnings"]:
+            summary["activated"] = (final, write_active_entry(final, active_file))
+    return summary
+
+
+def _run_steps(summary, state, tag, steps, configs, schema, runner, log, comment):
+    """The step loop of run_chain; `state` carries the current base preset and
+    whether anything was adopted (kept up to date for an error mid-way)."""
+    for st in steps:
+        base = state["base"]
+        n = STEP_KEYS.index(st.key) + 1
+        stage_name, preset = step_names(tag, st)
+        cfg_name = configs[st.key]
+        rec = {"step": st.key, "title": st.title, "base": base, "config": cfg_name,
+               "sessions": []}
+        summary["steps"].append(rec)
+        log("")
+        log("#" * 70)
+        log(f"# STEP {n}/{len(STEPS)}  {st.title}   (config {cfg_name}, base preset "
+            f"{base})")
+        log("#" * 70)
+        note = ((comment.strip() + " — ") if comment.strip() else "") + \
+            f"retrain chain {tag}, step {n} ({st.key}) on {base}"
+        if st.key == "vignette":
+            s = runner(st, cfg_name, base, ["--method", "none"], note + ": check", log)
+            rec["sessions"].append(s.name)
+            wins, line = session_outcome(st, s)
+            rec["verdict"] = line
+            if wins:
+                rec["action"] = "kept: every roll's vignette fits — no re-fit needed"
+                log(f"[chain] {rec['action']}")
+                continue
+            log("[chain] a roll's vignette is rejected — re-fitting the estimator")
+            s = runner(st, cfg_name, base, [], note + ": re-fit", log)
+        else:
+            s = runner(st, cfg_name, base, [], note, log)
+        rec["sessions"].append(s.name)
+        wins, line = session_outcome(st, s)
+        rec["verdict"] = line
+        log(f"[chain] {line}")
+        if wins:
+            plan = adopt.plan_adopt(schema, s, stage_name, adopter_ns())
+            clash = [str(p) for p in (plan["path"], plan["model_dst"])
+                     if p is not None and Path(p).exists()]
+            if clash:
+                raise ChainError(f"won't overwrite {', '.join(clash)}")
+            adopt.apply_adopt(schema, plan)
+            stages = adopt.composite_stages(schema, base, {st.stage: stage_name})
+            info = adopt.write_composite(schema, stages, schema.preset_path(preset))
+            rec["action"] = (f"ADOPTED as stage preset {stage_name} -> preset {preset}")
+            rec["stage_preset"], rec["preset"] = stage_name, preset
+            if info["warnings"]:
+                rec["warnings"] = info["warnings"]
+            log(f"[chain] {rec['action']}")
+            state["base"], state["changed"] = preset, True
+            continue
+        _cfg, info = schema.load_with_info(base)
+        ref = info["stages"][st.stage]["ref"] or "inline"
+        if adopt.stage_upstream_ok(info, st.stage):
+            rec["action"] = (f"NOT adopted — kept {st.stage} '{ref}' (it still sits on "
+                             f"the upstream it was trained on)")
+            log(f"[chain] {rec['action']}")
+            continue
+        rec["action"] = (f"NOT adopted, and {st.stage} '{ref}' can't be kept: it was "
+                         f"trained on a different upstream than {base} gives it")
+        log(f"[chain] {rec['action']} — STOPPING")
+        summary["status"] = "stopped"
+        summary["resume_base"] = base
+        return
+
+
+# --------------------------------------------------------------------------
+# the chain's own session (Results / INDEX like every kind)
+# --------------------------------------------------------------------------
+def _report(summary, opts):
+    lines = [f"# Retrain chain `{summary['tag']}`", "",
+             f"- started: {summary['started'].isoformat(timespec='seconds')}",
+             f"- base preset: `{summary['base']}`",
+             f"- steps: {opts['start_at']} → {opts['stop_after']}",
+             f"- status: **{summary['status']}**"]
+    if opts.get("comment"):
+        lines.append(f"- comment: {opts['comment']}")
+    lines += ["", "| step | config | base | sessions | verdict | action |",
+              "|---|---|---|---|---|---|"]
+    for r in summary["steps"]:
+        sess = "<br>".join(f"[{s}](../{s}/report.md)" for s in r["sessions"])
+        lines.append(f"| {r['title']} | `{r.get('config', '')}` | `{r['base']}` | "
+                     f"{sess} | {r.get('verdict', '').replace('|', '/')} | "
+                     f"{r.get('action', '')} |")
+    lines.append("")
+    if summary["final"]:
+        lines.append(f"Final preset: **`{summary['final']}`**.")
+        if summary["warnings"]:
+            lines += ["", "Upstream warnings (not activated):", ""]
+            lines += [f"- {w}" for w in summary["warnings"]]
+        if summary["activated"]:
+            name, old = summary["activated"]
+            lines.append(f"\n`presets/active.txt`: `{old}` → `{name}` (darktable uses "
+                         "it from its next run).")
+        elif not summary["warnings"]:
+            lines.append("\nNot activated: put its name in `presets/active.txt` to "
+                         "make darktable use it.")
+    elif summary["status"] not in ("done", "unchanged"):
+        lines.append(f"{summary['status'].capitalize()}. darktable unchanged. Presets "
+                     f"made so far end at `{summary.get('resume_base')}`. To resume: "
+                     f"start_at = `{summary['steps'][-1]['step'] if summary['steps'] else '?'}`, "
+                     f"base preset = `{summary.get('resume_base')}`, tag = "
+                     f"`{summary['tag']}`.")
+    elif summary["status"] == "unchanged":
+        lines.append("Nothing changed: no new preset; darktable unchanged.")
+    else:
+        lines.append(f"Partial run; last preset `{summary.get('last_preset')}`.")
+    return "\n".join(lines) + "\n"
+
+
+def _headline(summary):
+    adopted = [r["stage_preset"] for r in summary["steps"] if r.get("stage_preset")]
+    if summary["final"]:
+        h = f"{', '.join(adopted) or 'nothing new'} -> {summary['final']}"
+        return h + (" (active)" if summary["activated"] else "")
+    if summary["status"] == "unchanged":
+        return "nothing changed"
+    if summary["status"] == "done":
+        return f"partial: {', '.join(adopted) or 'nothing'}"
+    last = summary["steps"][-1]["step"] if summary["steps"] else "?"
+    return f"{summary['status'].split(':')[0]} at {last}"
+
+
+def write_session(summary, log_lines, config, opts, calib_dir=CALIB_DIR, wall=0.0):
+    """The chain's own session folder <date>_retrain_chain_NN/ + INDEX row."""
+    d = calib_runner._session_dir(Path(calib_dir), KIND)
+    rolls = []
+    for r in summary["steps"]:
+        for s in r["sessions"]:
+            try:
+                for rid in json.loads((Path(calib_dir) / s / "config.json")
+                                      .read_text()).get("rolls") or []:
+                    if rid not in rolls:
+                        rolls.append(rid)
+            except Exception:       # noqa: BLE001
+                pass
+    commit = calib_runner._git_commit(calib_dir)
+    cfg = dict(config, kind=KIND, rolls=rolls, git_commit=commit,
+               created=summary["started"].isoformat(timespec="seconds"),
+               resolved={"base_preset": summary["base"], "tag": summary["tag"],
+                         "start_at": opts["start_at"], "stop_after": opts["stop_after"],
+                         "activate": opts["activate"], "configs": opts["configs"]})
+    (d / "config.json").write_text(json.dumps(cfg, indent=2))
+    res = {k: v for k, v in summary.items() if k != "started"}
+    res["wall_seconds"] = round(wall, 2)
+    (d / "results.json").write_text(json.dumps(res, indent=2, default=str))
+    (d / "report.md").write_text(_report(summary, dict(opts, comment=config.get(
+        "comment"))), encoding="utf-8")
+    (d / "chain.log").write_text("\n".join(log_lines) + "\n", encoding="utf-8")
+    calib_runner._append_index_row(
+        Path(calib_dir), KIND, session_name=d.name, comment=config.get("comment"),
+        rolls=rolls, method=f"{opts['method']}({opts['start_at']}->"
+                            f"{opts['stop_after']})",
+        objective="", headline=_headline(summary), wall=round(wall, 2), commit=commit)
+    return d
+
+
+# --------------------------------------------------------------------------
+# entry points
+# --------------------------------------------------------------------------
+def run_config(config, schema=None, step_runner=run_session, calib_dir=CALIB_DIR,
+               active_file=ACTIVE_FILE, configs_dir=None):
+    """The `retrain_chain` pipeline: run a config (CLI / manager queue).
+    Returns the exit code."""
+    try:
+        sys.stdout.reconfigure(errors="replace")
+    except Exception:          # noqa: BLE001 — not a real console stream
+        pass
+    schema = schema or tuning._schema
+    try:
+        opts = chain_options(config.get("fit"))
+        check_step_configs(opts["configs"], configs_dir)
+    except ChainError as ex:
+        print(f"error: {ex}")
+        return 1
+    i0, i1 = STEP_KEYS.index(opts["start_at"]), STEP_KEYS.index(opts["stop_after"])
+    steps = STEPS[i0:i1 + 1]
+    base = opts["base_preset"] or read_active_entry(active_file)
+    if not base:
+        print(f"error: no base preset and no entry in {active_file}")
+        return 1
+    if base.lower().startswith("nn:"):
+        print(f"error: {base!r} is an NN model, not a staged preset — pick a base "
+              "preset")
+        return 1
+    try:
+        _cfg, info = schema.load_with_info(base)
+    except Exception as ex:    # noqa: BLE001
+        print(f"error: can't load base preset {base!r}: {ex}")
+        return 1
+    if opts["tag"]:
+        tag, clash = opts["tag"], taken_names(schema, opts["tag"], steps)
+        if clash:
+            print("error: these names exist already — pick another tag:\n  "
+                  + "\n  ".join(clash))
+            return 1
+    else:
+        tag = free_tag(schema, date_tag(), steps)
+
+    stages = " · ".join(f"{s}: {st['ref'] or 'inline'}" for s, st in info["stages"].items())
+    print(f"Retrain chain {tag}: base preset {base!r} ({stages})")
+    for w in info["warnings"]:
+        print(f"  note: base preset warning: {w}")
+    for st in steps:
+        stage_name, preset = step_names(tag, st)
+        print(f"  {STEP_KEYS.index(st.key) + 1}. {st.title:<45} config "
+              f"{opts['configs'][st.key]}  -> stage {stage_name}, preset {preset}")
+    if steps[-1].key == STEP_KEYS[-1]:
+        print(f"  final preset: chain_{tag}"
+              + ("  (then presets/active.txt, if no upstream warnings)"
+                 if opts["activate"] else ""))
+    if opts["method"] == "plan":
+        print("plan only: nothing run")
+        return 0
+
+    log_lines = []
+
+    def log(msg):
+        log_lines.append(msg)
+        print(msg, flush=True)
+
+    t0 = time.perf_counter()
+    summary = run_chain(base, tag, steps, configs=opts["configs"], schema=schema,
+                        runner=step_runner, log=log, activate=opts["activate"],
+                        active_file=active_file, comment=config.get("comment") or "")
+    wall = time.perf_counter() - t0
+    d = write_session(summary, log_lines, config, opts, calib_dir, wall)
+    print("")
+    print("=" * 70)
+    print(f"RETRAIN CHAIN {tag}: {summary['status']}  ({wall / 60:.1f} min)")
+    for r in summary["steps"]:
+        print(f"  {r['step']:<10} {r.get('action', '')}")
+    if summary["final"]:
+        print(f"  final preset: {summary['final']}")
+        for w in summary["warnings"]:
+            print(f"  WARNING: {w}")
+        if summary["activated"]:
+            print(f"  presets/active.txt: {summary['activated'][1]} -> "
+                  f"{summary['activated'][0]}")
+        elif not summary["warnings"]:
+            print("  (not activated: put its name in presets/active.txt to use it)")
+    elif summary["status"] not in ("done", "unchanged") and summary["steps"]:
+        print(f"  darktable unchanged. To resume after fixing: start_at "
+              f"{summary['steps'][-1]['step']}, base preset "
+              f"{summary.get('resume_base')}, tag {tag}")
+    print(f"\nSession written: {d}")
+    return 0 if summary["status"] in ("done", "unchanged") else \
+        2 if summary["status"] == "stopped" else 1
+
+
+def main(argv=None):
+    """CLI without a config file: flags -> a config -> run_config."""
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
+                                 formatter_class=argparse.RawDescriptionHelpFormatter,
+                                 epilog=__doc__.split("\n\n", 1)[1])
+    ap.add_argument("--base", help="preset to start from (default: the entry of "
+                                   "presets/active.txt)")
+    ap.add_argument("--tag", help="name tag of the new presets (default: today's "
+                                  "date, e.g. 02Dec2026, with b/c/… when taken)")
+    ap.add_argument("--start-at", choices=STEP_KEYS, default=STEP_KEYS[0])
+    ap.add_argument("--stop-after", choices=STEP_KEYS, default=STEP_KEYS[-1])
+    ap.add_argument("--activate", action="store_true",
+                    help="make the final preset darktable's (presets/active.txt) "
+                         "when it has no upstream warnings")
+    ap.add_argument("--dry-run", action="store_true", help="= method plan")
+    ap.add_argument("--comment", default="")
+    args = ap.parse_args(sys.argv[1:] if argv is None else argv)
+    fit = {"method": "plan" if args.dry_run else "run",
+           "base_preset": args.base or "", "tag": args.tag or "",
+           "start_at": args.start_at, "stop_after": args.stop_after,
+           "activate": int(args.activate)}
+    return run_config({"kind": KIND, "rolls": [], "comment": args.comment, "fit": fit})
+
+
+if __name__ == "__main__":
+    sys.exit(main())

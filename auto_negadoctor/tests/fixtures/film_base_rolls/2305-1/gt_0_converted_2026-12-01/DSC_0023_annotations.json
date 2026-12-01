@@ -1,0 +1,20 @@
+{
+  "stem": "DSC_0023",
+  "patch_corrections": {},
+  "print_overrides": {},
+  "wb_overrides": {
+    "shadows": {
+      "applied": [
+        0.6712243857239332,
+        0.671758410851387,
+        1.0
+      ],
+      "corrected": [
+        0.9552160384365912,
+        1.0,
+        0.9787764523116586
+      ]
+    }
+  },
+  "patch_notes": {}
+}

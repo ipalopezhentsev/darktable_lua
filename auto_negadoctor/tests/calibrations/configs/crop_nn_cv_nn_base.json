@@ -1,0 +1,21 @@
+{
+  "kind": "crop_nn",
+  "rolls": [],
+  "comment": "NN crop retrained on the NN film base (nn_base_01Dec2026; otherwise the swept default regime): leave-one-roll-out verdict vs the analytical better_crop on the same film base + the final model trained on all rolls.",
+  "fit": {
+    "method": "train",
+    "cross_validate": true,
+    "cv_final_fit": true,
+    "base_preset": "default_nn_base_and_better_crop",
+    "epochs": 200,
+    "ensemble": 5,
+    "channels": 32,
+    "dilations": "1,2,4,8,16,32,1",
+    "sigma_bins": 2.0,
+    "jitter_views": 2,
+    "wide_guard": 1,
+    "tolerances": {
+      "containment_weight": 5.0
+    }
+  }
+}

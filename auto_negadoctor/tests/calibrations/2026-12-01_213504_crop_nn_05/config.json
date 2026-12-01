@@ -1,0 +1,40 @@
+{
+  "kind": "crop_nn",
+  "rolls": [
+    "2506-1",
+    "2510-11-1",
+    "2511-12-1",
+    "2512-2601-1"
+  ],
+  "comment": "speed study: 100 epochs (seed 1) vs 200 \u2014 same regime otherwise (fewer-pass GroupNorm)",
+  "fit": {
+    "method": "train",
+    "cross_validate": true,
+    "cv_final_fit": true,
+    "base_preset": "default_nn_base_and_better_crop",
+    "epochs": 100,
+    "ensemble": 5,
+    "channels": 32,
+    "dilations": "1,2,4,8,16,32,1",
+    "sigma_bins": 2.0,
+    "jitter_views": 2,
+    "wide_guard": 1,
+    "tolerances": {
+      "containment_weight": 5.0
+    },
+    "seed": 1,
+    "params": {}
+  },
+  "base_preset": "default_nn_base_and_better_crop",
+  "base_stages": {
+    "vignette": "default",
+    "film_base": "nn_base_01Dec2026",
+    "crop": "better_crop",
+    "inversion": "calib_on_two"
+  },
+  "stage": "crop",
+  "metric": "crop objective of the NN crop vs your hand-drawn crop: over-trim + W*under-trim (frame-area fractions; the crop kind's soft containment), vs the base preset's analytical crop; with cross-validation every frame is scored by a model that never saw its roll",
+  "created": "2026-12-01T21:23:15",
+  "git_commit": "675c750",
+  "command_line": "auto_negadoctor/tests/run_calibration.py --config C:/Users/ilyap/AppData/Local/Temp/claude/993dc0d63e13f122/a0cc7539-70aa-4994-a96f-63c33272177e/scratchpad/crop_e100_s1.json"
+}

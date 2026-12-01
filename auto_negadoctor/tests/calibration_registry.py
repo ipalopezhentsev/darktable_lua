@@ -16,11 +16,13 @@ RECORD-ONLY: nothing here is written back to the source. A session records its
 best values in `fitted_params.json`; the user adopts the good ones by hand.
 
 Grouped by KIND = which metric/evaluator judges the constant (i.e. which output
-it moves), NOT where it lives in the code:
-  crop       constants `detect_content_crop` reads (judged by crop over-trim).
-  inversion  everything that shapes the inverted PICTURE — film base, pickers,
-             patch search, white balance, print tune (judged by histogram EMD).
+it moves), NOT where it lives in the code. Pipeline (= calibration) order:
   vignette   the roll-wide vignette estimator (judged by fit validity+residual).
+  film_base  the per-frame base search + roll-wide winner (judged by the density
+             error of the chosen global base vs each roll's APPROVED base).
+  crop       constants `detect_content_crop` reads (judged by crop over-trim).
+  inversion  everything else that shapes the inverted PICTURE — pickers, patch
+             search, white balance, print tune (judged by histogram EMD).
 
 Tuple-valued constants (wb priors, the percentile bands) are exposed PER ELEMENT
 as `NAME[i]` (e.g. `WB_HIGH_PRIOR[0]`). Integer constants carry `"int": True`.
@@ -54,14 +56,18 @@ PRINT_TUNE_PARAMS = ("PRINT_GAMMA", "PRINT_HI_CEIL", "PRINT_HI_PCT",
 # are NOT in the inversion REGISTRY (see the inversion block) — the prefix is
 # computed ONCE per session and reused across trials. This tuple is the guard
 # `_make_inversion_full` asserts the fit never touches, so the invariant fails
-# loud if one ever leaks back into the registry.
+# loud if one ever leaks back into the registry. They are calibrated by their
+# OWN kind, `film_base` (all but MIN_WIN_FRAC, which the base search no longer
+# reads — it only floors the neutral-patch window).
 BASE_PREFIX_PARAMS = ("BASE_WIN_FRAC", "MIN_WIN_FRAC", "BASE_SCAN_STRIDE_FRAC",
                       "BASE_MASK_SOLID_FRAC", "BASE_AREA_MIN_FRAC",
                       "CLIP_FRAC_MAX", "BASE_MIN_LUMA",
-                      "BASE_UNIFORMITY_MAX", "BASE_MIN_RG_RATIO", "BASE_GB_TOL")
+                      "BASE_UNIFORMITY_MAX", "BASE_MIN_RG_RATIO", "BASE_GB_TOL",
+                      "BASE_REL_DENSITY_TOL")
 # Vignette constants that affect ONLY fit_vignette_profile (envelope-fixture
 # fast path; the rest reshape the envelope and need estimate_vignette on TIFFs).
-VIG_FIT_PARAMS = ("VIG_MIN_STRENGTH", "VIG_PEAK_CENTER_FRAC", "VIG_TAIL_CUT_REL")
+VIG_FIT_PARAMS = ("VIG_MIN_STRENGTH", "VIG_PEAK_CENTER_FRAC", "VIG_TAIL_CUT_REL",
+                  "VIG_TAIL_JUMP_MAX")
 
 
 def P(lo, hi, step, integer=False, module="auto_negadoctor"):
@@ -72,6 +78,24 @@ def P(lo, hi, step, integer=False, module="auto_negadoctor"):
 
 
 REGISTRY = {
+    # ====================== FILM BASE (the roll-wide Dmin) ===================
+    # find_film_base_candidate's mask guards + rectangle search, and
+    # choose_global_base's area gate. Judged per roll against the APPROVED base
+    # (see run_calibration.make_film_base_evaluator). Ranges keep each guard
+    # meaningful: the base is strongly orange, bright, lifeless-uniform.
+    "film_base": {
+        "BASE_REL_DENSITY_TOL":  P(0.02, 1.0, 0.02),
+        "BASE_AREA_MIN_FRAC":    P(0.002, 0.03, 0.002),
+        "BASE_MIN_LUMA":         P(0.01, 0.15, 0.01),
+        "BASE_MIN_RG_RATIO":     P(1.05, 1.6, 0.05),
+        "BASE_GB_TOL":           P(0.95, 1.3, 0.05),
+        "BASE_UNIFORMITY_MAX":   P(0.02, 0.12, 0.01),
+        "BASE_WIN_FRAC":         P(0.008, 0.03, 0.002),
+        "BASE_SCAN_STRIDE_FRAC": P(0.002, 0.01, 0.001),
+        "BASE_MASK_SOLID_FRAC":  P(0.5, 0.95, 0.05),
+        "CLIP_FRAC_MAX":         P(0.0, 0.1, 0.01),
+    },
+
     # ====================== CROP (detect_content_crop) ======================
     "crop": {
         "CROP_JUNK_LINE_FRAC":   P(0.02, 0.10, 0.01),
@@ -169,6 +193,7 @@ REGISTRY = {
         "VIG_MIN_STRENGTH":     P(0.005, 0.06, 0.005),
         "VIG_PEAK_CENTER_FRAC": P(0.05, 0.30, 0.05),
         "VIG_TAIL_CUT_REL":     P(0.90, 0.995, 0.005),
+        "VIG_TAIL_JUMP_MAX":    P(1.15, 3.0, 0.05),
     },
 }
 

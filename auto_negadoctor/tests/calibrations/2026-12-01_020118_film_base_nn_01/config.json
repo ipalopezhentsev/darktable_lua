@@ -1,0 +1,37 @@
+{
+  "kind": "film_base_nn",
+  "rolls": [
+    "2506-1",
+    "2510-11-1",
+    "2511-12-1",
+    "2512-2601-1",
+    "2305-1",
+    "2404-06-1",
+    "2406-07-1",
+    "2410-1"
+  ],
+  "comment": "NN film base (the swept default regime: hidden 16, 5 members, mode radius 0.01 D, bias on): leave-one-roll-out verdict vs the analytical film base + the final model trained on all rolls.",
+  "fit": {
+    "method": "train",
+    "cross_validate": true,
+    "cv_final_fit": true,
+    "base_preset": "default_nn_crop_and_nn_direct_inversion",
+    "hidden": "16",
+    "ensemble": 5,
+    "mode_radius": 0.01,
+    "bias": 1,
+    "params": {}
+  },
+  "base_preset": "default_nn_crop_and_nn_direct_inversion",
+  "base_stages": {
+    "vignette": "default",
+    "film_base": "default",
+    "crop": "nn_crop_30Nov2026",
+    "inversion": "nn_direct_30Nov2026"
+  },
+  "stage": "film_base",
+  "metric": "the film_base metric for the NN film base (the base COLOUR picked from all frames' colours): sum over rolls of the density error beyond base_tol_d vs your approved base, vs the base preset's analytical film base; with cross-validation every roll is scored by a model that never saw it",
+  "created": "2026-12-01T01:56:52",
+  "git_commit": "675c750",
+  "command_line": "auto_negadoctor/tests/run_calibration.py --config auto_negadoctor/tests/calibrations/configs/film_base_nn_cv.json"
+}

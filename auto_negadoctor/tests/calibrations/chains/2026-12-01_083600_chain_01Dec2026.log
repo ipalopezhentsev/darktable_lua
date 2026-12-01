@@ -1,0 +1,33 @@
+
+######################################################################
+# STEP 1/4  vignette (check; re-fit only when a roll is rejected)   (base preset: default_nn_base_nn_crop_and_nn_direct_inversion)
+######################################################################
+$ C:\Users\ilyap\AppData\Local\darktable\lua\ilya\auto_negadoctor\tests\run_calibration.py --config C:\Users\ilyap\AppData\Local\darktable\lua\ilya\auto_negadoctor\tests\calibrations\configs\vignette_default.json --base-preset default_nn_base_nn_crop_and_nn_direct_inversion --comment retrain chain 01Dec2026, step 1 (vignette) on default_nn_base_nn_crop_and_nn_direct_inversion: check --method none
+======================================================================
+CALIBRATION  kind=vignette  method=none  rolls=4 (2506-1, 2510-11-1, 2511-12-1, 2512-2601-1)  params=11
+  metric: vignette_fit_rejected_count + median_residual
+======================================================================
+[prep 1/4] roll 2506-1: decoding 38 frame(s) for the vignette cache…
+[prep 1/4] roll 2506-1: 38/38 frame(s) decoded + cached in 4.51s (trials re-fold from RAM — no more disk reads)
+[prep 2/4] roll 2510-11-1: decoding 38 frame(s) for the vignette cache…
+[prep 2/4] roll 2510-11-1: 38/38 frame(s) decoded + cached in 4.22s (trials re-fold from RAM — no more disk reads)
+[prep 3/4] roll 2511-12-1: decoding 37 frame(s) for the vignette cache…
+[prep 3/4] roll 2511-12-1: 37/37 frame(s) decoded + cached in 4.19s (trials re-fold from RAM — no more disk reads)
+[prep 4/4] roll 2512-2601-1: decoding 37 frame(s) for the vignette cache…
+[prep 4/4] roll 2512-2601-1: 37/37 frame(s) decoded + cached in 4.17s (trials re-fold from RAM — no more disk reads)
+
+Session written: C:\Users\ilyap\AppData\Local\darktable\lua\ilya\auto_negadoctor\tests\calibrations\2026-12-01_083618_vignette_04
+  objective 0.0067 -> 0.0067 (1 trial(s), 17.58s)
+  rejected 0 resid 0.0067
+  BORDER_DARK_THR: 0.0200 -> 0.0200
+  BORDER_PAD_FRAC: 0.0040 -> 0.0040
+  VIG_DOWNSAMPLE_FRAC: 0.0036 -> 0.0036
+  VIG_INSET_FRAC: 0.0071 -> 0.0071
+  VIG_BINS: 22.0000 -> 22.0000
+  VIG_PROFILE_PCT: 98.7773 -> 98.7773
+  VIG_MIN_BIN_SAMPLES: 25.0000 -> 25.0000
+  VIG_MIN_STRENGTH: 0.0200 -> 0.0200
+  VIG_PEAK_CENTER_FRAC: 0.1500 -> 0.1500
+  VIG_TAIL_CUT_REL: 0.9700 -> 0.9700
+  VIG_TAIL_JUMP_MAX: 1.5000 -> 1.5000
+[chain] kept: every roll's vignette fits — no re-fit needed

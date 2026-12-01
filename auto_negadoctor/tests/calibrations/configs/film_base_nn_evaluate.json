@@ -1,0 +1,9 @@
+{
+  "kind": "film_base_nn",
+  "rolls": [],
+  "comment": "Score the adopted NN film base (or, with model empty, the analytical film base) on the selected rolls \u2014 e.g. a new roll it never saw.",
+  "fit": {
+    "method": "evaluate",
+    "model": "nn_base_01Dec2026"
+  }
+}

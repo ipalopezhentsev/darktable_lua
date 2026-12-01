@@ -104,6 +104,15 @@ FIELDS = collections.OrderedDict([
     ("CROP_SHADOW_MAX_FRAC", _F("a shadow run terminating within this depth is penumbra (frac)")),
     ("CROP_SHADOW_CORE_FRAC", _F("when the depressed band continues past the shadow max, its core depth (frac)")),
     ("CROP_GAP_TOL_FRAC", _F("junk must form an EDGE-ANCHORED run; tolerate gaps up to this (frac)")),
+    # --- NN crop stage (specs/08_nn_crop.md) ----------------------------------
+    ("CROP_NN_MODEL", _F(
+        "NN crop: the trained crop model that REPLACES the analytical content "
+        "crop above — a model folder name under presets/stages/crop/ (or a model "
+        "/ calibration-session path). \"\" = the analytical crop. A per-edge "
+        "1-D network learned from the hand-drawn crops (calibration kind crop_nn); "
+        "not fittable. The analytical crop still runs (baseline, wide-rebate "
+        "guard, fallback) and B&W rolls always keep it. Added 2026-11-30.",
+        kind="str", default="")),
 
     # --- film-base rectangle search (on the negative) ------------------------
     ("BASE_GB_TOL", _F("film base is orange: require G*tol >= B")),
@@ -112,6 +121,16 @@ FIELDS = collections.OrderedDict([
     ("BASE_UNIFORMITY_MAX", _F("luma std/mean above this = textured (e.g. foliage), reject; the lifeless unexposed base is far below it")),
     ("BASE_WIN_FRAC", _F("base uniformity window side as fraction of image width; sized ALONE (NOT floored by MIN_WIN_FRAC) so it can fit inside a thin base strip")),
     ("CLIP_FRAC_MAX", _F("max fraction of white-clipped px in a base window")),
+    ("FILM_BASE_NN_MODEL", _F(
+        "NN film base: the trained model that REPLACES the analytical choice of "
+        "the roll's film base (the largest-uniform-orange-rectangle search + the "
+        "brightest qualifying frame) — a model folder name under "
+        "presets/stages/film_base/ (or a model / calibration-session path). '' = "
+        "the analytical film base. It predicts the base COLOUR from the colours of "
+        "all frames (calibration kind film_base_nn, specs/10_nn_film_base.md); not "
+        "fittable. The analytical search still runs (baseline, per-frame "
+        "candidates, fallback); B&W rolls and a user override bypass it. Added "
+        "2026-12-01.", kind="str", default="")),
     ("BASE_SCAN_STRIDE_FRAC", _F(
         "coarse-grid cell side (frac of width) for the largest-base-rectangle "
         "search; a cell counts as base when >= BASE_MASK_SOLID_FRAC of its "
@@ -123,6 +142,16 @@ FIELDS = collections.OrderedDict([
         "min base-rectangle area (frac of frame area) for a frame to QUALIFY as "
         "the roll-base source; among qualifiers the BRIGHTEST wins (area is a "
         "confidence gate, never outranks brightness). If none qualify, all do.")),
+    ("BASE_REL_DENSITY_TOL", _F(
+        "per-frame candidate: only base-like pixels within this many density "
+        "units (log10) of the frame's BRIGHTEST base-like level count toward the "
+        "base rectangle. The base is the film's MINIMUM density, so a big uniform "
+        "orange SCENE area (overcast sky, a grey wall — dense in negative space) "
+        "must not out-size a narrow but brighter rebate strip (roll 2410-2503-1 "
+        "DSC_0010: sky rect 6.3% of the frame at luma 0.15 beat a 2.7% rebate at "
+        "0.55). The brightest level is taken over at least BASE_AREA_MIN_FRAC of "
+        "the frame, so a bright speck can't set it. Covers the rebate's own "
+        "vignette/illumination gradient.", default=0.1)),
 
     # --- neutral-patch search (on the rendered inverted preview) -------------
     ("MIN_PATCH_DENSITY", _F("patch must be >= this much denser (log10 D) than film base, else the wb formulas degenerate")),
@@ -202,6 +231,17 @@ FIELDS = collections.OrderedDict([
     ("PRINT_HI_PCT", _F("the actual top percentile controlled (not P99.5, which lets the very top run away)")),
     ("PRINT_CLIP_BUDGET", _F("final guard: lower exposure until hard-clip frac (any channel >= 0.999) is at most this")),
     ("PRINT_TUNE_ITERS", _F("print auto-tune iteration count", kind="int")),
+    # --- NN inversion, direct (specs/09_nn_inversion_direct.md) ---------------
+    ("INVERSION_NN_MODEL", _F(
+        "Direct NN inversion: the trained model whose per-frame negadoctor params "
+        "REPLACE the analytical inversion above — a model folder name under "
+        "presets/stages/inversion/ (or a model / calibration-session path). \"\" = "
+        "the analytical inversion. It reads only the negative inside the content "
+        "crop + Dmin (vignette / film base / crop stages), never the analytical "
+        "inversion's results (calibration kind inversion_nn_direct); not "
+        "fittable. The analytical inversion still runs (comparison, fallback) and "
+        "B&W rolls always keep it. Added 2026-11-30.",
+        kind="str", default="")),
 
     # --- roll-wide vignette estimation ---------------------------------------
     # Lens + backlight vignetting darkens negative corners -> after inversion
@@ -217,6 +257,14 @@ FIELDS = collections.OrderedDict([
     ("VIG_MIN_STRENGTH", _F("below this the roll counts as vignette-free")),
     ("VIG_PEAK_CENTER_FRAC", _F("bins below this radius are the centre plateau; the reference envelope is their max (the peak ring isn't always dead centre)")),
     ("VIG_TAIL_CUT_REL", _F("outward from the envelope peak, cut the falling corner-leak tail once a bin drops below this fraction of the running max")),
+    ("VIG_TAIL_JUMP_MAX", _F(
+        "outward from the envelope peak, also cut the tail at a bin whose "
+        "correction target JUMPS by more than this factor over the previous kept "
+        "bin: holder/shadow intruding into the outermost ring, not lens falloff "
+        "(a real vignette is smooth — the 4 reference rolls never step more than "
+        "1.11x per bin; roll 2410-2503-1's last bin stepped 4.08x and dragged the "
+        "fit to its range limits, residual 1.14, over-brightening the edges).",
+        default=1.5)),
 ])
 
 # The generic machinery (coerce / flatten / load / dump / the Tuning namedtuple)
@@ -224,13 +272,33 @@ FIELDS = collections.OrderedDict([
 # the GROUPS layout above. The module-level names below are kept for back-compat.
 PRESETS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "presets")
 
-# Nested layout a preset JSON is written in: top level = the three calibration
-# KINDS (so the file mirrors how you run/tune), each split into pipeline
-# sub-stages. Purely cosmetic grouping — load() flattens it back to the flat
-# field set (and still accepts an old flat preset). BORDER_DARK_THR/PAD live
-# under vignette (detect_dark_border's holder mask — its only use now the film
-# base is found full-frame); BORDER_MAX_FRAC is the content-crop cap, under crop.
+# Nested layout a preset JSON is written in: top level = the four calibration
+# KINDS in PIPELINE order (vignette -> film_base -> crop -> inversion: each
+# stage runs on the previous one's output, and is calibrated in that order),
+# each split into sub-stages. Purely cosmetic grouping — load() flattens it back
+# to the flat field set (and still accepts an old flat preset, or an older nested
+# one with film_base under inversion). BORDER_DARK_THR/PAD live under vignette
+# (detect_dark_border's holder mask — its only use now the film base is found
+# full-frame); BORDER_MAX_FRAC is the content-crop cap, under crop.
 GROUPS = collections.OrderedDict([
+    ("vignette", collections.OrderedDict([
+        # detect_dark_border's holder mask (its only remaining use now that the
+        # film-base search is full-frame): bounds the envelope's valid region.
+        ("holder_mask", ["BORDER_DARK_THR", "BORDER_PAD_FRAC"]),
+        ("envelope", ["VIG_DOWNSAMPLE_FRAC", "VIG_INSET_FRAC", "VIG_BINS",
+                      "VIG_PROFILE_PCT", "VIG_MIN_BIN_SAMPLES"]),
+        ("profile", ["VIG_MIN_STRENGTH", "VIG_PEAK_CENTER_FRAC", "VIG_TAIL_CUT_REL",
+                     "VIG_TAIL_JUMP_MAX"]),
+    ])),
+    # roll-wide Dmin, measured on vignette-corrected frames; the crop needs it
+    ("film_base", collections.OrderedDict([
+        ("mask", ["BASE_GB_TOL", "BASE_MIN_LUMA", "BASE_MIN_RG_RATIO",
+                  "BASE_UNIFORMITY_MAX", "BASE_WIN_FRAC", "CLIP_FRAC_MAX"]),
+        ("rectangle", ["BASE_SCAN_STRIDE_FRAC", "BASE_MASK_SOLID_FRAC",
+                       "BASE_REL_DENSITY_TOL"]),
+        ("roll", ["BASE_AREA_MIN_FRAC"]),
+        ("nn", ["FILM_BASE_NN_MODEL"]),
+    ])),
     ("crop", collections.OrderedDict([
         ("border", ["BORDER_MAX_FRAC"]),
         ("content", ["HOLDER_LUMA_THR", "CROP_JUNK_LINE_FRAC", "CROP_LEAK_MARGIN_D",
@@ -241,12 +309,9 @@ GROUPS = collections.OrderedDict([
                      "CROP_REBATE_WIDE_FRAC", "CROP_PAD_FRAC",
                      "CROP_SHADOW_REL", "CROP_SHADOW_MAX_FRAC", "CROP_SHADOW_CORE_FRAC",
                      "CROP_GAP_TOL_FRAC"]),
+        ("nn", ["CROP_NN_MODEL"]),
     ])),
     ("inversion", collections.OrderedDict([
-        ("film_base", ["BASE_GB_TOL", "BASE_MIN_LUMA", "BASE_MIN_RG_RATIO",
-                       "BASE_UNIFORMITY_MAX", "BASE_WIN_FRAC", "CLIP_FRAC_MAX",
-                       "BASE_SCAN_STRIDE_FRAC", "BASE_MASK_SOLID_FRAC",
-                       "BASE_AREA_MIN_FRAC"]),
         ("neutral_patch", ["MIN_PATCH_DENSITY", "PATCH_CHROMA_FLOOR", "PATCH_CHROMA_MAX",
                            "PATCH_LUMA_FLOOR", "PATCH_STRIDE_DIV", "PATCH_UNIFORMITY_MAX",
                            "PATCH_WIN_FRAC", "HIGHLIGHT_CLIP_FRAC_MAX", "SHADOW_MIN_LUMA",
@@ -258,27 +323,37 @@ GROUPS = collections.OrderedDict([
                            "WB_REGION_MIN_FRAC"]),
         ("print", ["PRINT_GAMMA", "PRINT_HI_CEIL", "PRINT_HI_PCT", "PRINT_CLIP_BUDGET",
                    "PRINT_TUNE_ITERS"]),
-    ])),
-    ("vignette", collections.OrderedDict([
-        # detect_dark_border's holder mask (its only remaining use now that the
-        # film-base search is full-frame): bounds the envelope's valid region.
-        ("holder_mask", ["BORDER_DARK_THR", "BORDER_PAD_FRAC"]),
-        ("envelope", ["VIG_DOWNSAMPLE_FRAC", "VIG_INSET_FRAC", "VIG_BINS",
-                      "VIG_PROFILE_PCT", "VIG_MIN_BIN_SAMPLES"]),
-        ("profile", ["VIG_MIN_STRENGTH", "VIG_PEAK_CENTER_FRAC", "VIG_TAIL_CUT_REL"]),
+        ("nn", ["INVERSION_NN_MODEL"]),
     ])),
 ])
 
 # Build the shared schema from this feature's FIELDS + GROUPS (validates that
 # GROUPS partitions FIELDS exactly) and expose its API at module level so existing
 # callers (`tuning.load`, `tuning.Tuning`, `tuning.dump`, …) are unchanged.
-_schema = TuningSchema(FIELDS, GROUPS, PRESETS_DIR)
+# PIPELINE: each stage runs on the output of the ones before it, so a staged
+# preset warns when a stage sits on another upstream than it was calibrated on.
+PIPELINE = list(GROUPS)
+_schema = TuningSchema(FIELDS, GROUPS, PRESETS_DIR, pipeline=PIPELINE)
 Tuning = _schema.Tuning
 INT_FIELDS = _schema.INT_FIELDS
 TUPLE_FIELDS = _schema.TUPLE_FIELDS
+STAGE_OF = _schema.STAGE_OF
 preset_path = _schema.preset_path
 from_mapping = _schema.from_mapping
 load = _schema.load
+load_with_info = _schema.load_with_info
+resolve = _schema.resolve
 to_mapping = _schema.to_mapping
 to_nested = _schema.to_nested
 dump = _schema.dump
+# staged presets (presets/stages/<stage>/<name>.json; see common/calibration/schema.py)
+stage_fields = _schema.stage_fields
+upstream_of = _schema.upstream_of
+stage_path = _schema.stage_path
+list_stage_presets = _schema.list_stage_presets
+read_stage = _schema.read_stage
+stage_digest = _schema.stage_digest
+upstream_warnings = _schema.upstream_warnings
+describe = _schema.describe
+dump_stage = _schema.dump_stage
+dump_composite = _schema.dump_composite

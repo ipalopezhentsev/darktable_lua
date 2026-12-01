@@ -1,0 +1,443 @@
+"""Train / cross-validate / evaluate the NN film base (specs/10_nn_film_base.md).
+
+The engine behind the calibration kind `film_base_nn` (run_calibration.py wires it
+into the shared runner as a TRAINER of the `film_base` stage). Methods:
+
+  train     train an ensemble of cell-scoring networks on the approved film bases
+            of the selected rolls. With `cross_validate`, first LEAVE-ONE-ROLL-OUT:
+            per held-out roll, fit everything (feature scaling, the networks, the
+            bias) on the OTHER rolls only and score the held-out roll against the
+            base preset's analytical film base -> the ADOPT / DON'T verdict. The
+            final model (trained on ALL rolls) is written when not cross-validating,
+            or with `cv_final_fit`.
+  evaluate  score a saved model (`model` = name / folder / session) — or, with no
+            model, the analytical film base alone — on the selected rolls. No torch.
+
+Scoring is the film_base kind's metric: per roll, the worst-channel density error
+(D) of the chosen base vs your approved base; a roll is right within base_tol_d;
+objective = sum over rolls of the error beyond base_tol_d. The prediction goes
+through film_base_nn.FilmBaseModel (numpy) — production's code — so held-out
+numbers are what a new roll will see.
+
+The network (numpy mirror: film_base_nn.forward): per colour cell,
+Linear -> GELU (per hidden layer) -> Linear = one score. Loss per roll = a
+class-balanced BCE (is this cell within pos_d of the approved colour?) +
+w_pool x the squared error (in units of 0.01 D) of the softmax-pooled colour.
+Full-batch Adam; the members differ by seed.
+
+CLI (stand-alone; normally run through run_calibration.py --config <film_base_nn>):
+  uv run python auto_negadoctor/tests/film_base_nn_train.py --method train --cv
+      [--rolls ...] [--set hidden=32 ...]
+"""
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+TESTS_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(TESTS_DIR.parent.parent))   # repo root -> common
+sys.path.insert(0, str(TESTS_DIR.parent))
+sys.path.insert(0, str(TESTS_DIR))
+
+import auto_negadoctor as an          # noqa: E402
+import film_base_nn as fbn            # noqa: E402
+import film_base_nn_dataset           # noqa: E402
+from common.calibration import runner  # noqa: E402
+
+DEFAULTS = fbn.TRAIN_DEFAULTS
+TOLERANCE_DEFAULTS = fbn.TOLERANCE_DEFAULTS
+X_CLIP = 8.0             # standardized features are clipped to +-this (both sides)
+
+
+def resolve_opts(fit):
+    o = dict(DEFAULTS)
+    o.update({k: v for k, v in fit.items() if k in DEFAULTS and v is not None
+              and (v != "" or k == "hidden")})
+    tol = dict(TOLERANCE_DEFAULTS)
+    tol.update({k: v for k, v in (fit.get("tolerances") or {}).items()
+                if v is not None and v != ""})
+    o["tolerances"] = tol
+    o["hidden"] = [int(v) for v in str(o["hidden"]).replace(" ", "").split(",") if v]
+    if not o["base_preset"] and fit.get("method") == "evaluate" and o["model"]:
+        o["base_preset"] = fbn.model_meta(o["model"]).get("base_preset") or ""
+    o["base_preset"] = o["base_preset"] or an.DEFAULT_PRESET
+    for k in ("ensemble", "epochs", "seed", "bias"):
+        o[k] = int(o[k])
+    for k in ("lr", "weight_decay", "w_pool", "pos_d", "mode_radius"):
+        o[k] = float(o[k])
+    return o
+
+
+# ---------------------------------------------------------------------------
+# Training (torch, lazily imported)
+# ---------------------------------------------------------------------------
+
+def _device(name):
+    import torch
+    if name == "auto":
+        return "cuda" if torch.cuda.is_available() else "cpu"
+    return name
+
+
+def _standardizer(rolls):
+    X = np.concatenate([r["X"] for r in rolls])
+    return X.mean(axis=0), X.std(axis=0) + 1e-9
+
+
+def _std(X, mu, sd):
+    return np.clip((X - mu) / sd, -X_CLIP, X_CLIP)
+
+
+def train_member(rolls, mu, sd, o, seed, log=print, tag=""):
+    """One cell-scoring network on `rolls` (datasets) -> numpy weights dict
+    (prefix-free names: l{i}.w / l{i}.b / head.w / head.b)."""
+    try:
+        import torch
+    except ImportError as e:
+        raise SystemExit("training the NN film base needs the optional torch stack "
+                         f"— run `uv sync --group nn` ({e})")
+    dev = _device(o["device"])
+    torch.manual_seed(seed)
+    T = []
+    for r in rolls:
+        y = np.log10(np.asarray(r["gt_norm"], np.float64))
+        lab = (np.abs(r["m"] - y).max(axis=1) <= o["pos_d"]).astype(np.float32)
+        T.append(tuple(torch.tensor(a, dtype=torch.float32, device=dev) for a in (
+            _std(r["X"], mu, sd), r["m"], np.log(r["cnt"].astype(np.float64)),
+            y, lab)))
+    net = make_net(o["hidden"]).to(dev)
+    opt = torch.optim.Adam(net.parameters(), lr=o["lr"], weight_decay=o["weight_decay"])
+    for ep in range(o["epochs"]):
+        opt.zero_grad()
+        loss = 0.0
+        for X, m, lc, y, lab in T:
+            z = net(X)[:, 0]
+            pw = (1 - lab).sum() / lab.sum().clamp(min=1)
+            bce = torch.nn.functional.binary_cross_entropy_with_logits(
+                z, lab, pos_weight=pw)
+            p = torch.softmax(z + lc, 0)
+            pool = (((p @ m) - y) ** 2).sum() / 1e-4
+            loss = loss + bce + o["w_pool"] * pool
+        loss = loss / len(T)
+        loss.backward()
+        opt.step()
+        if ep == o["epochs"] - 1:
+            log(f"[film-base-nn]{tag} seed {seed}: final loss {loss.item():.4f}")
+    return export_net(net)
+
+
+def make_net(hidden):
+    """The torch cell scorer: (Linear -> GELU) per hidden size -> Linear(1)."""
+    import torch
+    layers, n_in = [], fbn.N_FEATURES
+    for h in hidden:
+        layers += [torch.nn.Linear(n_in, h), torch.nn.GELU()]
+        n_in = h
+    layers.append(torch.nn.Linear(n_in, 1))
+    return torch.nn.Sequential(*layers)
+
+
+def export_net(net):
+    """Torch net -> the numpy weights film_base_nn.forward reads (prefix-free
+    names: l{i}.w / l{i}.b / head.w / head.b)."""
+    import torch
+    w, i = {}, 0
+    for mod in net:
+        if isinstance(mod, torch.nn.Linear):
+            name = "head" if mod is net[-1] else f"l{i}"
+            w[name + ".w"] = mod.weight.detach().cpu().numpy().astype(np.float64)
+            w[name + ".b"] = mod.bias.detach().cpu().numpy().astype(np.float64)
+            i += 1
+    return w
+
+
+def build_model(rolls, o, log=print, tag=""):
+    """Train the ensemble on `rolls` and fit the bias on them -> FilmBaseModel."""
+    mu, sd = _standardizer(rolls)
+    weights = {"mu": mu, "sd": sd}
+    for k in range(o["ensemble"]):
+        for n, v in train_member(rolls, mu, sd, o, o["seed"] + k, log, tag).items():
+            weights[f"m{k}.{n}"] = v
+    meta = {"kind": fbn.MODEL_KIND, "feature_version": fbn.FEATURE_VERSION,
+            "members": o["ensemble"], "hidden": list(o["hidden"]),
+            "mode_radius": o["mode_radius"], "bias": [0.0, 0.0, 0.0],
+            "feature_names": list(fbn.FEATURE_NAMES)}
+    model = fbn.FilmBaseModel(meta, weights)
+    if o["bias"]:
+        res = [model.predict_cells(r, bias=False)[0]
+               - np.log10(np.asarray(r["gt_norm"])) for r in rolls]
+        model.bias = np.median(res, axis=0)
+        model.meta["bias"] = [float(v) for v in model.bias]
+    return model
+
+
+# ---------------------------------------------------------------------------
+# Scoring — production's numpy model on the cached cells
+# ---------------------------------------------------------------------------
+
+def score_roll(ds, model, tol):
+    """One roll's record: the NN base (model; None = analytical only) and the
+    analytical base, both vs the approved base."""
+    gt = ds["gt_norm"]
+    an_norm = ds.get("analytical_norm")
+    berr = rqt_density(an_norm, gt) if an_norm else 1.0
+    rec = {"roll": ds["roll"], "stem": ds["gt"]["stem"],
+           "gt_source": ds["gt"]["source"], "gt_value": ds["gt_how"],
+           "analytical_stem": ds.get("analytical_stem"),
+           "base_error_d": round(berr, 4), "base_right": berr <= tol,
+           "gt_norm": [round(float(v), 4) for v in gt],
+           "analytical_norm": [round(float(v), 4) for v in an_norm] if an_norm else None}
+    if model is None:
+        rec.update(error_d=rec["base_error_d"], right=rec["base_right"])
+        return rec
+    col, p, near = model.predict_cells(ds)
+    nn = [float(v) for v in 10.0 ** col]
+    err = rqt_density(nn, gt)
+    rec.update(error_d=round(err, 4), right=err <= tol,
+               nn_norm=[round(v, 4) for v in nn], mass=round(float(p[near].sum()), 3))
+    return rec
+
+
+def rqt_density(a, b):
+    import run_quality_tests as rqt
+    return rqt.density_error(a, b)
+
+
+def _summ(recs, tol):
+    errs = [r["error_d"] for r in recs]
+    berrs = [r["base_error_d"] for r in recs]
+    return {
+        "n_rolls": len(recs),
+        "wrong_rolls": sum(1 for r in recs if not r["right"]),
+        "base_wrong_rolls": sum(1 for r in recs if not r["base_right"]),
+        "new_wrong_rolls": sum(1 for r in recs if r["base_right"] and not r["right"]),
+        "objective": float(sum(max(0.0, e - tol) for e in errs)),
+        "base_objective": float(sum(max(0.0, e - tol) for e in berrs)),
+        "median_error_d": float(np.median(errs)) if errs else 0.0,
+        "base_median_error_d": float(np.median(berrs)) if berrs else 0.0,
+        "max_error_d": float(max(errs)) if errs else 0.0,
+        "base_max_error_d": float(max(berrs)) if berrs else 0.0,
+        "base_tol_d": tol,
+    }
+
+
+def verdict_of(agg):
+    """ADOPT when no roll the analytical film base gets right goes wrong, and the
+    model gets fewer rolls wrong — or as few, with no larger total excess error
+    and no larger median error."""
+    adopt = agg["new_wrong_rolls"] == 0 and (
+        agg["wrong_rolls"] < agg["base_wrong_rolls"]
+        or (agg["wrong_rolls"] == agg["base_wrong_rolls"]
+            and agg["objective"] <= agg["base_objective"]
+            and agg["median_error_d"] <= agg["base_median_error_d"]))
+    return {"adopt": adopt, "wrong": agg["wrong_rolls"],
+            "base_wrong": agg["base_wrong_rolls"], "new_wrong": agg["new_wrong_rolls"],
+            "objective": agg["objective"], "base_objective": agg["base_objective"]}
+
+
+def _table(md, recs):
+    md.append("| roll | approved base | analytical (frame) | analytical err | NN err "
+              "| NN cluster weight |")
+    md.append("|---|---|---|---|---|---|")
+    for r in recs:
+        md.append(f"| {r['roll']} | {r['gt_source']} {r['stem']} | "
+                  f"{r.get('analytical_stem') or '-'} | {r['base_error_d']:.4f}"
+                  f"{'' if r['base_right'] else ' ✗'} | {r['error_d']:.4f}"
+                  f"{'' if r['right'] else ' ✗'} | {r.get('mass', '-')} |")
+    md.append("")
+
+
+# ---------------------------------------------------------------------------
+# Session
+# ---------------------------------------------------------------------------
+
+def train(rolls, config, session_dir=None, log=print):
+    """Run one film_base_nn session. Returns the runner's results dict (+ a
+    `report_md` body); writes the model to session_dir/model when one is trained
+    and asks the runner for a fitted_stage.json (`stage_model_field`)."""
+    fit = config.get("fit") or {}
+    method = fit.get("method", "train")
+    cv = bool(fit.get("cross_validate"))
+    o = resolve_opts(fit)
+    tol = float(o["tolerances"]["base_tol_d"])
+    t_prep = time.perf_counter()
+    prep_by_roll, data = {}, []
+    for r in rolls:
+        t0 = time.perf_counter()
+        ds = film_base_nn_dataset.load_roll(r, o["base_preset"], log)
+        prep_by_roll[r["id"]] = round(time.perf_counter() - t0, 2)
+        if ds["bw"]:
+            log(f"[film-base-nn] roll {r['id']}: B&W — not used (the NN film base "
+                "is colour-only; B&W keeps the grey base search)")
+            continue
+        if not ds.get("gt") or ds.get("gt_norm") is None:
+            log(f"[film-base-nn] roll {r['id']}: no approved film base (no session "
+                "where you tuned the look or set the base) — not used")
+            continue
+        data.append(ds)
+    if not data:
+        raise ValueError("no colour roll with an approved film base")
+    prep_s = round(time.perf_counter() - t_prep, 2)
+    ids = [d["roll"] for d in data]
+    log(f"[film-base-nn] {len(data)} roll(s) with an approved base: {', '.join(ids)}")
+
+    base_recs = [score_roll(d, None, tol) for d in data]
+    obj_init = _summ(base_recs, tol)["objective"]
+    md = [f"## NN film base — {method}{' + leave-one-roll-out CV' if cv else ''}\n",
+          f"- base preset: `{o['base_preset']}` (its vignette corrects the frames; "
+          "its analytical film base is the baseline)",
+          f"- network: hidden {o['hidden'] or 'none (linear)'}, ensemble "
+          f"{o['ensemble']}; {fbn.N_FEATURES} features per colour cell "
+          f"({fbn.CELL_D:g} D cubes, frames at {fbn.CANON_W} px wide)",
+          f"- training: {o['epochs']} full-batch Adam steps, lr {o['lr']:g}, weight "
+          f"decay {o['weight_decay']:g}, w_pool {o['w_pool']:g}, labels within "
+          f"{o['pos_d']:g} D; pooling radius {o['mode_radius']:g} D; bias "
+          f"{'on' if o['bias'] else 'off'}",
+          f"- scoring: worst-channel density error vs your approved base; right "
+          f"within {tol:g} D", ""]
+    model, recs, verdict, extra = None, None, None, {}
+    n_nets = 0
+
+    if method == "evaluate":
+        if o["model"]:
+            model = fbn.FilmBaseModel.load(o["model"])
+            recs = [score_roll(d, model, tol) for d in data]
+            md.append(f"Evaluated model `{model.path}` (in-sample if these rolls "
+                      "were in its training set).\n")
+        else:
+            recs = base_recs
+            md.append("No model given — evaluated the ANALYTICAL film base alone.\n")
+    elif method == "train":
+        if cv:
+            if len(data) < 2:
+                raise ValueError("cross-validation needs >= 2 rolls")
+            recs = []
+            for k, held in enumerate(data, 1):
+                tr = [d for d in data if d is not held]
+                log(f"[film-base-nn] fold {k}/{len(data)}: hold out {held['roll']}, "
+                    f"train on {len(tr)} roll(s)")
+                m = build_model(tr, o, log, f" fold {k}")
+                n_nets += o["ensemble"]
+                r = score_roll(held, m, tol)
+                recs.append(r)
+                log(f"[film-base-nn] fold {k}: {held['roll']} error "
+                    f"{r['base_error_d']:.4f} D (analytical) -> {r['error_d']:.4f} "
+                    "D (NN)")
+            agg_cv = _summ(recs, tol)
+            verdict = verdict_of(agg_cv)
+            md.append("### Leave-one-roll-out (each roll scored by a model that "
+                      "never saw it)\n")
+            _table(md, recs)
+            md.append(f"**Verdict: {'ADOPT' if verdict['adopt'] else 'DO NOT ADOPT'}**"
+                      f" — wrong rolls {agg_cv['base_wrong_rolls']} (analytical) -> "
+                      f"{agg_cv['wrong_rolls']} (NN), newly wrong "
+                      f"{agg_cv['new_wrong_rolls']}; median error "
+                      f"{agg_cv['base_median_error_d']:.4f} -> "
+                      f"{agg_cv['median_error_d']:.4f} D; max "
+                      f"{agg_cv['base_max_error_d']:.4f} -> "
+                      f"{agg_cv['max_error_d']:.4f} D.\n")
+        if not cv or fit.get("cv_final_fit"):
+            log(f"[film-base-nn] final model: training on ALL {len(data)} rolls")
+            model = build_model(data, o, log, " final")
+            n_nets += o["ensemble"]
+            final = [score_roll(d, model, tol) for d in data]
+            extra["final_in_sample"] = final
+            if not cv:
+                recs = final
+                md.append("Scores below are IN-SAMPLE (the model trained on these "
+                          "rolls) — run with cross-validation for the honest "
+                          "unseen-roll estimate.\n")
+                _table(md, recs)
+            else:
+                md.append("Final model (all rolls), IN-SAMPLE for reference:\n")
+                _table(md, final)
+            md.append(f"Final model bias (log10 R, G, B): "
+                      f"{', '.join(f'{v:+.4f}' for v in model.bias)}\n")
+    else:
+        raise ValueError(f"unknown film_base_nn method {method!r} (train / evaluate)")
+
+    if method == "evaluate":
+        _table(md, recs)
+    agg = _summ(recs, tol)
+    if model is not None and session_dir is not None and method == "train":
+        base_cfg = an._tuning.load(o["base_preset"])
+        model.meta.update({
+            "base_preset": o["base_preset"],
+            "upstream_digests": {"vignette": an._tuning.stage_digest(base_cfg,
+                                                                     "vignette")},
+            "trained_on_rolls": ids,
+            "git_commit": config.get("git_commit"), "created": config.get("created"),
+            "verdict": verdict,
+            "train_options": {k: v for k, v in o.items()},
+        })
+        model.save(Path(session_dir) / "model")
+        md.append("### Model\n\nWritten to this session's `model/` folder, and "
+                  "`fitted_stage.json` = the base preset's film_base stage with "
+                  "`FILM_BASE_NN_MODEL` pointing at it. To USE it: calibration "
+                  "manager → Results → *Adopt as stage preset…* (copies the model to "
+                  "`presets/stages/film_base/<name>/` and writes "
+                  "`presets/stages/film_base/<name>.json`), then pick a preset that "
+                  "uses that film_base stage. Retrain the NN crop / inversion on it "
+                  "afterwards — they read the film base.\n")
+
+    agg["scored"] = ("out-of-fold (held-out)" if (method == "train" and cv)
+                     else "in-sample" if method == "train" else method)
+    if verdict:
+        agg["verdict"] = "ADOPT" if verdict["adopt"] else "DO NOT ADOPT"
+    per_roll = {r["roll"]: {"n": 1, "error_d": r["error_d"], "right": r["right"],
+                            "base_error_d": r["base_error_d"],
+                            "approved": r["stem"], "approved_source": r["gt_source"]}
+                for r in recs}
+    if method == "train":
+        desc = (f"train{'+cv' if cv else ''}(hidden={o['hidden']}, "
+                f"ensemble={o['ensemble']}, epochs={o['epochs']}, "
+                f"radius={o['mode_radius']:g}, bias={o['bias']}, "
+                f"base={o['base_preset']})")
+    else:
+        desc = f"evaluate({o['model'] or 'analytical'}, base={o['base_preset']})"
+    out = {
+        "method_desc": desc,
+        "prep_seconds": prep_s, "prep_seconds_by_roll": prep_by_roll,
+        "trial_count": n_nets, "objective_initial": obj_init,
+        "objective_final": agg["objective"],
+        "trace": {"method": f"film_base_nn_{method}", "trials": n_nets,
+                  "improvements": []},
+        "aggregate": agg, "per_roll": per_roll, "per_frame": recs,
+        "verdict": verdict, "film_base_nn": extra, "report_md": "\n".join(md),
+    }
+    if model is not None and session_dir is not None and method == "train":
+        out["stage_model_field"] = "FILM_BASE_NN_MODEL"
+    return out
+
+
+def main():
+    import run_calibration as rc
+    ap = argparse.ArgumentParser(description="NN film-base trainer (stand-alone)")
+    ap.add_argument("--method", default="train", choices=["train", "evaluate"])
+    ap.add_argument("--cv", action="store_true", help="leave-one-roll-out")
+    ap.add_argument("--rolls", nargs="+")
+    ap.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE",
+                    help="override any option, e.g. hidden=32 or base_tol_d=0.02")
+    args = ap.parse_args()
+    rolls = rc.discover_kind_rolls("film_base_nn", args.rolls)
+    fit = {"method": args.method, "cross_validate": args.cv, "tolerances": {}}
+    for kv in args.set:
+        k, v = kv.split("=", 1)
+        try:
+            v = json.loads(v)
+        except json.JSONDecodeError:
+            pass
+        (fit["tolerances"] if k in TOLERANCE_DEFAULTS else fit)[k] = v
+    res = train(rolls, {"fit": fit})
+    sys.stdout.reconfigure(errors="replace")
+    print(res["report_md"])
+    print(json.dumps(res["aggregate"], indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

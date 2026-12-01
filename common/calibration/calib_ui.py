@@ -25,6 +25,7 @@ import json
 import math
 import os
 import queue
+import re
 import signal
 import subprocess
 import sys
@@ -36,6 +37,9 @@ from pathlib import Path
 import markdown
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
+
+from common.calibration import adopt
+from common.calibration.runner import Choice
 
 # The fit methods the runner understands + which per-method hyperparameters (stored
 # flat under `fit`) each exposes: (name, type, runner-default-for-the-tooltip). Grid's
@@ -237,7 +241,13 @@ class FilterTable(QtWidgets.QTreeWidget):
     """Data-driven table: `set_rows([(iid, text, values), …])` holds the master
     rows (first column = text, then values); left-click a header to SORT
     (unsorted → asc → desc → unsorted), the header funnel / right-click opens a
-    live distinct-value FILTER. Selection survives repopulation by iid."""
+    live distinct-value FILTER. Selection survives repopulation by iid.
+
+    GROUPED mode: `set_rows([(iid, text, values, group_id), …], groups=[(group_id,
+    label, tooltip), …])` shows each group as a bold, non-selectable header node
+    (in the given order, with its row count — empty groups too, so e.g. every
+    pipeline stage is visible) with its rows beneath; sort + filter apply inside
+    the groups. Rows of an unlisted group go into extra groups at the end."""
 
     selection_changed = QtCore.Signal()
 
@@ -247,6 +257,7 @@ class FilterTable(QtWidgets.QTreeWidget):
         self._tooltip_cols = set(tooltip_cols)
         self._natural = []
         self._rows = []
+        self._groups = None       # [(gid, label, tooltip)] in grouped mode
         self._filters = {}        # col index -> set(allowed str) ; absent = all
         self._sort = None         # (col, descending) or None
         self._items = {}
@@ -278,8 +289,11 @@ class FilterTable(QtWidgets.QTreeWidget):
     def _cells(text, values):
         return [text] + list(values)
 
-    def set_rows(self, rows):
-        self._natural = list(rows)
+    def set_rows(self, rows, groups=None):
+        self._natural = [tuple(r) if len(r) == 4 else (r[0], r[1], r[2], None)
+                         for r in rows]
+        self._groups = list(groups) if groups is not None else None
+        self.setRootIsDecorated(self._groups is not None)
         self._apply_sort()
         self._render()
 
@@ -317,23 +331,46 @@ class FilterTable(QtWidgets.QTreeWidget):
                 return False
         return True
 
+    def _make_item(self, iid, text, values):
+        cells = [str(c) for c in self._cells(text, values)]
+        item = QtWidgets.QTreeWidgetItem(cells)
+        item.setData(0, Qt.UserRole, iid)
+        for c in self._tooltip_cols:
+            if cells[c]:
+                item.setToolTip(c, cells[c])
+        self._items[iid] = item
+        return item
+
     def _render(self):
         sel = set(self.selected_iids())
         self.blockSignals(True)
         try:
             self.clear()
             self._items = {}
-            for iid, text, values in self._rows:
-                if not self._passes(text, values):
-                    continue
-                cells = [str(c) for c in self._cells(text, values)]
-                item = QtWidgets.QTreeWidgetItem(cells)
-                item.setData(0, Qt.UserRole, iid)
-                for c in self._tooltip_cols:
-                    if cells[c]:
-                        item.setToolTip(c, cells[c])
-                self.addTopLevelItem(item)
-                self._items[iid] = item
+            visible = [r for r in self._rows if self._passes(r[1], r[2])]
+            if self._groups is None:
+                for iid, text, values, _g in visible:
+                    self.addTopLevelItem(self._make_item(iid, text, values))
+            else:
+                order = list(self._groups)
+                known = {g[0] for g in order}
+                for gid in sorted({r[3] for r in visible if r[3] not in known}, key=str):
+                    order.append((gid, str(gid), ""))
+                for gid, label, tip in order:
+                    kids = [r for r in visible if r[3] == gid]
+                    head = QtWidgets.QTreeWidgetItem([f"{label}   ({len(kids)})"])
+                    head.setFlags(Qt.ItemIsEnabled)          # a header, not a row
+                    font = head.font(0)
+                    font.setBold(True)
+                    head.setFont(0, font)
+                    head.setBackground(0, QtGui.QBrush(QtGui.QColor("#dfe4ee")))
+                    if tip:
+                        head.setToolTip(0, tip)
+                    self.addTopLevelItem(head)
+                    head.setFirstColumnSpanned(True)
+                    for iid, text, values, _g in kids:
+                        head.addChild(self._make_item(iid, text, values))
+                    head.setExpanded(True)
             for iid in sel:
                 if iid in self._items:
                     self._items[iid].setSelected(True)
@@ -349,7 +386,8 @@ class FilterTable(QtWidgets.QTreeWidget):
         hdr.viewport().update()
 
     def selected_iids(self):
-        return [it.data(0, Qt.UserRole) for it in self.selectedItems()]
+        return [it.data(0, Qt.UserRole) for it in self.selectedItems()
+                if it.data(0, Qt.UserRole) is not None]
 
     def selected_iid(self):
         s = self.selected_iids()
@@ -370,7 +408,7 @@ class FilterTable(QtWidgets.QTreeWidget):
     # --- filter popup ---
     def _open_filter(self, col):
         vals, seen = [], set()
-        for _iid, text, values in self._rows:
+        for _iid, text, values, _g in self._rows:
             s = str(self._cells(text, values)[col])
             if s not in seen:
                 seen.add(s)
@@ -504,6 +542,17 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         self.kinds = (adapter.kinds() if hasattr(adapter, "kinds")
                       else list(adapter.evaluators))
         self.trainer_methods = getattr(adapter, "trainer_methods", {}) or {}
+        # multi-session PIPELINE kinds (e.g. retrain_chain): own methods + params
+        self.pipeline_methods = getattr(adapter, "pipeline_methods", {}) or {}
+        self.stage_notes = getattr(adapter, "stage_notes", {}) or {}
+        self.schema = getattr(adapter, "schema", None)
+        # staged presets (presets/stages/<stage>/<name>.json) — schema support
+        self._staged = hasattr(self.schema, "list_stage_presets")
+        # can a session pick the preset it calibrates on (fit.base_preset)?
+        try:
+            self._base_default = adapter.base_preset()
+        except Exception:     # noqa: BLE001
+            self._base_default = None
 
         self.setWindowTitle(f"Calibration manager — {self.script_path.parent.parent.name}")
         avail = QtGui.QGuiApplication.primaryScreen().availableGeometry()
@@ -523,6 +572,7 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         self.hyper_edits = {}
         self.tol_edits = {}
 
+        self._roll_ids_by_kind = {}
         self._roll_ids = self._discover_roll_ids()
 
         nb = QtWidgets.QTabWidget()
@@ -531,22 +581,84 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         self._build_config_tab(nb)
         self._build_queue_tab(nb)
         self._build_results_tab(nb)
+        if self._staged:
+            self._build_presets_tab(nb)
 
         self._refresh_library()
         self._new_config()
         self._refresh_results()
+        if self._staged:
+            self._refresh_presets()
 
         self._pump_timer = QtCore.QTimer(self)
         self._pump_timer.timeout.connect(self._pump)
         self._pump_timer.start(150)
 
     # -- discovery ---------------------------------------------------------
-    def _discover_roll_ids(self):
-        try:
-            return [r["id"] for r in self.adapter.discover_rolls()]
-        except Exception as ex:   # noqa: BLE001 — discovery is best-effort
-            print(f"roll discovery failed: {ex}")
-            return []
+    def _discover_roll_ids(self, kind=None):
+        """Roll ids a kind calibrates on (cached per kind; kind None = the
+        feature's default rolls)."""
+        cache = self._roll_ids_by_kind
+        if kind not in cache:
+            try:
+                rolls = (self.adapter.discover_rolls_for(kind) if kind
+                         else self.adapter.discover_rolls())
+                cache[kind] = [r["id"] for r in rolls]
+            except Exception as ex:   # noqa: BLE001 — discovery is best-effort
+                print(f"roll discovery failed: {ex}")
+                cache[kind] = []
+        return cache[kind]
+
+    def _refresh_roll_list(self):
+        """Show the current kind's rolls (some kinds have extra ground-truth
+        rolls, e.g. film-base-only ones), keeping the selection."""
+        ids = self._discover_roll_ids(self._kind())
+        if ids == self._roll_ids:
+            return
+        keep = {it.text() for it in self.roll_list.selectedItems()}
+        self._roll_ids = ids
+        self.roll_list.clear()
+        self.roll_list.addItems(ids)
+        for i in range(self.roll_list.count()):
+            it = self.roll_list.item(i)
+            it.setSelected(it.text() in keep)
+
+    # -- pipeline grouping ---------------------------------------------------
+    def _stage_groups(self, kinds=None):
+        """[(kind, header label, tooltip)] in pipeline order (= kinds() order):
+        the group headers of the config library, the results and the stage
+        presets, so each calibration sits under its place in the processing."""
+        # numbered by PRESET STAGE: a kind that isn't a stage itself (a trainer
+        # such as crop_nn / inversion_nn) gets the number of the stage before it
+        # plus a letter, so "3. crop" / "3a. crop_nn" read as one pipeline place
+        kinds = list(kinds or self.kinds)
+        # a PIPELINE kind (runs several stages' sessions) gets a group of its own,
+        # unnumbered, above the stages
+        pipes = [k for k in kinds if self._is_pipeline(k)]
+        kinds = [k for k in kinds if k not in pipes]
+        out = []
+        for k in pipes:
+            note = self.stage_notes.get(k, "")
+            out.append((k, f"▶ {k}" + (f"  —  {note}" if note else ""), note))
+        stages = getattr(self.schema, "GROUPS", {}) or {}
+        if not any(k in stages for k in kinds):
+            stages = kinds          # kinds aren't preset stages: plain 1, 2, 3…
+        n, sub = 0, 0
+        for k in kinds:
+            if k in stages or n == 0:
+                n, sub = n + 1, 0
+                num = f"{n}"
+            else:
+                sub += 1
+                num = f"{n}{chr(ord('a') + sub - 1)}"
+            note = self.stage_notes.get(k, "")
+            out.append((k, f"{num}. {k}" + (f"  —  {note}" if note else ""), note))
+        return out
+
+    def _preset_names(self):
+        d = getattr(self.schema, "PRESETS_DIR", None)
+        return sorted(p.stem for p in Path(d).glob("*.json")) if d and \
+            Path(d).is_dir() else []
 
     def _doc_for(self, name):
         spec_doc = (self.param_defaults.get(name) or {}).get("doc")
@@ -561,14 +673,21 @@ class CalibManagerUI(QtWidgets.QMainWindow):
     def _is_trainer(self, kind=None):
         return (kind or self._kind()) in self.trainer_methods
 
+    def _is_pipeline(self, kind=None):
+        return (kind or self._kind()) in self.pipeline_methods
+
+    def _own_methods(self, kind):
+        """A trainer's / pipeline's own {method: params}, else None."""
+        return self.trainer_methods.get(kind) or self.pipeline_methods.get(kind)
+
     def _methods_for(self, kind):
-        if kind in self.trainer_methods:
-            return list(self.trainer_methods[kind])
-        return list(METHODS)
+        own = self._own_methods(kind)
+        return list(own) if own else list(METHODS)
 
     def _method_params_for(self, kind, method):
-        if kind in self.trainer_methods:
-            return self.trainer_methods[kind].get(method, [])
+        own = self._own_methods(kind)
+        if own:
+            return own.get(method, [])
         return METHOD_PARAMS.get(method, [])
 
     def _tolerance_fields(self, kind):
@@ -584,8 +703,9 @@ class CalibManagerUI(QtWidgets.QMainWindow):
                    "toggles": TOGGLE_DOCS}.get(section, {})
         own = ((getattr(self.adapter, "docs", {}) or {}).get(kind or self._kind())
                or {}).get(section) or {}
-        if self._is_trainer(kind) and section in ("methods", "knobs"):
-            return dict(own)    # a trainer's methods/knobs are its own
+        if (self._is_trainer(kind) or self._is_pipeline(kind)) \
+                and section in ("methods", "knobs"):
+            return dict(own)    # a trainer's / pipeline's methods/knobs are its own
         return {**generic, **own}
 
     def _guide(self, kind=None):
@@ -693,6 +813,25 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         top.addWidget(QtWidgets.QLabel("comment"), 2, 0)
         self.comment_edit = QtWidgets.QLineEdit()
         top.addWidget(self.comment_edit, 2, 1, 1, 3)
+        # the preset this run calibrates ON TOP OF (fit.base_preset): its values
+        # for everything not being fitted — notably the UPSTREAM stages
+        self.base_title = QtWidgets.QLabel("base preset")
+        top.addWidget(self.base_title, 3, 0, Qt.AlignTop)
+        self.base_cb = QtWidgets.QComboBox()
+        self.base_cb.setToolTip(
+            "The tuning preset this calibration runs on top of: every constant "
+            "it doesn't fit comes from here — notably the stages BEFORE this one "
+            "in the pipeline. Pick the preset with the upstream stages you've "
+            "settled on, so the fitted stage is calibrated on them (its "
+            "fitted_stage.json records which).")
+        self.base_cb.currentIndexChanged.connect(lambda _i: self._update_base_hint())
+        top.addWidget(self.base_cb, 3, 1, Qt.AlignTop)
+        self.base_lbl = _hint("")
+        self.base_lbl.setWordWrap(True)
+        top.addWidget(self.base_lbl, 3, 2, 1, 2)
+        for w in (self.base_title, self.base_cb, self.base_lbl):
+            w.setVisible(self._base_default is not None)
+        self._fill_base_presets()
         top.setColumnStretch(2, 1)
         body.addLayout(top)
 
@@ -700,6 +839,7 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         hy = QtWidgets.QGroupBox("method parameters")
         self.hyper_grid = QtWidgets.QGridLayout(hy)
         body.addWidget(hy)
+        self._hyper_box = hy
 
         # advanced fit toggles
         adv = QtWidgets.QGroupBox("advanced")
@@ -723,11 +863,13 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         ag.addWidget(self.workers_edit, 1, 3)
         ag.setColumnStretch(4, 1)
         body.addWidget(adv)
+        self._adv_box = adv
 
         # tolerances (kind-specific, rebuilt on kind change)
         tolf = QtWidgets.QGroupBox("tolerances")
         self.tol_grid = QtWidgets.QGridLayout(tolf)
         body.addWidget(tolf)
+        self._tol_box = tolf
 
         # rolls
         rollf = QtWidgets.QGroupBox("rolls (none selected = all)")
@@ -744,6 +886,7 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         rr.addStretch(1)
         rl.addLayout(rr)
         body.addWidget(rollf)
+        self._roll_box = rollf
 
         # params
         pf = QtWidgets.QGroupBox("fittable params")
@@ -768,6 +911,11 @@ class CalibManagerUI(QtWidgets.QMainWindow):
             self.params_table.setColumnWidth(c, w)
         pl.addWidget(self.params_table, 1)
         body.addWidget(pf, 1)
+        self._params_box = pf
+        # a pipeline kind (no fit of its own) shows only its method parameters:
+        # keep the action bar at the bottom while the rest is hidden
+        self._pipeline_spacer = QtWidgets.QWidget()
+        body.addWidget(self._pipeline_spacer, 1)
 
         # Action bar pinned to the bottom (the params table absorbs the slack).
         act = QtWidgets.QHBoxLayout()
@@ -785,6 +933,77 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         act.addSpacing(8)
         act.addWidget(self.editor_path_lbl, 1)
         body.addLayout(act)
+
+    # -- editor: base preset ------------------------------------------------
+    def _base_default_text(self):
+        """The dropdown's first entry: what an empty fit.base_preset means for
+        the current kind / method (adapter.default_base_label)."""
+        fn = getattr(self.adapter, "default_base_label", None)
+        try:
+            label = fn(self._kind(), self._method()) if fn and hasattr(self, "method_cb") \
+                else self._base_default
+        except Exception:         # noqa: BLE001
+            label = self._base_default
+        return f"(default: {label})"
+
+    def _update_base_default_label(self):
+        if hasattr(self, "base_cb") and self.base_cb.count():
+            self.base_cb.setItemText(0, self._base_default_text())
+
+    def _fill_base_presets(self, keep=None):
+        keep = self._base_value() if keep is None else keep
+        self.base_cb.blockSignals(True)
+        self.base_cb.clear()
+        self.base_cb.addItem(self._base_default_text(), "")
+        for n in self._preset_names():
+            self.base_cb.addItem(n, n)
+        if keep and self.base_cb.findData(keep) < 0:
+            self.base_cb.addItem(keep, keep)        # e.g. a path from a config
+        self.base_cb.setCurrentIndex(max(0, self.base_cb.findData(keep or "")))
+        self.base_cb.blockSignals(False)
+        self._update_base_hint()
+
+    def _base_value(self):
+        return (self.base_cb.currentData() or "") if hasattr(self, "base_cb") else ""
+
+    def _update_base_hint(self):
+        if not hasattr(self, "base_lbl") or self._base_default is None:
+            return
+        self._update_base_default_label()
+        kind = self._kind()
+        name = self._base_value()
+        if not name:
+            # an empty choice: the default the adapter names, when it is a preset
+            try:
+                fn = getattr(self.adapter, "default_base_label", None)
+                label = fn(kind, self._method()) if fn else self._base_default
+            except Exception:     # noqa: BLE001
+                label = self._base_default
+            # "darktable's active preset: X" -> X; any other wording -> the default
+            name = (label.rsplit(": ", 1)[-1] if isinstance(label, str) and ": " in label
+                    else self._base_default)
+        try:
+            _cfg, info = self.schema.load_with_info(name)
+            stages = info["stages"]
+            text = " · ".join(f"{s}: {st['ref'] or 'inline'}" for s, st in stages.items())
+            # the stage this run (re)fits: its own, or the one a trainer's model
+            # belongs to (crop_nn -> crop)
+            stage = kind if kind in stages else \
+                (getattr(self.adapter, "trainer_stage", {}) or {}).get(kind)
+            ups = self.schema.upstream_of(stage) if stage in stages else []
+            if self._is_pipeline(kind):
+                text += ("\nThe pipeline starts from this preset; each step then "
+                         "trains on the preset the step before produced.")
+            elif ups:
+                text += (f"\nThis run {'trains' if self._is_trainer(kind) else 're-fits'} "
+                         f"{stage}; it sees "
+                         + ", ".join(f"{u} '{stages[u]['ref'] or 'inline'}'" for u in ups)
+                         + " from this preset.")
+            for w in info["warnings"]:
+                text += f"\n⚠ {w}"
+        except Exception as ex:   # noqa: BLE001
+            text = f"(can't read preset {name!r}: {ex})"
+        self.base_lbl.setText(text)
 
     # -- editor: kind/method/params rebuild --------------------------------
     def _kind(self):
@@ -807,6 +1026,12 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         # optimizer-only knobs mean nothing to a trainer kind
         for w in (self.pca_cb, self.downsample_edit, self.workers_edit):
             w.setEnabled(not trainer)
+        # a pipeline runs other configs: none of the fit's own panels apply
+        pipe = self._is_pipeline()
+        for w in (self._adv_box, self._tol_box, self._roll_box, self._params_box):
+            w.setVisible(not pipe)
+        self._pipeline_spacer.setVisible(pipe)
+        self._hyper_box.setTitle("pipeline parameters" if pipe else "method parameters")
         self.cvfinal_cb.setText("cv final fit (adoptable model)" if trainer
                                 else "cv final fit (adoptable preset)")
         toggles = self._docs("toggles")
@@ -819,6 +1044,9 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         self._rebuild_tolerances()
         self._rebuild_params()
         self.metric_lbl.setText(self.adapter.metric_name.get(self._kind(), ""))
+        self._update_base_hint()
+        if hasattr(self, "roll_list"):
+            self._refresh_roll_list()
 
     @staticmethod
     def _clear_grid(grid):
@@ -826,16 +1054,28 @@ class CalibManagerUI(QtWidgets.QMainWindow):
             item = grid.takeAt(0)
             w = item.widget()
             if w is not None:
+                # hide NOW: deleteLater only runs once the event loop is back, and
+                # until then the old panel would still paint under the new one
+                w.hide()
                 w.deleteLater()
 
     def _update_method_doc(self):
         self.method_doc_lbl.setText(self._docs("methods").get(self._method(), ""))
 
+    def _hyper_params(self, kind=None, method=None):
+        """The method parameters the panel shows: all but `base_preset`, which
+        the base-preset dropdown above edits (fit.base_preset for every kind)."""
+        params = self._method_params_for(kind or self._kind(), method or self._method())
+        if self._base_default is None:
+            return list(params)
+        return [p for p in params if p[0] != "base_preset"]
+
     def _rebuild_hyper(self):
         self._update_method_doc()
+        self._update_base_default_label()
         self._clear_grid(self.hyper_grid)
         self.hyper_edits = {}
-        params = self._method_params_for(self._kind(), self._method())
+        params = self._hyper_params()
         if not params:
             self.hyper_grid.addWidget(_hint("(no method parameters)"), 0, 0)
             return
@@ -847,16 +1087,40 @@ class CalibManagerUI(QtWidgets.QMainWindow):
             row, col = i % per_col, 2 * (i // per_col)
             lab = QtWidgets.QLabel(pname)
             self.hyper_grid.addWidget(lab, row, col)
-            e = QtWidgets.QLineEdit()
-            e.setFixedWidth(150 if typ is str else 110)
-            if default is not None:
-                e.setPlaceholderText(str(default))
+            cell = None
+            if isinstance(typ, Choice):
+                e = QtWidgets.QComboBox()
+                for value, label in typ.options():
+                    e.addItem(str(label), value)
+                if e.findData(default) >= 0:
+                    e.setCurrentIndex(e.findData(default))
+                e.setMinimumWidth(150)
+                if getattr(typ, "link", None) == "config":
+                    # the value names a config: a button to open it in the editor
+                    cell = QtWidgets.QWidget()
+                    hl = QtWidgets.QHBoxLayout(cell)
+                    hl.setContentsMargins(0, 0, 0, 0)
+                    hl.setSpacing(4)
+                    hl.addWidget(e, 1)
+                    go = QtWidgets.QPushButton("Open ▸")
+                    go.setToolTip("Open the chosen config in the editor (and select "
+                                  "it in the library)")
+                    go.clicked.connect(
+                        lambda _c=False, combo=e: self._jump_to_config(combo.currentData()))
+                    hl.addWidget(go)
+                    e.setObjectName(f"choice_{pname}")
+                    go.setObjectName(f"open_{pname}")
+            else:
+                e = QtWidgets.QLineEdit()
+                e.setFixedWidth(150 if typ is str else 110)
+                if default is not None:
+                    e.setPlaceholderText(str(default))
             dflt = (f"default: {default!r}" if default == ""
                     else f"default: {default}" if default is not None else "")
             tip = "\n\n".join(t for t in (knob_docs.get(pname, ""), dflt) if t)
             lab.setToolTip(tip)
             e.setToolTip(tip)
-            self.hyper_grid.addWidget(e, row, col + 1)
+            self.hyper_grid.addWidget(cell or e, row, col + 1)
             self.hyper_edits[pname] = e
         self.hyper_grid.setColumnStretch(2 * ncols, 1)
 
@@ -947,6 +1211,19 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         kind = self._kind()
         method = self._method()
         fit = {"method": method}
+        if self._is_pipeline(kind):
+            # a pipeline: its own parameters + the preset it starts from, nothing
+            # of a single fit (params / toggles / tolerances / rolls)
+            for pname, ptype, _d in self._hyper_params(kind, method):
+                e = self.hyper_edits[pname]
+                v = (e.currentData() if isinstance(ptype, Choice)
+                     else _conv(e.text(), ptype))
+                if v is not None and v != "":
+                    fit[pname] = v
+            if self._base_default is not None and self._base_value():
+                fit["base_preset"] = self._base_value()
+            return {"kind": kind, "rolls": [],
+                    "comment": self.comment_edit.text().strip(), "fit": fit}
         if self.all_params_cb.isChecked():
             fit["params"] = "all"
         else:
@@ -967,9 +1244,11 @@ class CalibManagerUI(QtWidgets.QMainWindow):
                     ov["grid_step"] = step
                 params[name] = ov
             fit["params"] = params
-        for pname, ptype, _d in self._method_params_for(kind, method):
-            v = _conv(self.hyper_edits[pname].text(), ptype)
-            if v is not None:
+        for pname, ptype, _d in self._hyper_params(kind, method):
+            e = self.hyper_edits[pname]
+            v = (e.currentData() if isinstance(ptype, Choice)
+                 else _conv(e.text(), ptype))
+            if v is not None and v != "":
                 fit[pname] = v
         if self.pca_cb.isChecked():
             fit["pca"] = True
@@ -990,6 +1269,8 @@ class CalibManagerUI(QtWidgets.QMainWindow):
                 tol[tname] = v
         if tol:
             fit["tolerances"] = tol
+        if self._base_default is not None and self._base_value():
+            fit["base_preset"] = self._base_value()
         return {"kind": kind, "rolls": self._selected_rolls(),
                 "comment": self.comment_edit.text().strip(), "fit": fit}
 
@@ -1031,7 +1312,15 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         self._update_params_enabled()
         # hyperparams
         for pname, e in self.hyper_edits.items():
-            if pname in fit:
+            if pname not in fit:
+                continue
+            if isinstance(e, QtWidgets.QComboBox):
+                i = e.findData(fit[pname])
+                if i < 0:                 # a value the list doesn't offer (kept)
+                    e.addItem(f"{fit[pname]} (not in the list)", fit[pname])
+                    i = e.count() - 1
+                e.setCurrentIndex(i)
+            else:
                 e.setText(str(fit[pname]))
         # toggles
         self.pca_cb.setChecked(bool(fit.get("pca")))
@@ -1045,6 +1334,9 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         tol = fit.get("tolerances", {}) or {}
         for tname, e in self.tol_edits.items():
             e.setText(str(tol[tname]) if tname in tol else "")
+        # base preset (every kind: fit.base_preset)
+        if self._base_default is not None:
+            self._fill_base_presets(keep=fit.get("base_preset") or "")
         # rolls
         wanted = set(cfg.get("rolls") or [])
         for i in range(self.roll_list.count()):
@@ -1056,6 +1348,7 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         self.current_config_path = Path(path) if path else None
         self.editor_path_lbl.setText(str(self.current_config_path) if path
                                      else "(unsaved)")
+        self._mark_clean()
 
     # -- library actions ---------------------------------------------------
     def _refresh_library(self):
@@ -1068,8 +1361,8 @@ class CalibManagerUI(QtWidgets.QMainWindow):
                     method = (cfg.get("fit") or {}).get("method", "?")
                 except Exception:     # noqa: BLE001
                     kind, method = "(bad json)", ""
-                rows.append((str(p), p.name, (kind, method)))
-        self.lib_tree.set_rows(rows)
+                rows.append((str(p), p.name, (kind, method), kind))
+        self.lib_tree.set_rows(rows, groups=self._stage_groups())
 
     def _selected_config_path(self):
         iid = self.lib_tree.selected_iid()
@@ -1092,6 +1385,8 @@ class CalibManagerUI(QtWidgets.QMainWindow):
             e.setText("")
         self.roll_list.clearSelection()
         self.roll_extra_edit.setText("")
+        if self._base_default is not None:
+            self._fill_base_presets(keep="")
         self.current_config_path = None
         self.editor_path_lbl.setText("(unsaved)")
 
@@ -1139,7 +1434,11 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         path.write_text(json.dumps(cfg, indent=2) + "\n")
         self.current_config_path = path
         self.editor_path_lbl.setText(str(path))
+        self._clean_state = cfg
         self._refresh_library()
+        self.lib_tree.blockSignals(True)
+        self.lib_tree.select(str(path))
+        self.lib_tree.blockSignals(False)
         return True
 
     def _save(self):
@@ -1159,13 +1458,51 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         return self._write_config(name)
 
     def _is_editor_dirty(self):
+        """Edited since the config was loaded / saved? Compared with the
+        editor's own state at that moment (not the file: the editor writes some
+        things differently — an empty value left out, params "all" — which would
+        make every unchanged config look edited)."""
         if self.current_config_path is None or not self.current_config_path.is_file():
             return True
         try:
-            on_disk = json.loads(self.current_config_path.read_text())
-            return self._editor_to_config() != on_disk
+            return self._editor_to_config() != getattr(self, "_clean_state", None)
         except Exception:         # noqa: BLE001
             return True
+
+    def _mark_clean(self):
+        try:
+            self._clean_state = self._editor_to_config()
+        except Exception:         # noqa: BLE001
+            self._clean_state = None
+
+    def _jump_to_config(self, name):
+        """Open config `name` (a file stem in configs/) in the editor and select it
+        in the library — asking first when the editor holds unsaved edits."""
+        if not name:
+            return
+        path = self.configs_dir / f"{name}.json"
+        if not path.is_file():
+            self._error("Open config", f"no config {path}")
+            return
+        if self._is_editor_dirty():
+            what = (self.current_config_path.name if self.current_config_path
+                    else "this new config")
+            ans = QtWidgets.QMessageBox.question(
+                self, "Unsaved changes",
+                f"The editor has unsaved changes to {what}. Save them before opening "
+                f"{path.name}?",
+                QtWidgets.QMessageBox.Save | QtWidgets.QMessageBox.Discard
+                | QtWidgets.QMessageBox.Cancel, QtWidgets.QMessageBox.Save)
+            if ans == QtWidgets.QMessageBox.Cancel:
+                return
+            if ans == QtWidgets.QMessageBox.Save and not self._save():
+                return
+        self.lib_tree.select(str(path))      # selecting it loads it
+        if self.current_config_path != path:   # filtered out of the library view
+            try:
+                self._load_config_into_editor(json.loads(path.read_text()), path)
+            except Exception as ex:   # noqa: BLE001
+                self._error("Open config", ex)
 
     # =====================================================================
     # Queue tab
@@ -1285,10 +1622,12 @@ class CalibManagerUI(QtWidgets.QMainWindow):
             self._error("Bad config", ex)
             return
         self._job_seq += 1
-        job = Job(self._job_seq, config_path, cfg.get("kind", "?"),
-                  (cfg.get("fit") or {}).get("method", "none"),
-                  name=name, temp=temp,
-                  comment=(cfg.get("comment") or "").replace("\n", " "))
+        self._queue_job(Job(self._job_seq, config_path, cfg.get("kind", "?"),
+                            (cfg.get("fit") or {}).get("method", "none"),
+                            name=name, temp=temp,
+                            comment=(cfg.get("comment") or "").replace("\n", " ")))
+
+    def _queue_job(self, job):
         t = QtWidgets.QPlainTextEdit()
         t.setReadOnly(True)
         t.setLineWrapMode(QtWidgets.QPlainTextEdit.NoWrap)
@@ -1407,8 +1746,14 @@ class CalibManagerUI(QtWidgets.QMainWindow):
             job.session_dir = self._resolve_session(job)
         else:
             job.state = "failed"
+            if self._is_pipeline(job.kind):   # a stopped chain still records itself
+                job.session_dir = self._resolve_session(job)
         self._refresh_job_row(job)
         self._refresh_results()
+        if self._is_pipeline(job.kind):   # a pipeline adopts / writes presets
+            self._refresh_presets()
+            if hasattr(self, "base_cb"):
+                self._fill_base_presets()
 
     def _kind_sessions(self, kind):
         """Session folders of exactly this kind (incl. its leave-one-roll-out
@@ -1519,11 +1864,22 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         left = QtWidgets.QWidget()
         ll = QtWidgets.QVBoxLayout(left)
         bar = QtWidgets.QHBoxLayout()
-        for text, fn in (("Refresh", self._refresh_results),
-                         ("Open folder", self._open_session_folder),
-                         ("Review in debug UI", self._review_session)):
+        buttons = [("Refresh", self._refresh_results, ""),
+                   ("Open folder", self._open_session_folder, ""),
+                   ("Review in debug UI", self._review_session, "")]
+        if self._staged:
+            buttons.append((
+                "Adopt as stage preset…", self._adopt_stage,
+                "Save this session's fitted STAGE (only its own constants) as "
+                "presets/stages/<stage>/<name>.json, optionally with a preset that "
+                "uses it on top of the session's base preset. A trainer session "
+                "whose model a stage selects (e.g. crop_nn) also installs the "
+                "model as presets/stages/<stage>/<name>/."))
+        for text, fn, tip in buttons:
             b = QtWidgets.QPushButton(text)
             b.clicked.connect(fn)
+            if tip:
+                b.setToolTip(tip)
             bar.addWidget(b)
         bar.addStretch(1)
         ll.addLayout(bar)
@@ -1569,9 +1925,9 @@ class CalibManagerUI(QtWidgets.QMainWindow):
                 except Exception:     # noqa: BLE001
                     pass
             rows.append((d.name, kind, obj, wall, comment, str(d)))
-        table = [(path, name, (kind, obj, wall, comment))
+        table = [(path, name, (kind, obj, wall, comment), kind)
                  for name, kind, obj, wall, comment, path in sorted(rows, reverse=True)]
-        self.res_tree.set_rows(table)
+        self.res_tree.set_rows(table, groups=self._stage_groups())
 
     def _selected_session(self):
         iid = self.res_tree.selected_iid()
@@ -1598,10 +1954,320 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         if not d:
             return
         try:
+            kind = json.loads((d / "config.json").read_text()).get("kind")
+        except Exception:         # noqa: BLE001
+            kind = None
+        if self._is_pipeline(kind):
+            QtWidgets.QMessageBox.information(
+                self, "Review", f"A {kind} run has nothing of its own to review: its "
+                "report lists the sessions it ran — select one of those and review "
+                "it.")
+            return
+        try:
             subprocess.Popen([sys.executable, str(self.script_path),
                               "--review", str(d)], cwd=str(self.script_path.parent))
         except Exception as ex:   # noqa: BLE001
             self._error("Review", ex)
+
+    # =====================================================================
+    # Staged presets: adopt a session's stage, browse + compose presets
+    # =====================================================================
+    _NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+
+    def _ask_name(self, title, label, default):
+        name, ok = QtWidgets.QInputDialog.getText(self, title, label, text=default)
+        name = (name or "").strip()
+        if not ok or not name:
+            return None
+        if not self._NAME_RE.fullmatch(name):
+            self._error(title, f"{name!r}: use letters, digits, _ . - only")
+            return None
+        return name
+
+    def _confirm_overwrite(self, path):
+        return not Path(path).exists() or QtWidgets.QMessageBox.question(
+            self, "Overwrite", f"{path} exists. Overwrite it?") \
+            == QtWidgets.QMessageBox.Yes
+
+    def _adopt_stage(self):
+        """Selected session -> presets/stages/<stage>/<name>.json (+ optionally a
+        preset = the session's base preset with this stage swapped in). A trainer
+        session whose stage selects a MODEL (fitted_stage _meta.model_dir /
+        model_field, e.g. crop_nn) also gets its model folder copied to
+        presets/stages/<stage>/<name>/ and the stage pointed at it. The writing is
+        common/calibration/adopt.py (shared with scripted pipelines)."""
+        d = self._selected_session()
+        if not d:
+            return
+        schema = self.schema
+        try:
+            kind, cfg = adopt.session_stage(schema, d, self.adapter)
+        except Exception as ex:   # noqa: BLE001
+            self._error("Adopt stage", ex)
+            return
+        name = self._ask_name("Adopt stage preset",
+                              f"Name for the {kind} stage preset\n"
+                              f"(presets/stages/{kind}/<name>.json):",
+                              f"{kind}_{d.name[:10]}")
+        if not name:
+            return
+        try:
+            plan = adopt.plan_adopt(schema, d, name, self.adapter)
+        except Exception as ex:   # noqa: BLE001
+            self._error("Adopt stage", ex)
+            return
+        path = plan["path"]
+        if not self._confirm_overwrite(path):
+            return
+        if plan["model_dst"] is not None and plan["model_dst"].exists() \
+                and not self._confirm_overwrite(plan["model_dst"]):
+            return
+        try:
+            adopt.apply_adopt(schema, plan)
+        except Exception as ex:   # noqa: BLE001
+            self._error("Adopt stage", ex)
+            return
+        self._refresh_presets()
+        base = adopt.session_base_preset(cfg) or self._base_default
+        if base and QtWidgets.QMessageBox.question(
+                self, "Adopt stage",
+                f"Saved {path.name} under presets/stages/{kind}/.\n\nAlso create a "
+                f"preset that uses it — '{base}' with its {kind} stage replaced?") \
+                == QtWidgets.QMessageBox.Yes:
+            self._compose_from(base, {kind: name}, f"{base}__{name}")
+
+    def _compose_from(self, base, swaps, default_name):
+        """Write a new preset = `base`'s stages (references kept, inline stages
+        copied inline) with `swaps` {stage: stage-preset name} applied."""
+        schema = self.schema
+        try:
+            stages = adopt.composite_stages(schema, base, swaps)
+        except Exception as ex:   # noqa: BLE001
+            self._error("New preset", f"can't read base preset {base!r}: {ex}")
+            return
+        name = self._ask_name("New preset", "Name of the new preset "
+                              "(presets/<name>.json):", default_name)
+        if not name:
+            return
+        path = schema.preset_path(name)
+        if not self._confirm_overwrite(path):
+            return
+        self._write_composite(stages, path)
+
+    def _write_composite(self, stages, path):
+        schema = self.schema
+        try:
+            info = adopt.write_composite(schema, stages, path)   # validates first
+        except Exception as ex:   # noqa: BLE001
+            self._error("New preset", ex)
+            return
+        self._refresh_presets()
+        if hasattr(self, "base_cb"):
+            self._fill_base_presets()
+        msg = f"Wrote {path}.\n\n" + schema.describe(path)
+        if info["warnings"]:
+            msg += "\n\n⚠ " + "\n⚠ ".join(info["warnings"])
+        QtWidgets.QMessageBox.information(self, "New preset", msg)
+
+    # -- Presets tab ---------------------------------------------------------
+    def _pipeline_stages(self):
+        return list(getattr(self.schema, "PIPELINE", None) or self.schema.GROUPS)
+
+    def _build_presets_tab(self, nb):
+        pw = QtWidgets.QSplitter(Qt.Horizontal)
+        nb.addTab(pw, "Presets")
+        stages = self._pipeline_stages()
+
+        left = QtWidgets.QWidget()
+        ll = QtWidgets.QVBoxLayout(left)
+        ll.addWidget(_bold("Stage presets — by place in the pipeline"))
+        ll.addWidget(_hint(
+            "presets/stages/<stage>/<name>.json: ONE stage's constants + where they "
+            "came from. 'calibrated on' = the upstream stages the calibration "
+            "saw; a preset that puts the stage on other upstream values gets a ⚠."))
+        self.stage_tree = FilterTable(
+            ["stage preset", "created", "from", "calibrated on", "used by"],
+            [200, 90, 190, 200, 200], tooltip_cols=(2, 3, 4))
+        self.stage_tree.selection_changed.connect(self._show_preset_detail)
+        ll.addWidget(self.stage_tree, 1)
+        pw.addWidget(left)
+
+        right = QtWidgets.QSplitter(Qt.Vertical)
+        top = QtWidgets.QWidget()
+        tl = QtWidgets.QVBoxLayout(top)
+        tl.addWidget(_bold("Presets — one stage preset per stage"))
+        tl.addWidget(_hint(
+            "presets/<name>.json, what darktable / the debug-UI dropdown / a "
+            "calibration's base preset select. A stage shown as 'inline' holds its "
+            "values in the preset file itself."))
+        self.preset_tree = FilterTable(["preset"] + stages + ["⚠"],
+                                       [210] + [120] * len(stages) + [40])
+        self.preset_tree.selection_changed.connect(self._show_preset_detail)
+        tl.addWidget(self.preset_tree, 1)
+        bar = QtWidgets.QHBoxLayout()
+        for text, fn, tip in (
+                ("Refresh", self._refresh_presets, ""),
+                ("New preset…", self._new_composite,
+                 "Pick a stage preset for every stage (starts from the selected "
+                 "preset); upstream mismatches are flagged before you save."),
+                ("Open presets folder", self._open_presets_folder, "")):
+            b = QtWidgets.QPushButton(text)
+            b.clicked.connect(fn)
+            if tip:
+                b.setToolTip(tip)
+            bar.addWidget(b)
+        bar.addStretch(1)
+        tl.addLayout(bar)
+        right.addWidget(top)
+        self.preset_detail = QtWidgets.QPlainTextEdit()
+        self.preset_detail.setReadOnly(True)
+        self.preset_detail.setFont(QtGui.QFontDatabase.systemFont(
+            QtGui.QFontDatabase.FixedFont))
+        right.addWidget(self.preset_detail)
+        right.setSizes([520, 380])
+        pw.addWidget(right)
+        pw.setSizes([760, 840])
+
+    def _refresh_presets(self):
+        if not self._staged or not hasattr(self, "preset_tree"):
+            return
+        schema = self.schema
+        stages = self._pipeline_stages()
+        presets, used_by = {}, {}
+        for n in self._preset_names():
+            try:
+                presets[n] = schema.load_with_info(n)[1]
+            except Exception as ex:   # noqa: BLE001
+                presets[n] = {"error": str(ex)}
+                continue
+            for s, st in presets[n]["stages"].items():
+                if st["ref"]:
+                    used_by.setdefault((s, st["ref"]), []).append(n)
+        rows = []
+        for i, n in enumerate(sorted(presets)):
+            inf = presets[n]
+            if "error" in inf:
+                rows.append((f"preset|{n}", n, ["?"] * len(stages) + ["error"]))
+                continue
+            refs = [inf["stages"][s]["ref"] or "inline" for s in stages]
+            rows.append((f"preset|{n}", n,
+                         refs + [str(len(inf["warnings"])) if inf["warnings"] else ""]))
+        self.preset_tree.set_rows(rows)
+        srows = []
+        for s in stages:
+            for name in schema.list_stage_presets(s):
+                try:
+                    _flat, meta = schema.read_stage(s, name)
+                except Exception as ex:   # noqa: BLE001
+                    srows.append((f"stage|{s}|{name}", name,
+                                  ("", f"unreadable: {ex}", "", ""), s))
+                    continue
+                src = meta.get("session") or (
+                    "split from " + ", ".join(Path(p).stem for p in meta["migrated_from"])
+                    if meta.get("migrated_from") else "")
+                ups = meta.get("upstream") or {}
+                calibrated = (", ".join(f"{t}: {r.get('name')}" for t, r in ups.items())
+                              if ups else ("— (first stage)" if not schema.upstream_of(s)
+                                           and meta.get("session") else "not recorded"))
+                srows.append((f"stage|{s}|{name}", name,
+                              ((meta.get("adopted") or meta.get("created") or "")[:10],
+                               src, calibrated,
+                               ", ".join(used_by.get((s, name), [])) or "—"), s))
+        groups = [g for g in self._stage_groups(stages)]
+        self.stage_tree.set_rows(srows, groups=groups)
+        self._presets_info = presets
+
+    def _show_preset_detail(self):
+        sender = self.sender()
+        iid = sender.selected_iid() if isinstance(sender, FilterTable) else None
+        if not iid:
+            return
+        schema = self.schema
+        kind, *rest = iid.split("|")
+        try:
+            if kind == "preset":
+                name = rest[0]
+                _cfg, info = schema.load_with_info(name)
+                lines = [f"preset {name}  ({info['path']})", ""]
+                for s, st in info["stages"].items():
+                    lines.append(f"  {s:12s} {st['ref'] or 'inline':28s} "
+                                 f"values {st['digest']}")
+                lines.append("")
+                lines += ([f"⚠ {w}" for w in info["warnings"]]
+                          or ["no upstream mismatches"])
+            else:
+                s, name = rest
+                flat, meta = schema.read_stage(s, name)
+                lines = [f"{s} stage preset {name}  ({schema.stage_path(s, name)})", "",
+                         "provenance:", json.dumps(meta, indent=2), "", "values:"]
+                lines += [f"  {k} = {v}" for k, v in flat.items()]
+        except Exception as ex:   # noqa: BLE001
+            lines = [f"can't read: {ex}"]
+        self.preset_detail.setPlainText("\n".join(lines))
+
+    def _new_composite(self):
+        schema = self.schema
+        stages = self._pipeline_stages()
+        sel = self.preset_tree.selected_iid()
+        start = {}
+        if sel and sel.startswith("preset|"):
+            try:
+                start = {s: st["ref"] for s, st in
+                         schema.load_with_info(sel.split("|", 1)[1])[1]["stages"].items()}
+            except Exception:     # noqa: BLE001
+                start = {}
+        dlg = QtWidgets.QDialog(self)
+        dlg.setWindowTitle("New preset")
+        form = QtWidgets.QFormLayout(dlg)
+        name_edit = QtWidgets.QLineEdit()
+        form.addRow("name", name_edit)
+        combos = {}
+        for s in stages:
+            cb = QtWidgets.QComboBox()
+            cb.addItems(schema.list_stage_presets(s))
+            if start.get(s):
+                cb.setCurrentText(start[s])
+            combos[s] = cb
+            form.addRow(s, cb)
+        warn = _hint("")
+        warn.setWordWrap(True)
+        form.addRow(warn)
+
+        def refs():
+            return {s: cb.currentText() for s, cb in combos.items()}
+
+        def check(*_a):
+            if any(not v for v in refs().values()):
+                warn.setText("every stage needs a stage preset")
+                return
+            try:
+                _cfg, info = schema.resolve(refs())
+                warn.setText("⚠ " + "\n⚠ ".join(info["warnings"]) if info["warnings"]
+                             else "stages consistent with what they were calibrated on")
+            except Exception as ex:   # noqa: BLE001
+                warn.setText(f"invalid: {ex}")
+        for cb in combos.values():
+            cb.currentIndexChanged.connect(check)
+        check()
+        btns = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok
+                                          | QtWidgets.QDialogButtonBox.Cancel)
+        btns.accepted.connect(dlg.accept)
+        btns.rejected.connect(dlg.reject)
+        form.addRow(btns)
+        if dlg.exec() != QtWidgets.QDialog.Accepted:
+            return
+        name = name_edit.text().strip()
+        if not self._NAME_RE.fullmatch(name or ""):
+            self._error("New preset", f"{name!r}: use letters, digits, _ . - only")
+            return
+        path = schema.preset_path(name)
+        if self._confirm_overwrite(path):
+            self._write_composite(refs(), path)
+
+    def _open_presets_folder(self):
+        d = getattr(self.schema, "PRESETS_DIR", None)
+        if d and not QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(d))):
+            self._error("Open folder", f"Could not open {d}")
 
     # =====================================================================
     # Close

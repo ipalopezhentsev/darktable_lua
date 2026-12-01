@@ -1,0 +1,10 @@
+{
+  "kind": "film_base",
+  "git_commit": "675c750",
+  "fitted": {
+    "BASE_REL_DENSITY_TOL": 0.5
+  },
+  "init": {
+    "BASE_REL_DENSITY_TOL": 0.1
+  }
+}

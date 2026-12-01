@@ -8,6 +8,7 @@ __pycache__/
 # regenerate locally from darktable; see auto_negadoctor/tests/fixtures/rolls/README.md.
 # Each annotated roll keeps its TIFFs alongside its committed annotations.
 auto_negadoctor/tests/fixtures/rolls/**/*.tif
+auto_negadoctor/tests/fixtures/film_base_rolls/**/*.tif
 .claude/settings.local.json
 
 # NN inversion training cache (auto_negadoctor/tests/nn_dataset.py) — ~1.3 GB,

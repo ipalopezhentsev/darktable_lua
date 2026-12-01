@@ -1,0 +1,13 @@
+{
+  "kind": "crop_nn",
+  "rolls": [],
+  "comment": "Score an adopted NN crop model (set 'model') on the selected rolls - e.g. a NEW roll it never saw. Empty model = the base preset's analytical crop alone.",
+  "fit": {
+    "method": "evaluate",
+    "base_preset": "default_better_crop_and_inversion",
+    "model": "",
+    "tolerances": {
+      "containment_weight": 5.0
+    }
+  }
+}
