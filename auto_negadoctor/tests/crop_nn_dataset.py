@@ -187,7 +187,7 @@ def main():
     ap.add_argument("--jitter-views", type=int, default=2)
     ap.add_argument("--rebuild", action="store_true")
     args = ap.parse_args()
-    rolls = rqt.discover_rolls()
+    rolls = rqt.discover_rolls(gt="crop")
     if args.rolls:
         rolls = [r for r in rolls if r["id"] in set(args.rolls)]
     if not rolls:

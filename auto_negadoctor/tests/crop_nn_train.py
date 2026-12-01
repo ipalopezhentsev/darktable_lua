@@ -473,7 +473,7 @@ def main():
                     help="override any option, e.g. epochs=300 or "
                          "containment_weight=5 (tolerances too)")
     args = ap.parse_args()
-    rolls = rqt.discover_rolls()
+    rolls = rqt.discover_rolls(gt="crop")
     if args.rolls:
         rolls = [r for r in rolls if r["id"] in set(args.rolls)]
     fit = {"method": args.method, "cross_validate": args.cv, "tolerances": {}}

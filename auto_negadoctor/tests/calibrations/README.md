@@ -21,7 +21,7 @@ runs on the previous one's output.
 |------|-------------------------|-----------------|
 | `vignette` | per roll: did `fit_vignette_profile` produce a **valid** fit? + its **residual**. objective = `(#rolls rejected)·1e6 + median residual`. | every selected roll must yield a non-rejected fit. |
 | `film_base` | per roll: worst-channel **density error** of the chosen global film base vs the roll's **approved** base (your global-base override in the inversion GT session, else that session's stored winner), re-measured under the current vignette. objective = Σ over rolls of the error beyond `tolerances.base_tol_d` (default 0.02 D) — **0 when every roll is right**. Guide: `auto_negadoctor/docs/calibration_film_base.md`. | — (a wrong roll costs its full error) |
-| `film_base_nn` | the `film_base` metric (worst-channel density error vs your approved base; right within `base_tol_d`) of a **trained NN film base** (spec 10) — the base COLOUR picked from every frame's colours, no rectangle search — next to the base preset's analytical film base on the same rolls. With `cross_validate` every roll is scored by a model trained WITHOUT it → an ADOPT / DON'T verdict. Also reads `fixtures/film_base_rolls/`. | — ; ADOPT needs no newly wrong roll and fewer wrong rolls (or as few with no larger error). |
+| `film_base_nn` | the `film_base` metric (worst-channel density error vs your approved base; right within `base_tol_d`) of a **trained NN film base** (spec 10) — the base COLOUR picked from every frame's colours, no rectangle search — next to the base preset's analytical film base on the same rolls. With `cross_validate` every roll is scored by a model trained WITHOUT it → an ADOPT / DON'T verdict. Uses every roll whose film base was reviewed, incl. the film-base-only ones. | — ; ADOPT needs no newly wrong roll and fewer wrong rolls (or as few with no larger error). |
 | `crop` | **total over-trim** = Σ over annotated frames of the *fraction of frame area* of content the detected crop removed **inside** the user's hand-drawn rect. Per-edge over-trim reported as a fraction of the edge dimension — **never pixels**. | **containment** (configurable, see below): the detected crop must not extend outside the user rect. |
 | `crop_nn` | the `crop` metric (over-trim + W·under-trim, frame-area fractions; W = `tolerances.containment_weight`, default 5) of a **trained NN crop** (spec 08), next to the base preset's analytical crop on the same frames. With `cross_validate` every frame is scored by a model trained WITHOUT its roll → an ADOPT / DON'T verdict. | — (soft containment via W); ADOPT needs a win on ≥¾ held-out rolls and in total. |
 | `inversion` | median **histogram EMD** between the algorithm's render and the user's GT-param render over the content crop — `nega_model.histogram_distance`, a pure *picture-vs-picture* comparison (luma/color/highlight), **independent of how the params were derived**. `luma`/`color`/`hi999` also reported. | rendered hard-clip fraction ≤ `tolerances.clip_max_frac` (else `+1e6` per clipping frame). |
@@ -39,11 +39,14 @@ Every ground-truth roll is in this format since 2026-12-01 (the older ones were
 converted with identical ground truth). A folder without the file keeps the
 explicit-only meaning. See [`../fixtures/rolls/README.md`](../fixtures/rolls/README.md).
 
-**Film-base-only rolls.** `film_base` and `film_base_nn` calibrate on the
-annotated rolls PLUS `../fixtures/film_base_rolls/<roll>/`: rolls whose film base
-you approved (override, or a session where you tuned the look) but whose crops /
-look aren't marked. Every other kind sees only `../fixtures/rolls/` (the adapter's
-`discover_rolls_for(kind)`; the manager's roll list follows the kind).
+**Which rolls a kind uses.** All rolls live in `../fixtures/rolls/`. A kind uses
+the rolls that are ground truth for what it needs (`run_calibration.discover_kind_rolls`;
+the manager's roll list follows the kind):
+- `film_base` / `film_base_nn`: rolls whose film base was reviewed — including the
+  film-base-only rolls, whose crops and look aren't marked;
+- `crop` / `crop_nn`: rolls whose crops were reviewed;
+- the inversion kinds: rolls whose look was reviewed;
+- `vignette`: every roll.
 
 `film_base_nn` is a TRAINER kind of the **film_base stage**: `<session>/model/`
 (numpy weights) + a `fitted_stage.json` = the base preset's film_base stage with

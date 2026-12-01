@@ -21,9 +21,11 @@ Puts the files where the calibrations read them:
   * every frame's <stem>_debug_nega.json (the settings shown) and
     <stem>_annotations.json (your edits; `{"stem": …}` for an untouched frame)
     + gt_session.json -> <roll>/<session>/   COPIED (the UI keeps rewriting its own)
-Only the film base reviewed -> fixtures/film_base_rolls/ (only the film-base
-calibrations read it). A second pass on the same roll adds another session
-folder (the later one wins for what it reviews); its TIFFs must match.
+What you reviewed also decides which calibrations use the roll
+(run_quality_tests.roll_gt_kinds): only the film base -> only the film-base
+calibrations (and the vignette check, which uses every roll). A second pass on
+the same roll adds another session folder (the later one wins for what it
+reviews); its TIFFs must match.
 Finally prints check_gt_rolls' summary of the roll.
 """
 import argparse
@@ -39,7 +41,6 @@ from pathlib import Path
 TESTS = Path(__file__).resolve().parent
 FIXTURES = TESTS / "fixtures"
 ROLLS_DIR = FIXTURES / "rolls"
-FILM_BASE_ROLLS_DIR = FIXTURES / "film_base_rolls"
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 # roll folders as the raws are filed: 2506-1, 2510-11-1, 2512-2601-1, 2404-06-1
 ROLL_ID_RE = re.compile(r"\d{4}(-\d{2,4})*-\d+")
@@ -94,10 +95,7 @@ def plan_save(session_dir, roll_id, session_name, reviewed=None, film_base_only=
         if not name or not NAME_RE.fullmatch(name):
             raise ValueError(f"{what} {name!r}: use letters, digits, _ . - only")
     kinds = _reviewed(reviewed, film_base_only)
-    fb_only = not ({"crop", "look"} & kinds)
-    root = Path(rolls_dir) if rolls_dir else (FILM_BASE_ROLLS_DIR if fb_only
-                                              else ROLLS_DIR)
-    roll = root / roll_id
+    roll = Path(rolls_dir or ROLLS_DIR) / roll_id
     tifs = {p.stem: p for p in sorted(src.glob("*.tif"))}
     if stems is not None:
         tifs = {s: p for s, p in tifs.items() if s in set(stems)}
@@ -119,11 +117,9 @@ def plan_save(session_dir, roll_id, session_name, reviewed=None, film_base_only=
         raise ValueError(f"{roll} already holds DIFFERENT TIFFs for "
                          f"{', '.join(clash[:6])} — a re-export at another size? "
                          "Remove the old TIFFs first or use another roll id.")
-    other = (ROLLS_DIR if root == FILM_BASE_ROLLS_DIR else FILM_BASE_ROLLS_DIR) / roll_id
     return {"src": src, "roll": roll, "session": sess, "tifs": tifs, "stems": shown,
             "edited": [s for s in shown if (src / f"{s}{ANN}").is_file()],
-            "reviewed": sorted(kinds), "film_base_only": fb_only,
-            "also_in_other": other.is_dir() and rolls_dir is None}
+            "reviewed": sorted(kinds)}
 
 
 def save_gt_roll(session_dir, roll_id, session_name, reviewed=None,
@@ -176,26 +172,21 @@ def save_gt_roll(session_dir, roll_id, session_name, reviewed=None,
         f"session {sess.name}: {len(plan['edited'])} edited, "
         f"{len(plan['stems']) - len(plan['edited'])} untouched = approved for "
         f"{', '.join(plan['reviewed'])}")
-    if plan["also_in_other"]:
-        log(f"note: a roll {roll_id} also exists under "
-            f"{'film_base_rolls' if not plan['film_base_only'] else 'rolls'}/ "
-            "— keep one")
     return out
 
 
-def check_text(roll_id, film_base_only=False):
+def check_text(roll_id):
     """check_gt_rolls' summary of one roll, as text."""
     import contextlib
     import io
     sys.path.insert(0, str(TESTS))
     import check_gt_rolls
     import run_quality_tests as rqt
-    rolls = (rqt.discover_film_base_rolls() if film_base_only else rqt.discover_rolls())
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        for r in rolls:
+        for r in rqt.discover_rolls():
             if r["id"] == roll_id:
-                check_gt_rolls.check_roll(r, film_base_only)
+                check_gt_rolls.check_roll(r)
     return buf.getvalue().strip()
 
 
@@ -211,7 +202,8 @@ def main(argv=None):
                          "(untouched frames count as correct for these); "
                          "default film_base,crop,look")
     ap.add_argument("--film-base-only", action="store_true",
-                    help="= --reviewed film_base (-> fixtures/film_base_rolls/)")
+                    help="= --reviewed film_base (only the film-base calibrations "
+                         "use the roll)")
     args = ap.parse_args(argv)
     roll_id = args.roll or guess_roll_id(args.session_dir)
     if not roll_id:
@@ -226,7 +218,7 @@ def main(argv=None):
     except ValueError as ex:
         print(f"error: {ex}")
         return 1
-    print(check_text(roll_id, res["reviewed"] == ["film_base"]))
+    print(check_text(roll_id))
     return 0
 
 

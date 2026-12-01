@@ -305,7 +305,7 @@ def main():
     ap.add_argument("--backbone", default="convnext_tiny")
     ap.add_argument("--png", default=None, help="contact sheet output path")
     args = ap.parse_args()
-    rolls = rqt.discover_rolls()
+    rolls = rqt.discover_rolls(gt="look")
     if args.rolls:
         rolls = [r for r in rolls if r["id"] in set(args.rolls)]
     if not rolls:

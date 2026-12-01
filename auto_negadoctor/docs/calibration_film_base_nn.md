@@ -57,8 +57,8 @@ this frame*) still wins over both.
 
 Per roll, the same rule as the `film_base` kind: your **override** if you set
 one, otherwise the base of a session where you tuned the look (you'd have
-noticed a wrong base). This kind also reads the **film-base-only rolls** in
-`tests/fixtures/film_base_rolls/`. Those are rolls where you set or approved the
+noticed a wrong base). This kind also reads the **film-base-only rolls** (in
+`tests/fixtures/rolls/`, ground truth for the film base alone). Those are rolls where you set or approved the
 base but haven't marked crops or the look. No other kind sees them.
 
 ## What it achieved (2026-12-01, 8 rolls, each scored by a model that never saw it)
@@ -92,5 +92,5 @@ analytical is exact by construction and the network can at best tie. Details:
 
 When a new roll gets a wrong base: set the right one in the debug UI (Adjust →
 *Set global film base from this frame*). Save the session as a fixture: under
-`fixtures/rolls/` if it's fully marked, otherwise under
-`fixtures/film_base_rolls/`. Then re-run `film_base_nn_cv`.
+`fixtures/rolls/` (Ground truth → "Save as ground-truth roll…"; tick only "I
+reviewed the film base" if that's all you checked). Then re-run `film_base_nn_cv`.

@@ -240,7 +240,7 @@ def main():
     ap.add_argument("--rolls", nargs="+")
     ap.add_argument("--rebuild", action="store_true")
     args = ap.parse_args()
-    rolls = rqt.discover_rolls()
+    rolls = rqt.discover_rolls(gt="look")
     if args.rolls:
         rolls = [r for r in rolls if r["id"] in set(args.rolls)]
     if not rolls:

@@ -20,7 +20,7 @@ session** (the folder where you tuned the look):
 Crop-only sessions are ignored: their stored base was never reviewed.
 
 Besides the fully annotated rolls (`tests/fixtures/rolls/`), this kind also reads
-the **film-base-only rolls** in `tests/fixtures/film_base_rolls/`. Those are rolls
+the **film-base-only rolls** (in `tests/fixtures/rolls/`, ground truth for the film base alone). Those are rolls
 where you set or approved the base but haven't marked crops or the look. Only
 this kind and `film_base_nn` see them.
 

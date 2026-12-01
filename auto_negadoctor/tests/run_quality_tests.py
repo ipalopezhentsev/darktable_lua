@@ -29,49 +29,74 @@ import auto_negadoctor as an
 import nega_model as nm
 
 IMAGES_DIR = TESTS_DIR / "images"            # legacy sRGB JPEG fallback fixtures
-ROLLS_DIR = TESTS_DIR / "fixtures" / "rolls"  # one folder per annotated roll:
+ROLLS_DIR = TESTS_DIR / "fixtures" / "rolls"  # one folder per ground-truth roll:
 # its TIFFs (gitignored) + exif_params.txt + annotation sessions all live
-# together under fixtures/rolls/<roll_id>/.
-FILM_BASE_ROLLS_DIR = TESTS_DIR / "fixtures" / "film_base_rolls"  # rolls whose FILM
-# BASE you approved but which are not crop / inversion ground truth (only the
-# film_base / film_base_nn calibration kinds read them; see its README.md)
+# together under fixtures/rolls/<roll_id>/. What a roll is ground truth FOR
+# (film base / crop / look) comes from its sessions (roll_gt_kinds).
 BASELINE_DIR = TESTS_DIR / "baseline_session"
 
 
-def discover_rolls(rolls_dir=None):
-    """Every annotated-roll folder under fixtures/rolls/ that has local TIFF
-    exports. The roll id is the folder name; the heavy linear-Rec2020 TIFFs are
-    gitignored and regenerated from the source raws (see fixtures/rolls/
-    README.md), so a roll with committed annotations but no local TIFFs is
-    skipped here. Returns a list of dicts:
-        {id, dir, images: [path], exif: {stem: ...}, fixtures: [Path]}
-    Annotation sessions may be dated subfolders (multiple per stem) or flat, so
-    the fixtures are gathered with rglob."""
+def discover_rolls(rolls_dir=None, gt=None):
+    """Every roll folder under fixtures/rolls/ that has local TIFF exports. The
+    roll id is the folder name; the heavy linear-Rec2020 TIFFs are gitignored and
+    regenerated from the source raws (see fixtures/rolls/README.md), so a roll
+    with committed annotations but no local TIFFs is skipped here. Returns a list
+    of dicts:
+        {id, dir, images: [path], exif: {stem: ...}, fixtures: [Path],
+         gt: {"film_base", "crop", "look"} — what it is ground truth for}
+    `gt` = a kind (or a tuple: any of them) the roll must be ground truth for;
+    None = every roll. Annotation sessions may be dated subfolders (multiple per
+    stem) or flat, so the fixtures are gathered with rglob."""
     rolls = []
     root = Path(rolls_dir) if rolls_dir is not None else ROLLS_DIR
     if not root.is_dir():
         return rolls
+    want = None if gt is None else ({gt} if isinstance(gt, str) else set(gt))
     for d in sorted(p for p in root.iterdir() if p.is_dir()):
         tifs = sorted(d.glob("*.tif"))
         if not tifs:
             continue
         exif_path = d / "exif_params.txt"
         exif = an.parse_exif_params(str(exif_path)) if exif_path.is_file() else {}
+        fixtures = sorted(d.rglob("*_annotations.json"))
+        kinds = roll_gt_kinds(fixtures)
+        if want is not None and not (want & kinds):
+            continue
         rolls.append({
             "id": d.name,
             "dir": d,
             "images": [str(p) for p in tifs],
             "exif": exif,
-            "fixtures": sorted(d.rglob("*_annotations.json")),
+            "fixtures": fixtures,
+            "gt": kinds,
         })
     return rolls
 
 
-def discover_film_base_rolls():
-    """The film-base-only ground-truth rolls (fixtures/film_base_rolls/<roll>/,
-    same layout as discover_rolls): your approved film base, nothing else. Only
-    the film_base kinds add these to discover_rolls()."""
-    return discover_rolls(FILM_BASE_ROLLS_DIR)
+def roll_gt_kinds(fixtures):
+    """What a roll is ground truth for — a subset of {"film_base", "crop",
+    "look"}: a SAVED session (gt_session.json) gives the kinds it declares
+    reviewed; a legacy one the kinds it has explicit edits for; "film_base" also
+    needs an approved base to be found. A calibration kind uses only the rolls
+    that are ground truth for it (run_calibration.discover_kind_rolls), so a roll
+    whose film base alone was checked never feeds partial crop / look ground
+    truth into the crop / inversion kinds."""
+    kinds, legacy = set(), []
+    for d, files in _by_session(fixtures):
+        reviewed = gt_session_reviewed(d)
+        if reviewed is None:
+            legacy += files
+        else:
+            kinds |= reviewed
+    if legacy:
+        if _load_gt_crops(legacy):
+            kinds.add("crop")
+        if _load_ground_truth(legacy):
+            kinds.add("look")
+    kinds.discard("film_base")
+    if _load_gt_film_base(fixtures):
+        kinds.add("film_base")
+    return kinds
 
 # Baseline diff tolerances (deterministic pipeline; slack covers const tweaks)
 TOL_DMIN_REL = 0.10
@@ -1369,7 +1394,7 @@ def main():
     selftest_histogram_match()
     selftest_crop_overtrim()
 
-    rolls = discover_rolls()
+    rolls = discover_rolls(gt=("crop", "look"))
     if not rolls:
         # The heavy TIFF exports are NOT committed (see fixtures/rolls/README).
         # Repopulate them with a fresh darktable export, then re-run.

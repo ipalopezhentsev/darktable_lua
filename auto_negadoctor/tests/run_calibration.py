@@ -156,30 +156,32 @@ def discover_image_rolls(roll_ids=None):
     return rolls
 
 
-# kinds whose ground truth is the approved FILM BASE alone: they also calibrate on
-# the film-base-only rolls (fixtures/film_base_rolls/ — a base you approved on a
-# roll whose crops / look aren't marked, so no other kind may see it)
-FILM_BASE_KINDS = ("film_base", "film_base_nn")
+# The ground truth each kind needs (rqt.roll_gt_kinds: what a roll's sessions
+# reviewed). None = no ground truth: the vignette needs only the TIFFs, so it
+# checks every roll.
+KIND_GT = {"vignette": None, "film_base": "film_base", "film_base_nn": "film_base",
+           "crop": "crop", "crop_nn": "crop", "inversion": "look",
+           "inversion_nn": "look", "inversion_nn_direct": "look"}
 
 
-def discover_film_base_rolls(roll_ids=None):
-    """fixtures/film_base_rolls/<roll>/ with local TIFFs, optionally filtered."""
-    rolls = rqt.discover_film_base_rolls()
-    if roll_ids:
-        want = set(roll_ids)
-        rolls = [r for r in rolls if r["id"] in want]
-    return rolls
+def kind_gt(kind):
+    if kind in KIND_GT:
+        return KIND_GT[kind]
+    for prefix, gt in (("film_base", "film_base"), ("crop", "crop"),
+                       ("inversion", "look")):
+        if str(kind).startswith(prefix):
+            return gt
+    return None
 
 
 def discover_kind_rolls(kind, roll_ids=None):
-    """The rolls `kind` calibrates on: the annotated rolls, plus — for the film-
-    base kinds — the film-base-only rolls (an id in both: the full roll wins)."""
-    rolls = discover_image_rolls(roll_ids)
-    if kind in FILM_BASE_KINDS:
-        have = {r["id"] for r in rolls}
-        rolls = rolls + [r for r in discover_film_base_rolls(roll_ids)
-                         if r["id"] not in have]
-    return rolls
+    """The rolls `kind` calibrates on: the rolls (with local TIFFs) that are
+    ground truth for what it needs — a roll whose film base alone was reviewed
+    reaches only the film-base kinds (and the vignette, which needs no ground
+    truth). A roll without a "gt" record (a test's stand-in) is kept."""
+    need = kind_gt(kind)
+    return [r for r in discover_image_rolls(roll_ids)
+            if need is None or r.get("gt") is None or need in r["gt"]]
 
 
 # ---------------------------------------------------------------------------

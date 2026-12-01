@@ -1,6 +1,6 @@
 # fixtures/rolls — per-roll annotation + image fixtures
 
-Each annotated film roll has ONE folder here, named by its roll id
+Each ground-truth film roll has ONE folder here, named by its roll id
 (e.g. `2512-2601-1/`, `2510-11-1/`). The folder holds **everything** for that
 roll together:
 
@@ -13,10 +13,23 @@ fixtures/rolls/<roll_id>/
         ...
 ```
 
-A roll whose **film base** you approved but whose crops / look you haven't
-marked goes to [`../film_base_rolls/`](../film_base_rolls/README.md) instead:
-only the film-base calibration kinds read it, so it can't feed partial crop or
-inversion ground truth into the other kinds.
+**What a roll is ground truth for** — film base, crop, look — comes from its
+sessions (`run_quality_tests.roll_gt_kinds`). A saved session's `gt_session.json`
+declares what was reviewed; a legacy session counts what it has explicit edits
+for. Each calibration kind uses only the rolls that are ground truth for what it
+needs (`run_calibration.discover_kind_rolls`):
+
+| calibration | uses the rolls that are ground truth for |
+|---|---|
+| vignette | — (every roll: it needs only the TIFFs) |
+| film_base, film_base_nn | film base |
+| crop, crop_nn | crop |
+| inversion, inversion_nn, inversion_nn_direct | look |
+
+So a roll whose film base alone you checked can sit here with the others: it
+never feeds partial crop or look ground truth into those kinds. `check_gt_rolls.py`
+prints each roll's "ground truth for" and "used by". (Until 2026-12-01 such rolls
+lived in a separate `fixtures/film_base_rolls/`.)
 
 The roll id is the folder name, so there is **no `roll.txt`** anymore — a stem
 that collides across rolls (every roll has a `DSC_0013`) never cross-contaminates
@@ -90,6 +103,31 @@ identical ground truth. The old folders were removed; they're in git history and
 first, `--write` writes it, and you delete the old folders afterwards. See
 [`../../../docs/adding_a_gt_roll.md`](../../../docs/adding_a_gt_roll.md)
 "Converting the older rolls".
+
+## The film-base-only rolls (added 2026-12-01)
+
+Four rolls whose film base the user approved in the darktable runs of
+2026-11-30. Crops and look aren't marked; their session `gt_0_converted_2026-12-01/`
+reviewed the film base only (their few incidental look edits count for nothing,
+since no session reviewed the look). The approved base follows the usual rule
+(`run_quality_tests._load_gt_film_base`): your override wins, else the stored
+winner of the session.
+
+| roll | approved base | darktable run (temp folder) |
+|---|---|---|
+| 2410-1 | override on DSC_0001 (a thin frame-divider strip; the analytical search picked a scene area on DSC_0030, 0.20 D off) | darktable_autonegadoctor_1796075910 |
+| 2406-07-1 | override on DSC_0001 (the analytical's DSC_0002 was 0.007 D off) | darktable_autonegadoctor_1796077666 |
+| 2404-06-1 | stored winner (wb / print edits on 2 frames) | darktable_autonegadoctor_1796078477 |
+| 2305-1 | stored winner (wb / print edits on 5 frames) | darktable_autonegadoctor_1796079863 |
+
+Their TIFFs are hard links to the files in those temp folders. Deleting a temp
+folder doesn't free their space while these links exist. Their original
+`darktable-session/` folders were never committed; they're in
+`C:\tmp\gt_legacy_backup_2026-12-01.zip`.
+
+**To make one full ground truth:** review its crops and look in the debug UI and
+save a new session that reviews them (Apply From Folder on its session, or a
+fresh AutoNegadoctor run + "Save as ground-truth roll…").
 
 ## These annotations are the calibration ground truth
 

@@ -169,7 +169,7 @@ def run_roll(roll_info, write_baseline=False):
 
 def main():
     write_baseline = "--write-baseline" in sys.argv[1:]
-    rolls = rqt.discover_rolls()
+    rolls = rqt.discover_rolls(gt="look")
     if not rolls:
         print("SKIP: no annotated rolls with local TIFFs under",
               rqt.ROLLS_DIR)

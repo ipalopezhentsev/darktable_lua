@@ -42,21 +42,27 @@ Eight rolls carry one:
 | roll | lens | approved base | where |
 |---|---|---|---|
 | 2506-1, 2510-11-1, 2511-12-1, 2512-2601-1 | 60 mm | stored winner of the inversion GT session | `fixtures/rolls/` |
-| 2410-1 | 50 mm | override (DSC_0001 divider strip) | `fixtures/film_base_rolls/` |
-| 2406-07-1 | 50 mm | override (DSC_0001 divider strip) | `fixtures/film_base_rolls/` |
-| 2404-06-1 | 50 mm | stored winner (wb / print edits on 2 frames) | `fixtures/film_base_rolls/` |
-| 2305-1 | 50 mm | stored winner (wb / print edits on 5 frames) | `fixtures/film_base_rolls/` |
+| 2410-1 | 50 mm | override (DSC_0001 divider strip) | `fixtures/rolls/` (film base only) |
+| 2406-07-1 | 50 mm | override (DSC_0001 divider strip) | `fixtures/rolls/` (film base only) |
+| 2404-06-1 | 50 mm | stored winner (wb / print edits on 2 frames) | `fixtures/rolls/` (film base only) |
+| 2305-1 | 50 mm | stored winner (wb / print edits on 5 frames) | `fixtures/rolls/` (film base only) |
 
 The four night rolls are **film-base-only** fixtures. Their crops and looks
 aren't marked, so they must not feed the crop or inversion kinds.
-`fixtures/film_base_rolls/` holds them:
+Each roll's folder holds:
 - TIFFs hard-linked to the darktable temp folders;
 - the session's annotations + debug JSONs.
 
-Only `film_base` and `film_base_nn` see that folder:
+Only `film_base` and `film_base_nn` see these rolls:
 - the adapter's `discover_rolls_for(kind)`, a new optional hook of the shared
   runner (default = `discover_rolls`);
 - the manager's roll list follows the selected kind.
+
+(Update, 2026-12-01 evening: they first had a folder of their own,
+`fixtures/film_base_rolls/`. Since then every roll lives in `fixtures/rolls/`.
+Each kind takes the rolls that are ground truth for it, from what the sessions'
+`gt_session.json` reviewed (`run_quality_tests.roll_gt_kinds`). These four
+reviewed the film base only.)
 
 Not used:
 - **2410-2503-1:** not marked yet (memory: not a fixture until the user says so).
@@ -300,7 +306,8 @@ So the NN doesn't override a search that already works.
 
 **As rolls accrue:** set / approve the base in the debug UI and save the session.
 - A fully marked roll goes under `fixtures/rolls/`.
-- A base-only roll goes under `fixtures/film_base_rolls/`.
+- A base-only roll is saved with only "I reviewed the film base" ticked (it goes
+  to `fixtures/rolls/` like every roll; only the film-base kinds use it).
 
 Then re-run `film_base_nn_cv`. After adopting a new film base model, retrain
 `crop_nn_cv` and `inversion_nn_direct_cv` on it (their `*_nn_base` configs show

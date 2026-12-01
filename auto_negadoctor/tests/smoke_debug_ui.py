@@ -37,7 +37,7 @@ import run_quality_tests as rqt
 def build_session():
     """Run the real pipeline on 3 test frames into a temp session dir.
     Uses the first annotated roll's TIFF exports (real export format)."""
-    rolls = rqt.discover_rolls()
+    rolls = rqt.discover_rolls(gt=("crop", "look"))
     roll = rolls[0] if rolls else None
     images = ([Path(p) for p in roll["images"][:3]] if roll
               else sorted((TESTS_DIR / "images").glob("*.jpg"))[:3])

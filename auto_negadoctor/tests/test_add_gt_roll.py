@@ -13,7 +13,8 @@ folders only; the real fixtures are never touched):
     look is rendered from the settings of the session the look comes from
   - a second pass reuses the TIFFs; refused: an existing session folder, different
     TIFFs under the same names, no EXIF, no settings files, a bad name
-  - only the film base reviewed -> film_base_rolls/
+  - only the film base reviewed: the roll still goes to fixtures/rolls/, and only
+    the film-base calibrations use it
   - the debug UI command writes the same files (dialog patched) and reports
     check_gt_rolls' summary
 Run: uv run python tests/test_add_gt_roll.py
@@ -236,21 +237,22 @@ def test_legacy_then_saved(tmp):
 
 
 def test_film_base_only(tmp):
-    print("only the film base reviewed -> film_base_rolls/:")
+    print("only the film base reviewed: fixtures/rolls/, film-base calibrations only:")
     src = fake_session(Path(tmp) / "dt_fb", roll="2402-1")
-    o_r, o_f = agr.ROLLS_DIR, agr.FILM_BASE_ROLLS_DIR
-    agr.ROLLS_DIR, agr.FILM_BASE_ROLLS_DIR = Path(tmp) / "R", Path(tmp) / "FB"
+    o_r = agr.ROLLS_DIR
+    agr.ROLLS_DIR = Path(tmp) / "R"
     try:
         res = agr.save_gt_roll(src, "2402-1", "s", reviewed=["film_base"], log=quiet)
-        check("written under film_base_rolls", (Path(tmp) / "FB" / "2402-1" / "s").is_dir()
-              and not (Path(tmp) / "R").exists() and res["reviewed"] == ["film_base"])
-        fx = fixtures(Path(tmp) / "FB" / "2402-1")
-        check("approves the base but no crop / look",
-              rqt._load_gt_film_base(fx)["source"] == "approved_auto"
-              and rqt._load_gt_crops(fx) == {"DSC_0001": [0.1, 0.1, 0.8, 0.8]}
-              and set(rqt._load_ground_truth(fx)) == {"DSC_0002"})
+        fx = fixtures(Path(tmp) / "R" / "2402-1")
+        check("written under rolls/, reviewed = film base",
+              (Path(tmp) / "R" / "2402-1" / "s").is_dir()
+              and res["reviewed"] == ["film_base"])
+        check("ground truth for: the film base only (its edits elsewhere don't count)",
+              rqt.roll_gt_kinds(fx) == {"film_base"}, rqt.roll_gt_kinds(fx))
+        check("the base is approved as shown",
+              rqt._load_gt_film_base(fx)["source"] == "approved_auto")
     finally:
-        agr.ROLLS_DIR, agr.FILM_BASE_ROLLS_DIR = o_r, o_f
+        agr.ROLLS_DIR = o_r
 
 
 def test_debug_ui_command(tmp):
@@ -277,9 +279,9 @@ def test_debug_ui_command(tmp):
     stem = ui.images[0]["stem"]
     ui.annotations[stem]["crop_correction"] = [10, 10, 200, 150]
     ui._auto_save(stem)
-    rolls, fbr = Path(tmp) / "UR", Path(tmp) / "UFB"
-    saved = (agr.ROLLS_DIR, agr.FILM_BASE_ROLLS_DIR, rqt.ROLLS_DIR)
-    agr.ROLLS_DIR, agr.FILM_BASE_ROLLS_DIR, rqt.ROLLS_DIR = rolls, fbr, rolls
+    rolls = Path(tmp) / "UR"
+    saved = (agr.ROLLS_DIR, rqt.ROLLS_DIR)
+    agr.ROLLS_DIR, rqt.ROLLS_DIR = rolls, rolls
     shown, errors, asked = [], [], []
     o_i, o_c = QtWidgets.QMessageBox.information, QtWidgets.QMessageBox.critical
     QtWidgets.QMessageBox.information = staticmethod(lambda *a, **k: shown.append(a[2]))
@@ -289,7 +291,7 @@ def test_debug_ui_command(tmp):
     try:
         ui._save_as_gt_roll()
     finally:
-        agr.ROLLS_DIR, agr.FILM_BASE_ROLLS_DIR, rqt.ROLLS_DIR = saved
+        agr.ROLLS_DIR, rqt.ROLLS_DIR = saved
         QtWidgets.QMessageBox.information, QtWidgets.QMessageBox.critical = o_i, o_c
         ui.root.close()
     check("dialog offered the guessed roll id", asked == ["2604-05-2"], asked)

@@ -1060,7 +1060,8 @@ Reworks tuning from lost stdout into **recorded, reproducible sessions** under
 
 - **Save.** The debug UI's **Ground truth → Save as ground-truth roll…** (run mode
   only, `_save_as_gt_roll` → `tests/add_gt_roll.py`, also a CLI):
-  - TIFFs are HARD-LINKED into `fixtures/rolls/<roll>/` (or `film_base_rolls/`).
+  - TIFFs are HARD-LINKED into `fixtures/rolls/<roll>/` (one folder for every roll;
+    what it is GT for = the dialog's reviewed ticks).
     darktable never rewrites an export: a fresh export goes to a new temp folder.
   - exif/source_paths are merged.
   - EVERY frame's `*_debug_nega.json` + `*_annotations.json` (an empty
@@ -1083,7 +1084,7 @@ Reworks tuning from lost stdout into **recorded, reproducible sessions** under
       the latest format"). Each now holds only `gt_0_converted_2026-12-01/`; the
       GT fingerprint was verified identical before and after.
     - The removed legacy folders (`correct-crops/` + `correct-inversion/`,
-      `darktable-session/`) are in git history (the film_base_rolls ones were
+      `darktable-session/`) are in git history (the night rolls' ones were
       never committed) and in `C:\tmp\gt_legacy_backup_2026-12-01.zip`.
     - Effects: the dataset cache keys changed once (rebuild, same data), and
       the analytical crop kind no longer double-counts the 6 frames cropped in
@@ -1195,8 +1196,8 @@ mixed):
   gets a wrong base: override it in the debug UI, save the GT session as a fixture
   roll, run the grid. Guarded by `tests/test_film_base.py` (GT-loader rules +
   evaluator + an end-to-end grid session on a synthetic DSC_0010-like roll).
-  Its rolls = `fixtures/rolls/` + the FILM-BASE-ONLY rolls
-  `fixtures/film_base_rolls/` (see "NN film base (spec 10)"). The analytical
+  Its rolls = every roll that is ground truth for the film base (incl. the
+  film-base-only night rolls; see "NN film base (spec 10)"). The analytical
   search can't see a base strip narrower than `BASE_WIN_FRAC` (roll 2410-1's 1.4%
   divider: 0.198 D wrong, session `2026-12-01_020856_film_base_04`); the NN film
   base handles it.
@@ -1620,11 +1621,21 @@ the base sits / how big it is is never asked.
   a user override still wins; `main()` stops when the preset's model can't load.
 - **Ground truth**: the film_base kind's approved base. The 4 night rolls of
   2026-11-30 the user opened (2410-1 + 2406-07-1 with an override; 2404-06-1 +
-  2305-1 with look edits) live in **`tests/fixtures/film_base_rolls/`**
-  (TIFFs hard-linked to the darktable temp folders; README there): film-base-only
-  ground truth that ONLY `film_base` / `film_base_nn` read — the adapter's
-  `discover_rolls_for(kind)` (`run_calibration.discover_kind_rolls`); every other
-  kind sees `fixtures/rolls/` only.
+  2305-1 with look edits) are film-base-only ground truth (TIFFs hard-linked to
+  the darktable temp folders). Until 2026-12-01 (evening) they had a folder of
+  their own (`fixtures/film_base_rolls/`). Since then ALL rolls live in
+  `fixtures/rolls/`:
+  - `rqt.roll_gt_kinds` = what each roll is GT for (a saved session's reviewed
+    kinds; a legacy one's explicit edits; "film_base" also needs an approved
+    base);
+  - `run_calibration.discover_kind_rolls` (`KIND_GT`) gives each kind only the
+    rolls that are GT for it: film base → 8 rolls, crop / look → 4, vignette →
+    every roll (it needs no GT — was 4 before the merge);
+  - the night rolls reviewed only the film base, so their incidental look edits
+    never reach the inversion kinds;
+  - verified at the merge: same rolls per kind (film base: name order now), GT +
+    dataset cache keys identical;
+  - standalone scripts call `rqt.discover_rolls(gt=…)` for what they need.
 - **Calibration kind `film_base_nn`** — TRAINER of the film_base stage; methods
   train (+ cross-validate → ADOPT when no roll the analytical gets right goes wrong
   and fewer are wrong, or as few with no larger error; + cv final fit) and

@@ -2514,10 +2514,11 @@ class NegadoctorDebugUI(DebugUIBase):
         where = QtWidgets.QLabel()
 
         def _where():
-            fb_only = not (boxes["crop"].isChecked() or boxes["look"].isChecked())
-            where.setText("→ tests/fixtures/" + ("film_base_rolls/ (only the film-base "
-                                                 "calibrations read it)" if fb_only
-                                                 else "rolls/"))
+            used = ["vignette"] + [u for k, u in (
+                ("film_base", "film base"), ("crop", "crop"), ("look", "inversion"))
+                if boxes[k].isChecked()]
+            where.setText("→ tests/fixtures/rolls/<roll id>/ — used by the "
+                          + ", ".join(used) + " calibrations")
         for b in boxes.values():
             b.toggled.connect(lambda _on: _where())
         _where()
@@ -2552,11 +2553,11 @@ class NegadoctorDebugUI(DebugUIBase):
         roll_id, session_name, reviewed = got
         lines = []
         try:
-            res = agr.save_gt_roll(self.session_dir, roll_id, session_name,
+            agr.save_gt_roll(self.session_dir, roll_id, session_name,
                                    reviewed=reviewed,
                                    stems=[im["stem"] for im in self.images],
                                    log=lines.append)
-            report = agr.check_text(roll_id, res["reviewed"] == ["film_base"])
+            report = agr.check_text(roll_id)
         except Exception as e:   # noqa: BLE001
             QtWidgets.QMessageBox.critical(self.root, "Save as ground-truth roll",
                                            str(e))

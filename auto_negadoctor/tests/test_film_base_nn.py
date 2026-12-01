@@ -257,27 +257,58 @@ def test_schema_field():
 
 
 def test_discovery(tmp):
-    print("kind-aware roll discovery (film-base-only rolls):")
+    print("kind-aware roll discovery (what each roll is ground truth for):")
     import run_calibration as rc
     import run_quality_tests as rqt
-    d = Path(tmp) / "fb_rolls" / "FBROLL"
-    d.mkdir(parents=True)
-    (d / "DSC_0001.tif").write_bytes(b"")
-    o_dir = rqt.FILM_BASE_ROLLS_DIR
-    rqt.FILM_BASE_ROLLS_DIR = d.parent
+    root = Path(tmp) / "gt_rolls"
+
+    def debug(stem, winner):
+        return {"stem": stem, "width": 100, "height": 80, "border": [4, 3, 5, 2],
+                "params": {"Dmin": [1.2, 0.7, 0.4]}, "exif": {"exposure_factor": 0.5},
+                "film_base": {"is_global_winner": winner,
+                              "applied_dmin": [0.6, 0.35, 0.2],
+                              "global_rect_on_winner": [1, 1, 2, 20]}}
+
+    def roll(rid, session, reviewed, anns):
+        d = root / rid / session
+        d.mkdir(parents=True)
+        (root / rid / "DSC_0001.tif").write_bytes(b"")
+        for i, (stem, ann) in enumerate(anns.items()):
+            (d / f"{stem}_annotations.json").write_text(json.dumps(dict(stem=stem, **ann)))
+            (d / f"{stem}_debug_nega.json").write_text(json.dumps(debug(stem, i == 0)))
+        if reviewed is not None:
+            (d / "gt_session.json").write_text(json.dumps({"reviewed": reviewed}))
+
+    roll("FULL", "gt_a", ["film_base", "crop", "look"], {"DSC_0001": {}})
+    roll("FBONLY", "gt_a", ["film_base"],     # an incidental look edit: not GT
+         {"DSC_0001": {"wb_overrides": {"shadows": {"corrected": [1.1, 1.0, 0.9]}}}})
+    roll("LEGACY", "correct-crops", None,
+         {"DSC_0001": {"crop_correction": {"corrected": [0.1, 0.1, 0.8, 0.8]}}})
+    o_dir = rqt.ROLLS_DIR
+    rqt.ROLLS_DIR = root
     try:
-        fb = [r["id"] for r in rc.discover_kind_rolls("film_base_nn")]
-        fb2 = [r["id"] for r in rc.discover_kind_rolls("film_base")]
-        crop = [r["id"] for r in rc.discover_kind_rolls("crop")]
-        inv = [r["id"] for r in rc.discover_kind_rolls("inversion_nn_direct")]
-        check("film_base_nn + film_base see it", "FBROLL" in fb and "FBROLL" in fb2)
-        check("crop / inversion kinds don't", "FBROLL" not in crop and "FBROLL" not in inv)
-        check("filtering by id works", [r["id"] for r in rc.discover_kind_rolls(
-            "film_base", ["FBROLL"])] == ["FBROLL"])
+        def ids(kind, sel=None):
+            return [r["id"] for r in rc.discover_kind_rolls(kind, sel)]
+        gt = {r["id"]: r["gt"] for r in rqt.discover_rolls()}
+        check("ground truth for: FULL all, FBONLY film base, LEGACY its explicit crop",
+              gt == {"FULL": {"film_base", "crop", "look"}, "FBONLY": {"film_base"},
+                     "LEGACY": {"crop"}}, gt)
+        check("film base kinds: FULL + FBONLY",
+              ids("film_base_nn") == ids("film_base") == ["FBONLY", "FULL"])
+        check("crop kinds: FULL + LEGACY", ids("crop_nn") == ["FULL", "LEGACY"])
+        check("inversion kinds: FULL only (FBONLY's stray look edit doesn't count)",
+              ids("inversion_nn_direct") == ids("inversion") == ["FULL"])
+        check("vignette: every roll", ids("vignette") == ["FBONLY", "FULL", "LEGACY"])
+        check("filtering by id works", ids("film_base", ["FBONLY"]) == ["FBONLY"])
         check("the adapter routes through it",
-              "FBROLL" in [r["id"] for r in rc.ADAPTER.discover_rolls_for("film_base_nn")])
+              [r["id"] for r in rc.ADAPTER.discover_rolls_for("film_base_nn")]
+              == ["FBONLY", "FULL"])
+        check("discover_rolls(gt=…) filters the same way",
+              [r["id"] for r in rqt.discover_rolls(gt="look")] == ["FULL"]
+              and [r["id"] for r in rqt.discover_rolls(gt=("crop", "look"))]
+              == ["FULL", "LEGACY"])
     finally:
-        rqt.FILM_BASE_ROLLS_DIR = o_dir
+        rqt.ROLLS_DIR = o_dir
 
 
 # ---------------------------------------------------------------------------

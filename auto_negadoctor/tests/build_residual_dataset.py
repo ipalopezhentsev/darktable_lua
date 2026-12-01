@@ -115,7 +115,7 @@ def _git_commit():
 
 
 def build(roll_ids=None):
-    rolls = rqt.discover_rolls()
+    rolls = rqt.discover_rolls(gt="look")
     if roll_ids:
         want = set(roll_ids)
         rolls = [r for r in rolls if r["id"] in want]

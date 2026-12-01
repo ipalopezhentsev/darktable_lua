@@ -94,10 +94,11 @@ dialog asks for:
 - **session folder**: `gt_<date>_<time>`;
 - **I reviewed the film base / crops / look**: all ticked by default. For each
   ticked kind, an untouched frame counts as correct as shown. Untick what you
-  didn't look at, e.g. the look on a crops-only evening. With only the film base
-  ticked, the roll goes to `tests/fixtures/film_base_rolls/<roll>/` (only the
-  film-base calibrations read it); otherwise it goes to
-  `tests/fixtures/rolls/<roll>/`.
+  didn't look at, e.g. the look on a crops-only evening.
+
+  The ticks also decide which calibrations use the roll: film base → the film
+  base ones, crops → the crop ones, look → the inversion ones. The vignette
+  check uses every roll. Every roll goes to `tests/fixtures/rolls/<roll>/`.
 
 It then:
 
@@ -185,7 +186,7 @@ uv run python auto_negadoctor/tests/run_calibration.py --config auto_negadoctor/
 |---|---|---|---|
 | 1. vignette | `vignette_default`, method `none` | no roll rejected → **no re-fit**, the vignette stays | — |
 | | otherwise `vignette_default` re-fitted | then 0 rolls rejected | `vignette_<tag>` |
-| 2. film base | `film_base_nn_cv` (your 5 rolls + the film-base-only rolls) | no roll newly wrong (> 0.02 D) and fewer wrong than the analytical search (or as few, no larger error) | `nn_base_<tag>` |
+| 2. film base | `film_base_nn_cv` (every roll whose film base was reviewed, incl. the film-base-only ones) | no roll newly wrong (> 0.02 D) and fewer wrong than the analytical search (or as few, no larger error) | `nn_base_<tag>` |
 | 3. crop | `crop_nn_cv_nn_base` | lower held-out total than the analytical crop **and** better on ¾ of the rolls (4 of 5) | `nn_crop_<tag>` |
 | 4. inversion | `inversion_nn_direct_cv_nn_base` | better than the analytical inversion on ¾ of the rolls (4 of 5) and no new clipping frames | `nn_direct_<tag>` |
 

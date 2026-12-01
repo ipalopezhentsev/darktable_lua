@@ -27,7 +27,7 @@ BASELINE_DIR = TESTS_DIR / "baseline_session"
 
 
 def main():
-    rolls = discover_rolls()
+    rolls = discover_rolls(gt=("crop", "look"))
     if not rolls:
         print("No annotated rolls with local TIFFs found (see "
               "fixtures/rolls/README.md)")

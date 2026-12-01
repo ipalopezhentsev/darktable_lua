@@ -5,7 +5,8 @@ format, with exactly the same ground truth.
 
 Legacy = a session folder without gt_session.json: the four rolls marked before
 2026-12-01 (`correct-crops/` + `correct-inversion/`) and the film-base-only night
-rolls (`darktable-session/`). There only explicit edits count (+ the base a look
+rolls (`darktable-session/`; they lived in fixtures/film_base_rolls/ then).
+There only explicit edits count (+ the base a look
 was tuned on), and a roll's ground truth is spread over several folders.
 
 The converted session `<roll>/gt_0_converted_<date>/` holds, for every frame, the
@@ -47,13 +48,10 @@ class ConvertError(Exception):
 
 
 def roll_dirs(ids=None):
-    """Every ground-truth roll folder (fixtures/rolls + film_base_rolls)."""
-    out = []
-    for root in (rqt.ROLLS_DIR, rqt.FILM_BASE_ROLLS_DIR):
-        if root.is_dir():
-            out += [d for d in sorted(root.iterdir()) if d.is_dir()
-                    and (not ids or d.name in ids)]
-    return out
+    """Every ground-truth roll folder (fixtures/rolls/)."""
+    root = rqt.ROLLS_DIR
+    return [d for d in sorted(root.iterdir()) if d.is_dir()
+            and (not ids or d.name in ids)] if root.is_dir() else []
 
 
 def _sessions(roll_dir):
