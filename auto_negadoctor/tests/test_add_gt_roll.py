@@ -15,6 +15,8 @@ folders only; the real fixtures are never touched):
     TIFFs under the same names, no EXIF, no settings files, a bad name
   - only the film base reviewed: the roll still goes to fixtures/rolls/, and only
     the film-base calibrations use it
+  - the calibration manager's Ground truth tab lists the rolls and opens the
+    debug UI on a roll's newest session (refreshing when it closes)
   - the debug UI command writes the same files (dialog patched) and reports
     check_gt_rolls' summary
 Run: uv run python tests/test_add_gt_roll.py
@@ -209,6 +211,58 @@ def test_save(tmp):
           and rqt._load_gt_film_base(fx)["source"] == "approved_auto")
 
 
+def test_manager_gt_tab(tmp):
+    print("calibration manager: Ground truth tab -> the debug UI on a roll:")
+    from PySide6 import QtWidgets
+    from common.calibration import calib_ui
+    import run_calibration as rcal
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])  # noqa: F841
+    o_dir = rqt.ROLLS_DIR
+    rqt.ROLLS_DIR = Path(tmp) / "rolls"          # test_save's rolls: 2603-1, 2605-1
+    launched = []
+
+    class FakeProc:
+        def __init__(self, argv, **kw):
+            launched.append(argv)
+            self.code = None
+
+        def poll(self):
+            return self.code
+
+    o_popen = calib_ui.subprocess.Popen
+    calib_ui.subprocess.Popen = FakeProc
+    ui = calib_ui.CalibManagerUI(rcal.NegaAdapter(), rcal.__file__,
+                                 rcal.CALIB_DIR / "configs")
+    try:
+        tabs = [ui.nb.tabText(i) for i in range(ui.nb.count())]
+        check("a Ground truth tab", "Ground truth" in tabs, tabs)
+        roll_dir = str(Path(tmp) / "rolls" / "2603-1")
+        check("it lists the rolls", ui.gt_tree.exists(roll_dir)
+              and ui.gt_tree.exists(str(Path(tmp) / "rolls" / "2605-1")))
+        ui.gt_tree.select(roll_dir)
+        ui._show_gt_roll()
+        sessions = [ui.gt_session_cb.itemData(i) for i in range(ui.gt_session_cb.count())]
+        check("the roll's sessions, newest preselected",
+              [Path(s).name for s in sessions] == ["gt_a", "gt_b"]
+              and Path(ui.gt_session_cb.currentData()).name == "gt_b", sessions)
+        check("its check summary shown",
+              "ROLL 2603-1" in ui.gt_detail.toPlainText()
+              and "ground truth for" in ui.gt_detail.toPlainText())
+        ui._open_gt()
+        check("Open in debug UI launches the debug UI on that session",
+              len(launched) == 1 and launched[0][1] == "-u"
+              and Path(launched[0][2]).name == "debug_ui.py"
+              and Path(launched[0][3]) == Path(roll_dir) / "gt_b", launched)
+        ui._gt_editors[0][0].code = 0             # the debug UI closed
+        ui._poll_gt_editors()
+        check("closing it refreshes the tab (roll still selected)",
+              not ui._gt_editors and ui.gt_tree.selected_iid() == roll_dir)
+    finally:
+        calib_ui.subprocess.Popen = o_popen
+        rqt.ROLLS_DIR = o_dir
+        ui.close()
+
+
 def test_legacy_then_saved(tmp):
     print("legacy sessions keep their meaning; a later saved review wins:")
     roll = Path(tmp) / "legacy" / "2401-1"
@@ -313,6 +367,7 @@ def main():
     sys.stdout.reconfigure(errors="replace")
     with tempfile.TemporaryDirectory() as tmp:
         test_save(tmp)
+        test_manager_gt_tab(tmp)
         test_legacy_then_saved(tmp)
         test_film_base_only(tmp)
         test_debug_ui_command(tmp)

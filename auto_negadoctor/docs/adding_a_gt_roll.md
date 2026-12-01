@@ -305,19 +305,27 @@ Afterwards:
   both folders (on 2506-1 and 2511-12-1) twice.
 
 **Reviewing a saved roll again:**
-1. In darktable, run **AutoNegadoctor_Apply_From_Folder** and pick
-   `<roll>/gt_0_converted_<date>/`, or any saved session. It finds the TIFFs in
-   the roll folder.
-2. Fix what's wrong. Your changes are saved straight into that folder, which
-   stays in the new format: untouched = approved.
+1. In the calibration manager's **Ground truth** tab, select the roll. It shows
+   what the roll is ground truth for and which calibrations use it.
+2. Click **Open in debug UI ▸**, or double-click the roll. This opens the
+   roll's newest session; the session dropdown picks an older one.
+3. Fix what's wrong. Your changes are saved straight into that folder, which
+   stays in the new format: untouched = approved. Nothing is applied to
+   darktable. When you close the debug UI, the tab refreshes.
 
-Two cautions:
-- On close, "apply annotations back to darktable" is ticked by default. It
-  writes the ground truth into the darktable images you have selected, matched
-  by file name. Untick it if you only reviewed.
-- Switching the preset dropdown there re-saves every frame's stored settings
-  under that preset, so your look edits then sit on the new analysis. Only do it
-  on purpose.
+Without the manager, the same thing from a terminal:
+`uv run python auto_negadoctor/debug_ui.py <roll>/<session>`.
+
+Don't switch the debug UI's preset dropdown while reviewing. It re-saves every
+frame's stored settings under that preset, so your look edits then sit on the
+new analysis. Only do it on purpose.
+
+Closing writes a `debug_report.txt` into the folder; git ignores it.
+
+From inside darktable, **AutoNegadoctor_Apply_From_Folder** opens a session too.
+It needs at least one image selected. On close its "apply annotations back to
+darktable" is ticked by default, which writes the ground truth into the selected
+images, matched only by file name. Untick it if you only reviewed.
 
 ## Variants
 

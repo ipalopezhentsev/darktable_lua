@@ -75,7 +75,9 @@ In short:
    `exif_params.txt` + `source_paths.txt` into `fixtures/rolls/<roll_id>/`, and
    copies the `*_annotations.json` + `*_debug_nega.json` files into a session
    subfolder.
-3. Check it any time with `uv run python auto_negadoctor/tests/check_gt_rolls.py <roll_id>`.
+3. Check it any time with `uv run python auto_negadoctor/tests/check_gt_rolls.py <roll_id>`,
+   or in the calibration manager's **Ground truth** tab, which also opens a roll
+   in the debug UI for editing.
 4. Retrain with the calibration manager's config **retrain_chain** (Configs →
    its own group; `tests/retrain_chain.py`).
 

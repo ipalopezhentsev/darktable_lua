@@ -1126,6 +1126,11 @@ Reworks tuning from lost stdout into **recorded, reproducible sessions** under
 - **Record.** Its own session `<date>_retrain_chain_NN/` (config / results /
   report.md / chain.log) + `INDEX_retrain_chain.md`, so it shows in Results.
 
+**Revisiting GT:** the calibration manager's **Ground truth** tab (`NegaAdapter.gt_rolls` /
+`gt_edit_argv`) lists `fixtures/rolls/` with each roll's GT kinds + sessions +
+`check_gt_rolls` summary, and opens `debug_ui.py <newest session>` for in-place
+editing (no darktable apply). `debug_report.txt` under fixtures is git-ignored.
+
 Tests: `tests/test_retrain_chain.py` (simulated sessions in a temp presets tree +
 the manager's script job) and `tests/test_add_gt_roll.py`. Keep the doc, the
 `STEPS` table in retrain_chain.py and the configs in step when a stage, a config

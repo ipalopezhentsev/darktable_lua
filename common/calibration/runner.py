@@ -169,6 +169,20 @@ class CalibrationAdapter:
                                       if k not in self.evaluators]
         return ks + [k for k in self.pipelines if k not in ks]
 
+    # -- ground truth (optional): the manager's "Ground truth" tab ------------
+    def gt_rolls(self):
+        """The ground-truth rolls the manager lists, or None when the feature has
+        no ground-truth editor (then there is no tab):
+        [{"id", "dir", "gt": "what it is ground truth for", "frames": n,
+          "sessions": [{"name", "dir", "reviewed": text, "frames": n}] (sorted:
+          the last one wins), "summary": text shown next to the list}]."""
+        return None
+
+    def gt_edit_argv(self, session_dir):
+        """argv (after the python executable) that opens a ground-truth session
+        folder in the feature's editor for in-place editing."""
+        return None
+
     def default_base_label(self, kind, method=None):
         """What an empty fit.base_preset means for this kind (shown in the
         manager's base-preset dropdown): the preset the process loads."""

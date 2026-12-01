@@ -1237,6 +1237,34 @@ class NegaAdapter(runner.CalibrationAdapter):
         ks = super().kinds()
         return [k for k in order if k in ks] + [k for k in ks if k not in order]
 
+    # the manager's "Ground truth" tab: every roll in fixtures/rolls/, opened in
+    # the debug UI on its newest session (in-place editing, untouched = approved)
+    def gt_rolls(self):
+        import contextlib
+        import io
+        import check_gt_rolls
+        out = []
+        for r in rqt.discover_rolls():
+            sessions = []
+            for d in sorted({f.parent for f in r["fixtures"]}):
+                rev = rqt.gt_session_reviewed(d)
+                sessions.append({
+                    "name": d.relative_to(r["dir"]).as_posix(), "dir": str(d),
+                    "reviewed": ", ".join(sorted(rev)) if rev is not None else "legacy",
+                    "frames": len(list(d.glob("*_annotations.json")))})
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                check_gt_rolls.check_roll(r)
+            kinds = [k for k in ("film_base", "crop", "look") if k in r["gt"]]
+            out.append({"id": r["id"], "dir": str(r["dir"]),
+                        "gt": ", ".join(kinds) or "— (vignette only)",
+                        "frames": len(r["images"]), "sessions": sessions,
+                        "summary": buf.getvalue().strip()})
+        return out
+
+    def gt_edit_argv(self, session_dir):
+        return [str(TESTS_DIR.parent / "debug_ui.py"), str(session_dir)]
+
     def default_base_label(self, kind, method=None):
         if kind == retrain_chain.KIND:
             return retrain_chain.default_base_label(method)

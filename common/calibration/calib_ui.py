@@ -583,6 +583,17 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         self._build_results_tab(nb)
         if self._staged:
             self._build_presets_tab(nb)
+        # ground truth: only when the feature has an editor for it
+        self._gt_editors = []          # [(Popen, roll id)] — refresh on exit
+        try:
+            self._gt_supported = self.adapter.gt_rolls() is not None \
+                if hasattr(self.adapter, "gt_rolls") else False
+        except Exception as ex:   # noqa: BLE001
+            print(f"ground-truth rolls unavailable: {ex}")
+            self._gt_supported = False
+        if self._gt_supported:
+            self._build_gt_tab(nb)
+            self._refresh_gt()
 
         self._refresh_library()
         self._new_config()
@@ -1666,6 +1677,7 @@ class CalibManagerUI(QtWidgets.QMainWindow):
 
     # -- scheduler ---------------------------------------------------------
     def _pump(self):
+        self._poll_gt_editors()
         # drain each job's stdout queue into its text pane
         for job in list(self.jobs.values()):
             if job.text is None:
@@ -1853,6 +1865,136 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         base = (self.current_config_path.stem if self.current_config_path
                 else cfg["kind"])
         self._add_job(path, name=f"{base} (unsaved)", temp=True)
+
+    # =====================================================================
+    # Ground truth tab (adapter.gt_rolls / gt_edit_argv)
+    # =====================================================================
+    def _build_gt_tab(self, nb):
+        pw = QtWidgets.QSplitter(Qt.Horizontal)
+        self._gt_tab = pw
+        nb.addTab(pw, "Ground truth")
+        left = QtWidgets.QWidget()
+        ll = QtWidgets.QVBoxLayout(left)
+        ll.addWidget(_bold("Ground-truth rolls"))
+        ll.addWidget(_hint("Select a roll and Open in debug UI ▸ (or double-click it): "
+                           "you edit its ground truth in place. " + FILTER_HINT))
+        self.gt_tree = FilterTable(["roll", "ground truth for", "frames", "sessions"],
+                                   [130, 190, 80, 70])
+        self.gt_tree.selection_changed.connect(self._show_gt_roll)
+        self.gt_tree.itemDoubleClicked.connect(lambda *_a: self._open_gt())
+        ll.addWidget(self.gt_tree, 1)
+        bar = QtWidgets.QHBoxLayout()
+        b = QtWidgets.QPushButton("Refresh")
+        b.clicked.connect(self._refresh_gt)
+        bar.addWidget(b)
+        bar.addStretch(1)
+        ll.addLayout(bar)
+        pw.addWidget(left)
+
+        right = QtWidgets.QWidget()
+        rl = QtWidgets.QVBoxLayout(right)
+        self.gt_title = _bold("", 11)
+        rl.addWidget(self.gt_title)
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("session"))
+        self.gt_session_cb = QtWidgets.QComboBox()
+        self.gt_session_cb.setToolTip(
+            "Which session folder to open. The newest one is preselected: for what "
+            "it reviewed it wins over the older ones.")
+        row.addWidget(self.gt_session_cb, 1)
+        self.gt_open_btn = QtWidgets.QPushButton("Open in debug UI ▸")
+        self.gt_open_btn.setToolTip(
+            "Open this session in the debug UI. Your changes are saved straight into "
+            "the folder (what you don't touch stays approved); nothing is applied to "
+            "darktable. This list refreshes when you close the debug UI.")
+        self.gt_open_btn.clicked.connect(self._open_gt)
+        row.addWidget(self.gt_open_btn)
+        b = QtWidgets.QPushButton("Open folder")
+        b.clicked.connect(self._open_gt_folder)
+        row.addWidget(b)
+        rl.addLayout(row)
+        note = _hint("While editing: don't switch the debug UI's preset dropdown — it "
+                     "re-saves every frame's stored settings under that preset (your "
+                     "look edits would then sit on a new analysis). Closing writes a "
+                     "debug_report.txt into the folder (not ground truth).")
+        note.setWordWrap(True)
+        rl.addWidget(note)
+        self.gt_detail = QtWidgets.QPlainTextEdit()
+        self.gt_detail.setReadOnly(True)
+        self.gt_detail.setFont(QtGui.QFontDatabase.systemFont(
+            QtGui.QFontDatabase.FixedFont))
+        rl.addWidget(self.gt_detail, 1)
+        pw.addWidget(right)
+        pw.setSizes([520, 900])
+
+    def _refresh_gt(self):
+        if not getattr(self, "_gt_supported", False):
+            return
+        keep = self.gt_tree.selected_iid()
+        try:
+            rolls = self.adapter.gt_rolls() or []
+        except Exception as ex:   # noqa: BLE001
+            self._error("Ground truth", ex)
+            rolls = []
+        self._gt_rolls = {r["dir"]: r for r in rolls}
+        self.gt_tree.set_rows([(r["dir"], r["id"],
+                                (r["gt"], r["frames"], len(r["sessions"])))
+                               for r in rolls])
+        if keep and self.gt_tree.exists(keep):
+            self.gt_tree.select(keep)
+        self._show_gt_roll()
+
+    def _selected_gt_roll(self):
+        iid = self.gt_tree.selected_iid()
+        return getattr(self, "_gt_rolls", {}).get(iid) if iid else None
+
+    def _show_gt_roll(self):
+        r = self._selected_gt_roll()
+        self.gt_session_cb.clear()
+        if r is None:
+            self.gt_title.setText("(select a roll)")
+            self.gt_detail.setPlainText("")
+            self.gt_open_btn.setEnabled(False)
+            return
+        self.gt_title.setText(f"Roll {r['id']}")
+        for s in r["sessions"]:
+            self.gt_session_cb.addItem(
+                f"{s['name']}   [{s['reviewed']}]   {s['frames']} frames", s["dir"])
+        self.gt_session_cb.setCurrentIndex(self.gt_session_cb.count() - 1)  # newest
+        self.gt_open_btn.setEnabled(bool(r["sessions"]))
+        self.gt_detail.setPlainText(r["summary"] + (
+            "" if r["sessions"] else "\n\n(no session to edit — save one from the "
+            "debug UI: Ground truth → Save as ground-truth roll…)"))
+
+    def _open_gt(self):
+        r = self._selected_gt_roll()
+        session = self.gt_session_cb.currentData() if r else None
+        if not session:
+            return
+        argv = self.adapter.gt_edit_argv(session)
+        if not argv:
+            return
+        try:
+            proc = subprocess.Popen([sys.executable, "-u", *argv],
+                                    cwd=str(Path(argv[0]).parent))
+        except Exception as ex:   # noqa: BLE001
+            self._error("Open in debug UI", ex)
+            return
+        self._gt_editors.append((proc, r["id"]))
+
+    def _open_gt_folder(self):
+        r = self._selected_gt_roll()
+        d = (self.gt_session_cb.currentData() if r else None) or (r or {}).get("dir")
+        if d and not QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(d))):
+            self._error("Open folder", f"Could not open {d}")
+
+    def _poll_gt_editors(self):
+        """A debug UI opened from the Ground truth tab exited -> refresh the tab
+        (its counts / film base may have changed)."""
+        done = [e for e in getattr(self, "_gt_editors", []) if e[0].poll() is not None]
+        if done:
+            self._gt_editors = [e for e in self._gt_editors if e not in done]
+            self._refresh_gt()
 
     # =====================================================================
     # Results tab
