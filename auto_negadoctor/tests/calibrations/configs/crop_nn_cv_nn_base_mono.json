@@ -1,0 +1,22 @@
+{
+  "kind": "crop_nn",
+  "rolls": [],
+  "comment": "MONO NN crop (reads frames in grey, so it also crops black & white rolls) on the NN film base: same regime and base as crop_nn_cv_nn_base, only mono=1; compare its leave-one-roll-out objective with nn_crop_01Dec2026 (1.4953). B&W rolls join its training once there are B&W crop ground truths.",
+  "fit": {
+    "method": "train",
+    "cross_validate": true,
+    "cv_final_fit": true,
+    "base_preset": "chain_05Dec2026b",
+    "epochs": 200,
+    "ensemble": 5,
+    "channels": 32,
+    "dilations": "1,2,4,8,16,32,1",
+    "sigma_bins": 2.0,
+    "jitter_views": 2,
+    "wide_guard": 1,
+    "mono": 1,
+    "tolerances": {
+      "containment_weight": 5.0
+    }
+  }
+}

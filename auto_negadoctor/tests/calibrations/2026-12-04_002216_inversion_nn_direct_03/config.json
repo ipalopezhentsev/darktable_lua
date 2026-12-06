@@ -1,0 +1,31 @@
+{
+  "kind": "inversion_nn_direct",
+  "rolls": [
+    "2306-07-1",
+    "2308-10-1",
+    "2506-1",
+    "2510-11-1",
+    "2511-12-1",
+    "2512-2601-1"
+  ],
+  "comment": "B&W look (prior_bw) for darktable's current direct model nn_direct_01Dec2026, fitted on the black & white GT rolls; leave-one-B&W-roll-out vs the analytical B&W inversion. The colour part of the model is unchanged. Base = darktable's active preset (NN film base, mono B&W crop).",
+  "fit": {
+    "method": "bw_prior",
+    "cross_validate": true,
+    "base_preset": "default_nn_base_nn_crop_bw_mono_and_nn_direct_inversion",
+    "model": "nn_direct_01Dec2026",
+    "params": {}
+  },
+  "base_preset": "default_nn_base_nn_crop_bw_mono_and_nn_direct_inversion",
+  "base_stages": {
+    "vignette": "default",
+    "film_base": "nn_base_01Dec2026",
+    "crop": "nn_crop_01Dec2026_bw_mono",
+    "inversion": "nn_direct_01Dec2026"
+  },
+  "stage": "inversion",
+  "metric": "histogram_emd_total of the DIRECT NN's render (params predicted from the negative alone) vs GT-render \u2014 the inversion metric + pixels; with cross-validation every frame is scored by a model that never saw its roll",
+  "created": "2026-12-04T00:21:03",
+  "git_commit": "89b0c0a",
+  "command_line": "auto_negadoctor/tests/run_calibration.py --config auto_negadoctor/tests/calibrations/configs/inversion_nn_direct_bw_prior.json"
+}

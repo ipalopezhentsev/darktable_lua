@@ -5,8 +5,9 @@
   - the edge profiles + the decided margins are resolution-independent
   - the decision rule: quantile placement, the wide-rebate guard, the degenerate
     fallback; model save/load and its version guards
-  - content_crop: analytical when no model, the model's crop + provenance when
-    set, analytical kept on B&W rolls and on any model error
+  - content_crop: the model's crop + provenance; no model / a colour model on a
+    B&W roll -> no crop (ValueError: the analytical crop was removed 2026-12-04);
+    a model that can't load raises
   - the crop stage's CROP_NN_MODEL constant (a `str` schema field)
   - END TO END on a synthetic two-roll dataset: a crop_nn session through the
     shared runner (leave-one-roll-out + final model + fitted_stage.json with its
@@ -154,43 +155,112 @@ def test_resolution_invariance():
           == [900, 600, 900, 600], [p.shape[1] for p in p1])
 
 
+def _item(dists, canon=(1000, 1500), dims=(1336, 1998), profiles=None):
+    """A decide_roll item; profiles default to all-zero (no wide-rebate band)."""
+    if profiles is None:
+        profiles = [np.zeros((crop_nn.N_PROFILE, len(d)), np.float32) for d in dists]
+    return {"dists": dists, "canon": canon, "dims_hw": dims, "profiles": profiles}
+
+
+def _wide_profile(n=900, holder=40, start=75, end=700, band_hue=0.003):
+    """An edge profile with a deliberately scanned wide rebate: holder lines, its
+    shadow, then solid base-coloured lines up to `end`."""
+    prof = np.zeros((crop_nn.N_PROFILE, n), np.float32)
+    prof[crop_nn._I_LREL12, :holder] = 1.0
+    prof[crop_nn._I_REBATE, start:end] = 0.95
+    prof[crop_nn._I_BAND_HUE, :] = band_hue
+    return prof
+
+
 def test_decide():
-    print("decision rule (quantile, wide-rebate guard, degenerate fallback):")
-    canon, dims = (1000, 1500), (1336, 1998)
+    print("roll decision (quantile, wide-rebate check, roll guard, fallback):")
     p = np.zeros(900)
     p[30] = 1.0                                          # all mass on bin 30
     dists = [p, p[:600], p, p[:600]]
-    border, info = crop_nn.decide(dists, canon, dims, quantile=0.83)
+    (border, info), = crop_nn.decide_roll([_item(dists)], quantile=0.83)
     check("a point mass decides its own bin (any quantile)",
           abs(info["margins"][0] - 30 / 1500) < 0.0006
           and abs(info["margins"][1] - 30 / 1000) < 0.0006, info["margins"])
     two = np.zeros(900)
     two[20], two[40] = 0.5, 0.5
-    _b, i_lo = crop_nn.decide([two, two[:600], two, two[:600]], canon, dims, quantile=0.3)
-    _b, i_hi = crop_nn.decide([two, two[:600], two, two[:600]], canon, dims, quantile=0.8)
+    d2 = [two, two[:600], two, two[:600]]
+    (_b, i_lo), = crop_nn.decide_roll([_item(d2)], quantile=0.3)
+    (_b, i_hi), = crop_nn.decide_roll([_item(d2)], quantile=0.8)
     check("a higher quantile trims further in", i_hi["margins"][0] > i_lo["margins"][0],
           f"{i_lo['margins'][0]} vs {i_hi['margins'][0]}")
-    wide = (int(0.45 * 1998), 40, 40, 40)                # an analytical wide-rebate trim
+    # the model's own wide-rebate check (no analytical crop)
+    band = _wide_profile()
+    d = crop_nn.wide_rebate(band, 1500)
+    check("wide_rebate finds the band's end (+ pad)",
+          d is not None and abs(d - (700 / 1500 + crop_nn.WIDE_PAD_FRAC)) < 1e-6, d)
+    check("...not without an end inside the profile",
+          crop_nn.wide_rebate(_wide_profile(end=900), 1500) is None)
+    check("...not when the band's colour is off the base",
+          crop_nn.wide_rebate(_wide_profile(band_hue=0.02), 1500) is None)
+    check("...not when it starts far past the holder (scene, not rebate)",
+          crop_nn.wide_rebate(_wide_profile(start=200), 1500) is None)
     bi = np.zeros(900)
-    bi[30], bi[int(0.45 * 1500)] = 0.85, 0.15            # the net keeps a mode there
-    border, info = crop_nn.decide([bi, p[:600], bi, p[:600]], canon, dims,
-                                  analytical=wide, wide_floor=0.08, quantile=0.83)
-    check("wide-rebate guard keeps a deeper analytical edge the network supports",
-          border[0] == wide[0] and info["source"][0].startswith("analytical")
-          and info["source"][1] == "nn", info["source"])
-    border, info = crop_nn.decide(dists, canon, dims, analytical=wide,
-                                  wide_floor=0.08, quantile=0.83)
-    check("…and rejects one the network gives no support (a false wide trim)",
+    bi[30], bi[700] = 0.85, 0.15                         # the net keeps a mode there
+    profs = [band, np.zeros((crop_nn.N_PROFILE, 600), np.float32),
+             np.zeros((crop_nn.N_PROFILE, 900), np.float32),
+             np.zeros((crop_nn.N_PROFILE, 600), np.float32)]
+    (border, info), = crop_nn.decide_roll([_item([bi, p[:600], p, p[:600]],
+                                                 profiles=profs)], quantile=0.83)
+    check("a wide rebate the network supports moves the line to the band's end",
+          info["source"][0] == "wide rebate"
+          and abs(info["margins"][0] - d) < 1e-4, info["source"])
+    (border, info), = crop_nn.decide_roll([_item(dists, profiles=profs)], quantile=0.83)
+    check("...one the network gives no support is not used",
           border[0] < 100 and "unsupported" in info["source"][0], info["source"])
-    border, info = crop_nn.decide([bi, p[:600], bi, p[:600]], canon, dims,
-                                  analytical=wide, wide_floor=None, quantile=0.83)
-    check("guard off: the network decides", border[0] < 100, border)
+    (border, info), = crop_nn.decide_roll([_item([bi, p[:600], p, p[:600]],
+                                                 profiles=profs)],
+                                          quantile=0.83, use_wide=False)
+    check("check off: the network decides", border[0] < 100, border)
+    # the roll guard: an edge cut far deeper than the roll's median takes it
+    cut = np.zeros(900)
+    cut[450] = 1.0                     # 30% of the width
+    mild = np.zeros(900)
+    mild[180] = 1.0                    # 12% of the width
+    items = [_item(dists) for _i in range(4)] + [_item([cut, p[:600], mild, p[:600]])]
+    res = crop_nn.decide_roll(items, quantile=0.83)
+    b5, i5 = res[-1]
+    check("roll guard: a cut 28% deeper than the roll's median takes the median",
+          i5["source"][0].startswith("guard:") and b5[0] == res[0][0][0],
+          i5["source"])
+    check("...a cut 10% deeper stays the network's",
+          i5["source"][2] == "nn" and b5[2] > res[0][0][2], i5["source"])
+    # ...a wide-rebate edge is exempt (and stays out of the median)
+    items = [_item(dists) for _i in range(4)] + [
+        _item([bi, p[:600], p, p[:600]], profiles=profs)]
+    res = crop_nn.decide_roll(items, quantile=0.83)
+    check("...a wide-rebate edge is exempt", res[-1][1]["source"][0] == "wide rebate",
+          res[-1][1]["source"])
+    # a degenerate frame takes the roll's median crop; alone it has none
     deep = np.zeros(900)
-    deep[700] = 1.0
-    border, info = crop_nn.decide([deep, deep[:600], deep, deep[:600]], canon, dims,
-                                  analytical=(10, 10, 10, 10), quantile=0.83)
-    check("degenerate crop falls back to analytical",
-          border == (10, 10, 10, 10) and "fallback" in info, info.get("fallback"))
+    deep[700] = 1.0                    # ~47% (left/right) / 70% (top/bottom) in
+    items = [_item(dists) for _i in range(3)] + [_item([deep, deep[:600], deep,
+                                                        deep[:600]])]
+    res = crop_nn.decide_roll(items, quantile=0.83)
+    check("a degenerate frame takes the roll's median crop (edge by edge: guard)",
+          res[-1][0] == res[0][0]
+          and all(str(x).startswith("guard:") for x in res[-1][1]["source"]),
+          res[-1][1]["source"])
+    # a frame degenerate WITHOUT any edge past the guard: the whole-frame fallback
+    half = np.zeros(900)
+    half[int(0.405 * 1500)] = 1.0      # 40.5% each side -> 81% of the width
+    hh = np.zeros(600)
+    hh[30] = 1.0
+    mid = np.zeros(900)
+    mid[int(0.32 * 1500)] = 1.0        # the roll's frames sit at 32% (within 10%)
+    items = [_item([mid, hh, mid, hh]) for _i in range(3)] + [_item([half, hh, half, hh])]
+    res = crop_nn.decide_roll(items, quantile=0.83)
+    check("...and a degenerate frame within the guard takes it whole (fallback)",
+          res[-1][0] == res[0][0] and "fallback" in res[-1][1],
+          (res[-1][0], res[-1][1].get("fallback")))
+    (border, info), = crop_nn.decide_roll([_item([deep, deep[:600], deep, deep[:600]])],
+                                          quantile=0.83)
+    check("...alone (no roll median) it reports an error, no crop",
+          border is None and "error" in info, info)
 
 
 def test_model_io(tmp):
@@ -223,10 +293,13 @@ def test_model_io(tmp):
 def test_content_crop(tmp):
     print("content_crop (the pipeline's crop call):")
     lin, _gt = synth_frame(400, 600, (0.03, 0.025, 0.035, 0.02), seed=2)
-    cfg = an.DEFAULT_TUNING._replace(CROP_NN_MODEL="")
-    border, extra = an.content_crop(lin, BASE, cfg)
-    check("no model -> the analytical crop, no extras",
-          border == an.detect_content_crop(lin, BASE, cfg) and extra == {})
+    cfg = an.DEFAULT_TUNING._replace(CROP_NN_MODEL="", CROP_NN_MODEL_BW="")
+    try:
+        an.content_crop(lin, BASE, cfg)
+        check("no model -> no crop (ValueError, nothing analytical)", False)
+    except ValueError as e:
+        check("no model -> no crop (ValueError, nothing analytical)",
+              "names no crop model" in str(e), e)
     d = Path(tmp) / "cc_model"
     random_model(quantile=0.03).save(d)      # low quantile: a non-degenerate crop
     cfg_nn = cfg._replace(CROP_NN_MODEL=str(d))
@@ -234,27 +307,58 @@ def test_content_crop(tmp):
     check("the model's crop is used (not the degenerate fallback)",
           "fallback" not in extra.get("crop_nn", {}) and "error" not in
           extra.get("crop_nn", {}), extra.get("crop_nn"))
-    want, _info = crop_nn.CropModel.load(d).predict(
-        lin, BASE, analytical=an.detect_content_crop(lin, BASE, cfg_nn),
-        wide_floor=cfg.BORDER_MAX_FRAC)
+    want, _info = crop_nn.CropModel.load(d).predict(lin, BASE)
     check("model set -> its crop", border == tuple(want), f"{border} vs {want}")
-    check("provenance: analytical border + model info",
-          extra.get("border_analytical") == list(an.detect_content_crop(lin, BASE, cfg))
+    check("provenance: the model info, no analytical crop",
+          "border_analytical" not in extra
           and extra.get("crop_nn", {}).get("model") == d.name, extra.get("crop_nn"))
-    border, extra = an.content_crop(lin, BASE, cfg_nn, bw=True)
-    check("B&W roll keeps the analytical crop",
-          border == an.detect_content_crop(lin, BASE, cfg, bw=True)
-          and "skipped" in extra["crop_nn"])
-    border, extra = an.content_crop(lin, BASE, cfg._replace(CROP_NN_MODEL="no_such_model"))
-    check("a missing model keeps the analytical crop and says why",
-          border == an.detect_content_crop(lin, BASE, cfg)
-          and "error" in extra["crop_nn"], extra.get("crop_nn"))
+    try:
+        an.content_crop(lin, BASE, cfg_nn, bw=True)
+        check("B&W roll + a colour model -> no crop (ValueError)", False)
+    except ValueError as e:
+        check("B&W roll + a colour model -> no crop (ValueError)",
+              "MONO" in str(e), e)
+    # a MONO model reads frames in grey: it crops B&W rolls too
+    dm = Path(tmp) / "cc_model_mono"
+    mm = random_model(quantile=0.03)
+    mm.meta["mono"] = True
+    mm.save(dm)
+    border, extra = an.content_crop(lin, BASE, cfg._replace(CROP_NN_MODEL=str(dm)),
+                                    bw=True)
+    want, _info = crop_nn.CropModel.load(dm).predict(lin, BASE)
+    check("B&W roll + a mono model -> its crop", border == tuple(want)
+          and "error" not in extra.get("crop_nn", {}), extra.get("crop_nn"))
+    # CROP_NN_MODEL_BW: the B&W rolls' crop; colour rolls keep CROP_NN_MODEL
+    both = cfg._replace(CROP_NN_MODEL=str(d), CROP_NN_MODEL_BW=str(dm))
+    b_bw, x_bw = an.content_crop(lin, BASE, both, bw=True)
+    b_col, x_col = an.content_crop(lin, BASE, both)
+    check("CROP_NN_MODEL_BW crops B&W, CROP_NN_MODEL colour",
+          b_bw == tuple(want) and x_bw["crop_nn"].get("model") == dm.name
+          and x_col["crop_nn"].get("model") == d.name, (x_bw, x_col))
+    try:
+        an.content_crop(lin, BASE, cfg._replace(CROP_NN_MODEL_BW=str(d)), bw=True)
+        check("a COLOUR model named as the B&W crop is not run on B&W", False)
+    except ValueError as e:
+        check("a COLOUR model named as the B&W crop is not run on B&W", True, e)
+    # mono profiles are blind to hue: the same channel mean, any colour
+    grey = np.repeat(lin.mean(axis=2, keepdims=True), 3, axis=2)
+    pa, _ = crop_nn.edge_profiles(lin, BASE, mono=True)
+    pb, _ = crop_nn.edge_profiles(grey, np.full(3, float(np.mean(BASE))), mono=True)
+    check("mono profiles ignore colour (frame + base greyed first)",
+          all(np.allclose(a, b, atol=1e-5) for a, b in zip(pa, pb)))
+    try:
+        an.content_crop(lin, BASE, cfg._replace(CROP_NN_MODEL="no_such_model"))
+        check("a missing model raises (no silent analytical fallback)", False)
+    except FileNotFoundError:
+        check("a missing model raises (no silent analytical fallback)", True)
 
 
 def test_schema_field():
     print("CROP_NN_MODEL in the crop stage:")
-    cfg = tuning.load("default")
-    check("older presets load with the analytical default", cfg.CROP_NN_MODEL == "")
+    flat0 = tuning.to_mapping(tuning.load("default"))
+    flat0.pop("CROP_NN_MODEL")
+    cfg = tuning.from_mapping(flat0)
+    check("a preset without it loads with '' (no crop model)", cfg.CROP_NN_MODEL == "")
     check("it belongs to the crop stage", tuning.STAGE_OF["CROP_NN_MODEL"] == "crop")
     flat = dict(tuning.to_mapping(cfg), CROP_NN_MODEL="mymodel")
     c2 = tuning.from_mapping(flat)
@@ -271,8 +375,8 @@ def test_schema_field():
 
 def _synth_datasets():
     """Two 'rolls' x 6 frames in crop_nn_dataset's format (built from synthetic
-    frames through the production feature code). The analytical baseline is the
-    truth pushed 1% inward — the network must learn to beat it."""
+    frames through the production feature code). The baseline (the base preset's
+    own crop) is the truth pushed 1% inward — the network must learn to beat it."""
     out = {}
     for r, rid in enumerate(("R1", "R2")):
         frames = []
@@ -287,7 +391,7 @@ def _synth_datasets():
             frames.append({"stem": f"F{k}", "views": [[p.astype(np.float16) for p in prof]],
                            "canon": list(canon), "dims": [h, w],
                            "gt_rect": [x, y, 1 - x - gt[2], 1 - y - gt[3]],
-                           "gt_margins": gt, "analytical": ana})
+                           "gt_margins": gt, "baseline": ana})
         out[rid] = {"roll": rid, "preset": "synthetic", "bw": False, "frames": frames}
     return out
 
@@ -303,7 +407,8 @@ def test_end_to_end(tmp):
     import run_calibration as rc
     ds = _synth_datasets()
     o_load, o_dir, o_disc = crop_nn_dataset.load_roll, rc.CALIB_DIR, rc.discover_image_rolls
-    crop_nn_dataset.load_roll = lambda roll, preset, jv=2, log=print, rebuild=False: ds[roll["id"]]
+    crop_nn_dataset.load_roll = (lambda roll, preset, jv=2, log=print, rebuild=False,
+                                 mono=False: ds[roll["id"]])
     rc.CALIB_DIR = Path(tmp) / "calibrations"
     rc.discover_image_rolls = lambda roll_ids=None: [{"id": "R1"}, {"id": "R2"}]
     o_calib = crop_nn.CALIB_DIR
@@ -320,7 +425,7 @@ def test_end_to_end(tmp):
     try:
         res = json.loads((session / "results.json").read_text())
         agg = res["aggregate"]
-        check("held-out objective beats the 1%-off analytical baseline",
+        check("held-out objective beats the 1%-off baseline",
               agg["objective"] < agg["base_objective"],
               f"{agg['base_objective']:.4f} -> {agg['objective']:.4f}")
         check("held-out median edge error < 0.5% of the dimension",
@@ -390,12 +495,13 @@ def _manager_adopt(session, tmp):
               cfg.CROP_NN_MODEL == "nn_synth"
               and info["stages"]["crop"]["ref"] == "nn_synth", s.describe("default__nn_synth"))
         check("its upstream matches: no warning", info["warnings"] == [], info["warnings"])
-        kinds = [g[0] for g in ui._stage_groups()]
-        i = kinds.index("crop")
-        check("manager lists crop_nn right after crop",
-              kinds[i + 1] == "crop_nn"
-              and ui._stage_groups()[i + 1][1].startswith("3a. crop_nn"),
-              [g[1][:14] for g in ui._stage_groups()])
+        groups = ui._stage_groups()
+        lbl = {g[0]: g[1] for g in groups}
+        check("manager numbers crop_nn as the crop stage (3.); the retired "
+              "analytical crop kind is listed as history",
+              lbl.get("crop_nn", "").startswith("3. crop_nn")
+              and lbl.get("crop", "").startswith("✕ crop"),
+              [g[1][:20] for g in groups])
     finally:
         crop_nn.STAGE_DIR = o_stage
         QtWidgets.QInputDialog.getText = o_get

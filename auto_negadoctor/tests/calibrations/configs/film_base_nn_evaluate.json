@@ -1,9 +1,10 @@
 {
   "kind": "film_base_nn",
   "rolls": [],
-  "comment": "Score the adopted NN film base (or, with model empty, the analytical film base) on the selected rolls \u2014 e.g. a new roll it never saw.",
+  "comment": "Score a NN film base on the selected rolls \u2014 e.g. a new roll it never saw: `model` names one; empty = the base preset's own film-base model.",
   "fit": {
     "method": "evaluate",
-    "model": "nn_base_01Dec2026"
+    "model": "",
+    "base_preset": "chain_05Dec2026b"
   }
 }

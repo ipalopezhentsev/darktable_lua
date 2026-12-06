@@ -1,0 +1,41 @@
+{
+  "_meta": {
+    "stage": "film_base",
+    "session": "2026-12-05_003021_film_base_nn_02",
+    "created": "2026-12-05T00:23:35",
+    "rolls": [
+      "2209-3",
+      "2305-1",
+      "2306-07-1",
+      "2308-10-1",
+      "2404-06-1",
+      "2406-07-1",
+      "2410-1",
+      "2506-1",
+      "2510-11-1",
+      "2511-12-1",
+      "2512-2601-1"
+    ],
+    "objective": 0.0005999999999999998,
+    "fitted": [
+      "FILM_BASE_NN_MODEL"
+    ],
+    "kind": "film_base_nn",
+    "comment": "Retrain the NN pipeline on every ground-truth roll: vignette check (re-fit only if a roll is rejected) -> NN film base -> NN crop -> the B&W rolls' mono crop (skipped without B&W crop ground truth) -> direct NN inversion (+ its B&W prior), each step on the preset the step before produced, adopted when it wins its held-out verdict. \u2014 retrain chain 05Dec2026, step 2 (film_base) on chain_05Dec2026_1_vignette",
+    "base_preset": "chain_05Dec2026_1_vignette",
+    "upstream": {
+      "vignette": {
+        "name": "vignette_05Dec2026",
+        "digest": "3eb0b45ab56fafad"
+      }
+    },
+    "model_dir": "model",
+    "model_field": "FILM_BASE_NN_MODEL",
+    "adopted": "2026-12-05T00:38:13",
+    "model": "nn_base_05Dec2026/ (copied from 2026-12-05_003021_film_base_nn_02/model)",
+    "verdict_override": "Adopted by the USER's decision (2026-12-05) despite the session's DO NOT ADOPT: held out it beat the previous model (nn_base_01Dec2026, scored in-sample) on 7/8 rolls (median 0.0037 -> 0.0029 D); the one miss is 2510-11-1 at 0.0206 D vs the 0.02 D tolerance (previous model 0.0184), a roll whose base the user re-set by hand (DSC_0002) after the previous model was trained. Needed because the re-fitted vignette (vignette_05Dec2026, for roll 2209-3) left the previous model on an upstream it wasn't trained on."
+  },
+  "nn": {
+    "FILM_BASE_NN_MODEL": "nn_base_05Dec2026"
+  }
+}

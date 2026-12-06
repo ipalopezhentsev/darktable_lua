@@ -1,7 +1,11 @@
 # 09 — Direct NN inversion (params straight from the negative)
 
-Status: implemented 2026-11-30. Additive: selected per preset by the inversion
-stage (`INVERSION_NN_MODEL`); "" = the analytical inversion, unchanged.
+Status: implemented 2026-11-30, selected per preset by the inversion stage
+(`INVERSION_NN_MODEL`). Additive at first ("" = the analytical inversion); since
+2026-12-05 the ONLY inversion — the analytical one was deleted, and a preset
+without a model fails the roll.
+
+**Update 2026-12-05: superseded models + presets deleted.** `nn_direct_30Nov2026` and `nn_direct_01Dec2026` were deleted with every older preset (git history has them); the model in use is `nn_direct_05Dec2026` (preset `chain_05Dec2026`). The names below are the record. See auto_negadoctor/CLAUDE.md "Slimmed to the newest models". **Update 2026-12-06:** retrain chain 05Dec2026b replaced the model with `nn_direct_05Dec2026b` (preset `chain_05Dec2026b`): trained with the first Kodak Vision 250D roll 2305-1 among Kodak Gold 200 rolls, it lost 0/5 held out and was adopted by the user's decision; its B&W prior (4 rolls) won 3/4. `nn_direct_05Dec2026` was deleted. Why one Vision roll hurts the Gold rolls (and what a stock label does): auto_negadoctor/CLAUDE.md "Retrain chain 05Dec2026b".
 
 ## What the user asked for
 

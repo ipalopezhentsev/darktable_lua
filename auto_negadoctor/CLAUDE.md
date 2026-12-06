@@ -90,16 +90,19 @@
 4. Lua calls `auto_negadoctor.py` via the repo's uv venv interpreter
    (`dt_utils.python_command`). Python does
    the WHOLE analysis in one pass — no darktable round-trip. **The per-frame
-   analytical stages run FRAME-PARALLEL** (`_map_frames`): vignette
-   accumulation, stage A (film-base search), stage B1 (crop/percentiles/wb),
-   and stage B2 (print tune) each fan out over `_proc_workers(n)` threads
-   (default `min(cpu, 8)`, override `NEGA_PROC_WORKERS`); the serial reductions
-   between them (global film base, roll-median wb) are cheap. **The per-frame
-   work is MEMORY-BANDWIDTH bound** (each frame streams several full-frame
-   float64 buffers — the prior-wb render, crop scan, patch searches), so
-   throughput plateaus ~8 threads and more workers just thrash the memory bus
-   (measured 20-core knee: 8w≈20s, 16w≈24s WORSE, 20w≈19s; CPU sits ~40% because
-   cores stall on RAM, not for lack of work). float32 was rejected: only ~1.2x
+   stages run FRAME-PARALLEL** (`_map_frames`): the vignette decode, stage A
+   (the NN film base's frame pixels), stage B1a (the NN crop's edge profiles),
+   B1b (Dmin + the B&W neutral fit) and B2 (the direct NN inversion) each fan
+   out over `_proc_workers(n)` threads (default `min(cpu, 8)`, override
+   `NEGA_PROC_WORKERS`); the serial reductions between them (vignette fit, the
+   roll's film base, the crop's roll decision, the roll context) are cheap.
+   Measured 2026-12-05 (37 frames, 8 workers, warm cache): ~16–17 s a roll —
+   decode 0.09, film-base pixels 0.10, crop 0.23–0.25 s/frame (incl. the film
+   base's roll prediction), Dmin + inversion ~0.01 (= the `_PROG_W_*` progress
+   weights). **The per-frame work is MEMORY-BANDWIDTH bound**, so throughput
+   plateaus ~8 threads and more workers just thrash the memory bus (measured
+   2026-06 on the since-removed analytical pipeline, 20-core knee: 8w≈20s,
+   16w≈24s WORSE, 20w≈19s; CPU sits ~40% because cores stall on RAM). float32 was rejected: only ~1.2x
    and it changed 20/37 frames' params. Real further speedup needs FEWER
    full-frame passes, not more cores. Worker threads are
    NAMED with `nega_model._POOL_PREFIX`, so the per-pixel render parallelism
@@ -148,101 +151,44 @@
      corner falloff ~30% (the user's hand value is stronger — 0.751/0.097/
      0.5 ON TOP of lensfun — they may over-correct visually; informational
      comparison in test_calibration).
-   - per frame: find the lightest uniform orange window = local film-base
-     candidate. The search runs on the **FULL UNCROPPED frame** (NO border/crop
-     gate; it is UPSTREAM of the crop, which needs the resulting Dmin) — the
-     base is the lightest orange patch anywhere, usually the
-     unexposed rebate OUTSIDE the content crop; the white-clip (stray backlight)
-     + R/G-ratio + min-luma + uniformity guards are what exclude holder/holes.
-     **Density-relative (2026-11-30):** the largest-rectangle search runs only
-     over base-like pixels within `BASE_REL_DENSITY_TOL` (0.1 D) of the frame's
-     brightest base-like level (taken over `BASE_AREA_MIN_FRAC` of the frame, so
-     a speck can't set it). Before, a big uniform orange SCENE area out-sized a
-     narrow rebate: roll 2410-2503-1 got an overcast-sky base from DSC_0029
-     (0.67 D off) instead of DSC_0010's left rebate (sky rect 6.3% of the frame
-     at luma 0.15 vs a 2.7% rebate at 0.55). Global base on the 4 fixture rolls
-     unchanged; the new roll now lands within 0.002 D of the user's hand-set
-     base. The candidate also carries `excl_rect` = the largest rect of the
-     UNCUT mask, which stays the neutral-patch search's exclusion zone (moving
-     that zone to the smaller cut rect shifted wb_high on no-rebate frames —
-     roll 2511-12-1 DSC_0009 +0.059 EMD). Guarded by `tests/test_film_base.py`.
-     Hence `BORDER_*` constants are NOT inversion params: `BORDER_DARK_THR`/
-     `BORDER_PAD_FRAC` only feed `detect_dark_border`'s **vignette** mask now,
-     and `BORDER_MAX_FRAC` is a **crop** cap (`_crop_decide`).
-   - roll-wide: physical lightness = mean(rgb)/exposure_factor where
-     `factor = shutter_s * iso / aperture²`; the lightest wins as the GLOBAL
-     film base; each frame gets `Dmin = winner_rgb * factor_frame/factor_winner`
-   - per frame: **content crop rectangle** (`detect_content_crop`) — the
-     holder is a RECTANGULAR frame around the film frame, so the analysis
-     area is the largest inscribed rectangle containing only film, and
-     EVERYTHING inside it counts; NO per-pixel masks (user decision after
-     auditing earlier pixel-mask approaches, which first flattened prints
-     by letting holder junk dominate the dense percentiles, then ate
-     edge-adjacent scene shadows). A scan line is junk when it carries
-     holder-dark pixels, bright leak (nothing ON film is lighter than the
-     unexposed base — catches light leaking past the holder, e.g. the
-     no-dark-pixels 15px top band the user cropped on DSC_0001), or is
-     mostly FILM REBATE (base-like in ALL channels — max-channel density <
-     CROP_REBATE_MARGIN_D; deep scene shadows stay denser in at least one
-     channel), or holder-edge SHADOW (line mean luma < CROP_SHADOW_REL of
-     the interior reference — the penumbra ramp is too bright for the
-     absolute dark threshold). Shadow is validated per edge: a run
-     terminating within CROP_SHADOW_MAX_PX is real penumbra (full credit);
-     a band continuing deeper is DENSE SCENE (bright sky is dark in
-     negative space) and only the CROP_SHADOW_CORE_PX penumbra core counts.
-     Junk must form an EDGE-ANCHORED run (CROP_GAP_TOL): detached interior
-     base-like lines are scene. A rebate-extended trim is only valid if the
-     base-like band TERMINATES within CROP_REBATE_TERM_WINDOW lines —
-     unexposed dark scene at the frame edge is base-like too but continues
-     indefinitely (DSC_0021's museum ceiling) — AND the band is NARROWER than
-     CROP_REBATE_MAX_FRAC (real rebate is a thin strip ≤58px; bright SCENE
-     content — sky/snow/highlights — is base-like too, in DIFFUSE bands
-     hundreds of px deep, and its base-like fraction 0.15-0.34 OVERLAPS legit
-     rebate's 0.3-0.55 so the line threshold can't separate them, but the
-     width can). NOTE: do NOT use a film aspect-ratio (3:2) constraint —
-     future rolls won't all be 36x24 (user). Roll 2510-11-1 (2026-06-13)
-     drove three over-trim modes, all fixed without touching old-roll
-     containment: (1) bright-scene "rebate" rode 99-288px into content →
-     CROP_REBATE_MAX_FRAC width cap (0.04); (2) gently-darker top scene formed
-     77-80px "shadow" runs that got full credit → CROP_SHADOW_MAX_FRAC
-     0.04→0.030 (0.025 breaks old-roll containment, the floor); (3) bright sky
-     with ~4% specular "leak" pixels/line let the gap-tolerant hard run ride
-     276px → CROP_JUNK_LINE_FRAC 0.04→0.05. After: new-roll sum|over-trim|
-     1197→77px, max 276→18; a ~8-15px rebate sliver remains under-trimmed on 4
-     gradient edges (DSC_0014 R/B, 0035 B, 0040 R/T) where true rebate merges
-     into adjacent bright scene — within the picker's ≤2% (P_LOW) junk
-     robustness, far better than the prior scene-eating over-trims.
-     **WIDE deliberate-rebate path (2026-06-19):** when the user scrolls film in
-     the holder to scan extra rebate, the unexposed rebate band can fill ~HALF a
-     frame — far past CROP_REBATE_MAX_FRAC (and past BORDER_MAX_FRAC), so the
-     conservative path leaves it INSIDE the content (real failure: roll 2511-12-1
-     DSC_0002, left ~41% rebate kept). A separate wide tier trims it, gated so it
-     NEVER eats ordinary scene: in a negative, lots of smooth daytime scene
-     (sky/ground/walls) also inverts to light orange and matches the base by
-     hue+density+texture, so per-pixel signatures alone caused ~13 catastrophic
-     false-positive over-trims across the 4 rolls (whole daytime frames trimmed to
-     a sliver — they pass containment because they over-trim INWARD, which that
-     gate doesn't catch). The decisive guard is **band-mean hue**: a real rebate
-     band IS the film base so its WHOLE-BAND mean color matches base chromaticity
-     to ~0.002, while a scene band that speckles the per-pixel mask still averages
-     0.012-0.044 off-base. Five `CROP_REBATE_WIDE_*`/`_HUE_*` constants: per-pixel
-     mask = tight hue (HUE_TOL 0.03) + low density (WIDE_MAX_D 0.35, looser than
-     base_like so vignette-darkened near-holder rebate still counts) + brighter
-     than holder; columns must be SOLID (WIDE_LINE_FRAC 0.5); the contiguous
-     edge-anchored run (skip leading holder, do NOT bridge through the dark scene
-     that follows) must TERMINATE before WIDE_FRAC (0.55) AND its band mean must
-     be within BAND_HUE_TOL (0.008) of base. Result: 0 changes on the two daytime
-     rolls, only DSC_0002 fixed (left→956, contained) + two small contained rebate
-     slivers on 2506-1. The wide cap is INDEPENDENT of BORDER_MAX_FRAC so ordinary
-     edges keep their tight 0.1 conservative trim. `_crop_fields` now also carries
-     `hue_dev`, `base_hue` and per-line `col_rgb`/`row_rgb` (the band-mean source).
+   - **roll-wide film base = the NN film base** (`FILM_BASE_NN_MODEL`, see "NN
+     film base (spec 10)"): every frame's brightest pixels — on the FULL
+     UNCROPPED, vignette-corrected frame, exposure-normalized; the base usually
+     sits in the unexposed rebate / divider strip OUTSIDE the content crop — are
+     pooled into colour cells and the model picks the base COLOUR. The frame
+     carrying most of it is the winner; each frame gets `Dmin = winner_rgb *
+     factor_frame/factor_winner` (`factor = shutter_s * iso / aperture²`). A user
+     override (debug UI) replaces it. No model named (and no override), or a model
+     that fails, FAILS the roll.
+   - per frame **content crop = the NN crop** (`CROP_NN_MODEL`, B&W:
+     `CROP_NN_MODEL_BW`; see "NN crop stage (spec 08)"). The holder is a
+     RECTANGULAR frame around the film frame, so the crop is a rectangle and
+     EVERYTHING inside it counts — NO per-pixel masks (user decision after
+     auditing pixel-mask approaches that first flattened prints, then ate
+     edge-adjacent scene shadows). Decided per ROLL (`crop_nn.decide_roll`) with
+     the model's own wide-rebate check + roll guards. Do NOT use a film
+     aspect-ratio (3:2) constraint — future rolls won't all be 36x24 (user). No
+     model that applies FAILS the roll.
+   - **Removed 2026-12-04** (user: "delete"): the analytical film-base search
+     (`find_film_base_candidate` / `choose_global_base` / `find_bw_film_base`;
+     constants `BASE_*`, `CLIP_FRAC_MAX`, `BW_BASE_PCT`) and the analytical content
+     crop (`detect_content_crop` = `_crop_fields` + `_crop_decide`; `CROP_*`,
+     `HOLDER_LUMA_THR`). Git history has them and their tuning record (the
+     density-relative base search for roll 2410-2503-1; the rebate / shadow /
+     leak line classes for roll 2510-11-1; the wide deliberate-rebate tier for
+     2511-12-1 DSC_0002, whose band-mean-hue rule lives on in
+     `crop_nn.wide_rebate`). The removed constant names are `tuning.RETIRED`:
+     dropped on load, so old presets, NN models' frozen base copies and recorded
+     sessions still load. `BORDER_MAX_FRAC` (the holder-border cap of
+     `detect_dark_border`, now only the vignette's holder mask) moved from the
+     crop stage to the vignette stage (`tuning.MOVED`, default 0.08).
      **HARD RULE (user, 2026-06-12): the detected crop must NEVER extend
-     outside the user's hand-drawn crop annotations** — gated by
-     check_crop_containment() in run_quality_tests against the
-     2026-06-12_crop_roll fixtures (15 frames, third annotation round;
-     current detector: 0 violations, over-trim medians 0/+12/+1/+1 px per
-     edge, worst +37px). The film-base SEARCH is separate and may
-     legitimately sample the rejected ring (base lives in gaps/rebate).
+     outside the user's hand-drawn crop annotations.** The NN crop serves it
+     through its containment weight (W = 5: leaving holder in costs 5x cutting
+     the same area of picture → the margin is the 0.833 quantile); the crop_nn
+     trainer reports containment violations and `check_crop_containment()` in
+     run_quality_tests gates the fixture rolls. The film base may legitimately
+     sit in the rejected ring (base lives in gaps/rebate).
      **Annotation fixtures are ROLL-SCOPED BY DIRECTORY** (stems collide across
      rolls — every roll has a DSC_0013): each roll lives in its own
      `tests/fixtures/rolls/<roll_id>/` folder holding its images
@@ -251,73 +197,23 @@
      folder name). Reference roll = `2512-2601-1`; second roll = `2510-11-1`
      (crop-correction fixtures, dormant until that roll's TIFFs are repopulated
      into its folder).
-   - per frame: picker percentiles over everything inside the crop (P_LOW=2.0
-     keeps the dense anchor robust to junk slivers), D_max from them, offset =
-     `OFFSET_DEFAULT` (a preset constant, NOT per-frame auto — the auto formula
-     degenerates to ~0 on uncropped scans where the lightest area is the film
-     base; but a legitimate CALIBRATION target, either sign). NOTE: offset is the
-     ONLY route wb_low (shadows) reaches the image
-     (`offset_c = wb_high·offset·wb_low`), so sign(offset) = the shadows cast
-     direction and |offset| its strength — see the shadows-wheel offset-sign flip
-     in the Debug UI section and the `OFFSET_DEFAULT` doc in `tuning.py`. Then
-     render ONE preview with the prior wb (close to the final rendition, so the
-     print-luma bands fall on real shadows/highlights).
-   - per frame **wb — region-cast + gentle neutralization** (2026-06-13 GT
-     tuning; replaced the old taste-prior blend): the user's wheel picks are a
-     per-frame neutralization of the scene's color cast, but consistently
-     MILDER than full gray-world (e.g. the tungsten-lit DSC_0002 inverts warm
-     and the user only cools it partway — wb_low is the INVERSE-of-cast gain).
-     `estimate_region_wb()` reads the cast as the mean NEGATIVE-space color of a
-     dark/bright print-luma band (robust gray-world — most frames have NO clean
-     neutral grey window, so the old single-window shadow search collapsed to a
-     near-constant over-warm value), neutralizes via darktable's exact picker
-     formula, then `desaturate_wb()` pulls it toward neutral by WB_LOW_DESAT
-     (0.45). **wb_low** uses this region estimate; **wb_high** prefers the
-     reliable light-neutral PATCH (`find_neutral_patch`) and falls back to the
-     bright-region estimate only when no clean patch exists (tungsten frames).
-     No more roll-prior blend (the patch wb_high already lands near the GT
-     median; for wb_low the old prior over-suppressed G/B). wb's INTENSITY
-     (spread) is a tonal lever handled jointly downstream (see print tune).
-     gamma = PRINT_GAMMA (**5.0 since spec 04**, was 6.1). 6.1 was the GT *param*
-     median, but spec 04 tunes the RENDERED PICTURE not the params: rendering the
-     GT annotations and minimizing the histogram (luma-EMD) distance to the
-     algorithm's render over ALL annotated rolls puts the joint minimum near 5.0
-     (the steep 6.1 curve, under the near-clip highlight pin, crushed midtones
-     DARKER than the GT picture — median signed luma +0.084 too dark on roll
-     2510-11-1). With 4 rolls the aggregate optimum drifted to ~5.5 but
-     5.0–5.75 are within run-to-run noise on total EMD; 5.0 is kept because it
-     best serves the worst-case dark roll 2510-11-1. The
-     param-gate gamma delta gets WORSE by design (we optimize the picture, the
-     param proxy is non-unique — the user reaches the same brighter picture via
-     low exposure + strongly POSITIVE black + high gamma). Per-frame GT gamma
-     4.55–7.8 is irreducible aesthetic intent — fog→soft/low, forest→punch/high —
-     NOT image-derivable (a vision-LLM scene layer was tried and REMOVED
-     2026-11-29 — see "AI / LLM layer — removed" below). Re-derive
-     PRINT_GAMMA with `tests/calibrate_histogram_match.py` if the rolls/export
-     change. P_LOW=2.0: the user's crop
-     annotation proved the densest 0.5-2% were edge junk, so the dense-side
-     anchor uses a junk-robust percentile.
-   - per frame: black + exposure via `tune_print_params()`, the user's process
-     (2026-06-13): **push brightness to the CLIP BOUNDARY — "as bright as
-     possible without the highlights clipping" — which auto-preserves MOOD with
-     no scene labels.** Each iteration exposure pins the content P99.9 to
-     PRINT_HI_CEIL (**0.97 since spec-04 pass 2** — the high-res histogram metric
-     showed 0.99 over-pushed the top toward white vs the GT; see the convergence
-     TODO); when exposure SATURATES at its range
-     end and the highlight is still off the ceiling, BLACK takes over to keep
-     brightening (a less-negative black lifts the whole curve on dense snow/sky
-     once exposure can't go higher — without this, snow/sky came out far too
-     dark, P99.5~0.5, exposure maxed while black stayed too negative). A final
-     guard backs exposure off until the hard-clip fraction ≤ PRINT_CLIP_BUDGET
-     (0.3%). Bright scenes use the headroom → bright; genuinely dark scenes
-     (museum) clip early → stay dark (verified: DSC_0021 midtone 0.01 vs snow
-     0.6+). Clip-free on all 37 (rendering the GT params also clips ~0%).
-     **NO HARD CLIPPING is the binding constraint and the param gate does NOT
-     measure it** — an earlier 0.95-highlight-target / shadow-point-anchor tuner
-     matched the param gate better but blew out 3-60% of pixels (the user
-     reported it unusable on re-export); a fixed low 0.86 ceiling was clip-safe
-     but left snow/sky too dark. Clipping is gated separately
-     (`check_no_clipping`).
+   - per frame **inversion = the direct NN** (`INVERSION_NN_MODEL`, see "Direct
+     NN inversion (spec 09)"): after B1b (each frame's Dmin; B&W: its neutral
+     fit) the roll context is computed, and in B2 the model sets all 8 params
+     from the negative inside the crop + Dmin. No model named — or a B&W roll
+     whose model has no `prior_bw` — FAILS the roll, saying why.
+     **The analytical inversion was REMOVED 2026-12-05** (user: delete the last
+     analytical stage): the picker percentiles (`P_LOW` / `P_HIGH`),
+     `OFFSET_DEFAULT` / `DMAX_DEFAULT`, the region-cast wb (`estimate_region_wb`
+     + `desaturate_wb`, `find_neutral_patch` for wb_high), `PRINT_GAMMA` and the
+     clip-boundary print tune (`tune_print_params`, `PRINT_HI_CEIL`); their
+     constants are `tuning.RETIRED`. Git history has the code and its tuning
+     record. The lessons that still hold: the ground truth is the rendered
+     PICTURE (histogram EMD), not the params (non-unique: exposure ↔ black ↔
+     gamma); NO HARD CLIPPING is a separate constraint a param match doesn't
+     measure (`CLIP_BUDGET` 0.3% still constrains the direct trainer and the
+     debug UI's Brighter/Darker); per-frame gamma / black / exposure is largely
+     taste the pixels can't predict.
    - emits `negadoctor_results.txt` with a ready 152-char hex params blob
      per frame (`OK|stem|params=<hex>`; `DETAIL|…` lines are for humans)
 5. Lua writes per frame: a **lens-module entry** (modversion 10) carrying
@@ -373,17 +269,14 @@ TIFFs are these sRGB exports, so the analysis now decodes them — old
 baselines/GT were captured on the un-color-managed (sRGB-as-linear) data and
 must be regenerated.
 
-### D_max is a preset constant (not per-frame auto-derived)
+### D_max (history)
 
-`DMAX_DEFAULT` (darktable negadoctor `init()` default 2.046; this roll's
-calibrated value 1.7218) — not auto-derived per frame. We previously auto-derived
-it via `apply_auto_Dmax`'s formula but fed it the P_LOW percentile over the whole
-content crop (vs darktable's picker, which takes the MIN of the small densest
-region you drag over), producing a fabricated ~0.7 that skewed everything
-downstream (all of offset/wb/black/exposure divide by D_max). It's a preset
-constant now, a legitimate calibration target (like `OFFSET_DEFAULT`), AND
-hand-adjustable/annotatable per frame in the debug UI (key 0, in `PRINT_PARAMS`).
-`compute_dmax` is retained for the forward-model tests only.
+Until 2026-12-05 the analytical inversion used a preset constant `DMAX_DEFAULT`
+(darktable's `init()` default 2.046) instead of deriving D_max per frame (an
+auto formula fed a content percentile fabricated ~0.7 and skewed everything
+downstream — every picker divides by D_max). The direct NN sets D_max per
+frame; it stays hand-adjustable/annotatable in the debug UI (key 0, in
+`PRINT_PARAMS`). `nm.compute_dmax` is retained for the forward-model tests only.
 
 ### negadoctor params blob (modversion 2, 76 bytes LE, plain hex)
 
@@ -395,50 +288,202 @@ transcriptions from darktable `src/iop/negadoctor.c`; the forward model uses
 `log10(pix/Dmin)` (sign matters — it makes apply_auto_black/exposure
 self-consistent: lightest area prints at 0.1 pre-gamma, densest at 0.96).
 
-### Black & white film (2026-07-02)
+### Black & white film (2026-07-02; NN chain 2026-12-02; per-frame neutral 2026-12-03)
 
 B&W negatives are supported via a runtime **mode** `bw_mode` ∈ `auto`/`on`/`off`
 (NOT a Tuning/preset field — it's a structural mode, so it's threaded alongside
-`cfg`: `process_roll(..., bw_mode=)` → `process_roll_prefix` → the stage closures;
-the presets + calibration registry are untouched). **The DSLR always exports
-3-channel RGB (the film is B&W, the sensor is colour), so channel count can NOT
-tell B&W from colour** — a colour negative is identified by its strongly-ORANGE
-film base, a B&W one never has one. So `auto` (default) searches the orange base
-first and, only if **no frame yields one** (exactly the colour-path failure that
-used to leave every frame `ERR|…|no film-base candidate`), RE-searches for a B&W
-base (reusing the cached decodes) and marks the roll B&W. `on` forces B&W, `off`
-never falls back. CLI `--bw-mode auto|on|off` (auto_negadoctor.py + forwarded to
-debug_ui.py); the debug UI's **Adjust → Film type** submenu (run mode only)
-re-runs the analysis under a forced mode (clears the per-preset cache, reuses the
-preset re-analysis plumbing). `roll["bw"]` + each session's `"bw"` record the
-decision.
+`cfg`: `process_roll(..., bw_mode=)` → `process_roll_prefix` → the stage closures).
+**The DSLR always exports 3-channel RGB (the film is B&W, the sensor is colour), so
+channel count can NOT tell B&W from colour.** CLI `--bw-mode auto|on|off`
+(auto_negadoctor.py + forwarded to debug_ui.py); the debug UI's **Adjust → Film
+type** submenu (run mode only) re-runs the analysis under a forced mode.
+`roll["bw"]` + each session's `"bw"` record the decision, `"film_type"` how it was
+made.
+
+**Detection (`auto`, since 2026-12-02) — `film_base_nn.film_type`, no model and no
+analytical search involved:** a colour negative's orange mask tints EVERY bright
+pixel, a B&W one is grey (or one faint scan tint). The mass-weighted median
+log10(R/G) of the roll's bright colour cells (`roll_cells` over every frame's
+`frame_pixels`, the NN film base's own input) is +0.27…+0.35 on all 8 colour GT
+rolls and 0.000 on the B&W roll 2306-07-1 (bluish July scan ~+0.01); threshold
+`BW_RG_MAX` 0.15. The brightest 1% alone is NOT safe (2512-2601-1's is neutral
+light leak). When the detection can't run (too few pixels) the roll counts as
+colour. (Before 2026-12-02 B&W was "no orange base on any frame" — the analytical
+orange search, removed 2026-12-04; until then it was the fallback here.) Colour
+rolls: byte-identical params vs before on 4 GT rolls (NN preset) + 1 (analytical
+default).
 
 What differs for B&W (`bw=True`, resolved from `prep["bw"]`):
-- **Film base = `find_bw_film_base`, NOT the orange-rectangle search.** A B&W scan
-  carries ONE uniform base tint (typically a cool BLUISH grey — film base + scan
-  illuminant; measured chroma ~0.21 over the WHOLE frame, so a "neutral grey"
-  chroma guard is wrong), and the clear base is simply its point of MINIMUM
-  density = MAX transmission = the **brightest** region (`BW_BASE_PCT`=99th
-  percentile of the holder-masked luma; the thin edge rebate is vignette-darkened
-  and unreliable — verified on the real roll: rebate lip ~0.1 luma vs scene
-  highlight 0.37). Dmin is the **actual tinted** colour of those brightest pixels
-  (e.g. `[0.43,0.42,0.53]`), so dividing the negative by it removes the cast.
-- **wb forced neutral** `[1,1,1]` (the region/patch wb searches are skipped) and
-  **`film_stock=0`** (darktable's "black and white film"; hides the wb wheels).
-  Neutral wb ÷ tinted Dmin ⇒ a **neutral grey** print (verified: rendered mean
-  channel spread <1/255 on the real roll).
-- **crop wide-rebate HUE path disabled** (`_crop_decide(..., bw=True)` zeroes
-  `rebate_hue`): every pixel is near-neutral so hue can't tell rebate from bright
-  scene; the conservative density/luma trim still runs.
-- vignette / global-base / exposure-comp / percentiles / print tune are all
-  channel-agnostic and unchanged.
+- **Film base = the NN film base in its B&W mode** (`predict_cells(bw=True)`: the
+  learned per-channel bias applied as its MEAN only — the colour rolls' residual
+  must not tint a grey base). On 2306-07-1 the colour-trained model landed
+  0.007 D from the user's hand-set base (a thin left divider strip, DSC_0004
+  override); the removed grey search (the brightest region) was 0.059 D off.
+  No model: the roll fails, like colour. NOTE for B&W the base never changes the final
+  picture: under the B&W stock a different Dmin is exactly a different offset,
+  which black + exposure absorb — it only anchors the crop / tone inputs.
+- **Every frame is NEUTRALIZED from its own pixels (2026-12-03).** The scan
+  tint varies FRAME TO FRAME (camera auto-WB jitter): on roll 2306-07-1 the
+  frames' own neutral axes differed by up to 0.024 D, so one roll-wide Dmin
+  printed some frames sepia (up to +12/255 R−B) and others grey — the user saw
+  it. B&W content is neutral, so stage B1 fits each channel's density against the
+  channel mean over the frame's crop (`nm.bw_neutral_fit`: D_c = a_c + k_c·D̄,
+  sum(a)=0, mean(k)=1, slopes clamped 0.95–1.05, a flat frame < 0.3 D keeps k=1)
+  and `nm.bw_neutralize` puts the offsets into THAT frame's Dmin and the slopes
+  into its wb (wb_high ~ 1/k, wb_low ~ k so offset_c stays equal on every
+  channel; the brightness doesn't move). Recorded as `bw_neutral` {offset_d,
+  slope} in the session. Approved looks of 2306-07-1: worst per-frame cast 12.5 →
+  0.6/255 (2308-10-1: 2.8 → 1.3), mean luma within 1/255. What remains is
+  per-PIXEL colour grain (~3–4/255 median chroma, scan noise) — negadoctor can't
+  desaturate; only a later module (monochrome / colour calibration grey) could.
+- **Film stock is ADAPTIVE (`nm.bw_film_stock`, user's choice 2026-12-02), per
+  roll.** darktable's negadoctor `commit_params` copies **`Dmin[0]` to every
+  channel for `film_stock=0`** ("ensure we use a monochrome Dmin for B&W film"),
+  so the B&W stock can NOT carry a frame's per-channel offsets (the 2026-07
+  "tinted Dmin removes the cast" held only in our renderer, which ignored
+  film_stock until 2026-12-02). After B1: when EVERY frame's neutralized Dmin is
+  within `BW_TINT_MAX_D` (0.002 D — 0.01 D is a visible ~7/255 cast) of grey →
+  `film_stock=0` + grey Dmins (geometric mean); else `film_stock=1` with the
+  per-channel Dmins (both rolls of 2026-12-03 are bluish → 1). The wb (slopes)
+  applies in both stocks — darktable keeps wb in the B&W stock ("to apply sepia
+  or warm tone look"). `nm.effective_dmin` gives the Dmin darktable divides by;
+  `render_negadoctor` and `nega_torch.params_to_tensors` use it, so previews / GT
+  renders / training match darktable.
+- **Stored sessions are migrated on load** (`an.neutralize_bw_frames`, called by
+  the debug UI's `load_session` after `_relocate_negatives`): a B&W frame without
+  a `bw_neutral` record (saved before 2026-12-03 — e.g. the two B&W GT rolls) gets
+  its per-frame Dmin + wb from its pixels IN MEMORY (files untouched until the
+  user saves; apply-from-folder writes the neutral version). Tone edits are
+  kept. `an.bw_neutral_params(params, lin, border)` is the shared helper (also
+  used for the B&W GT pictures in the direct-NN dataset).
+- **Debug UI on a B&W frame (2026-12-03, user: "no colour on B&W"):** the shared
+  histogram draws ONE grey luma curve and the pipette reads `L` (base hook
+  `_histogram_mono()`); the colour wheels + R/G/B wb sliders are hidden (a note
+  says why); the item table drops the wb rows and the highlight-patch row; keys
+  2/3 select nothing; the header reads `B&W · …`. `_corrected_params` IGNORES wb
+  overrides on B&W (e.g. rebuilt from an older applied XMP) and a film-base pick /
+  global-base preview moves only the Dmin LEVEL (`_bw_level`) — a raw rect
+  colour would re-tint the frame. The clip spikes / meter stay red/blue (warnings,
+  not image colour).
+- **Crop:** the NN crop runs on B&W only with a **MONO** model (`crop_nn`
+  `mono=1`: profiles on the frame's channel mean vs the base's — a colour model
+  reads a grey base as "rebate everywhere" and its max/min-channel density cues
+  shift with colour). Stage field `CROP_NN_MODEL_BW` names it ("" =
+  `CROP_NN_MODEL` when that is mono); with no mono model — or a colour one named
+  there — a B&W roll fails (`an.crop_model_for` says why).
+- **Inversion:** the direct NN has a B&W mode (`DirectModel.predict(bw=True,
+  bw_wb=…)`: the frame's neutralizing wb inside `decode` so black + exposure are
+  solved for it, the frame's neutralized Dmin + the roll's stock, the PRIOR alone
+  — the network's colour inputs don't exist on B&W — adapted per frame by the
+  anchored tone). It needs the model's **`prior_bw`**
+  (`nn_direct.fit_bw_prior`, closed form): the COLOUR prior printed B&W +0.058
+  luma brighter than the look accepted on 2306-07-1. Without one the roll FAILS
+  (until 2026-12-05 the analytical B&W inversion — neutral per-frame wb + print
+  tune — ran instead).
+- **B&W ground truth (2026-12-03, user):** rolls **2306-07-1** (34 frames) and
+  **2308-10-1** (38), reviewed crop + film base + look (`gt_session.json`); their
+  stored params predate the per-frame neutralization (migrated on load). Third
+  roll **2209-3** (2026-12-05, 37 frames, every one edited; D750 + a manual 55mm
+  Nikkor at f/8, so the EXIF lens is "Manual Lens No CPU"; film-base override
+  on frame 0013). Its bottom edge crops deeper than the other B&W rolls (median
+  8.2% vs ~6.6%). The default vignette constants REJECTED it ("profile not
+  vignette-like"), hence the re-fit `vignette_05Dec2026` (all 11 rolls accepted;
+  the colour rolls' corner falloff moved < 1%).
+  - **Direct trainer:** `nn_direct_dataset` builds B&W rolls too (DATASET_VERSION
+    3): GT params neutralized per frame over the scoring crop, plus `gt_anchors` /
+    `gt_samples` under the GT's OWN Dmin, so `fit_bw_prior` reproduces the user's
+    print levels at each frame's own thin / dense ends whatever Dmin production
+    lands on. B&W rolls never train the network. `train` scores the B&W prior
+    leave-one-B&W-roll-out vs the base preset's own B&W inversion (`bw_section`;
+    its model's `prior_bw`, else its colour prior in B&W mode — before
+    2026-12-05 the analytical B&W; ≥ 3/4 wins, 0 new clip) and writes `prior_bw` into the final model only when that passes. New
+    method **`bw_prior`** (config `inversion_nn_direct_bw_prior`): an EXISTING
+    model + a B&W prior, colour part untouched; written only on a pass.
+    `nn_direct_dataset.stored_bw(roll)` tells B&W rolls from their stored session.
+  - **First `bw_prior` run** (session `2026-12-04_002216_inversion_nn_direct_03`,
+    model nn_direct_01Dec2026): **DO NOT ADOPT, 1/2** — fitted on 2306-07-1 →
+    2308-10-1 median EMD 0.0444 → 0.0188 (35/38 better); fitted on 2308-10-1 →
+    2306-07-1 0.0166 → 0.0342. The user's edits go the SAME way on both rolls vs
+    the analytical (black up 0.08→0.16 / 0.14→0.32, exposure down, gamma 4.5 →
+    4.65 / 4.9) but much further on 2308-10-1; the analytical baseline is also
+    anchored (both markups started from it). A third B&W roll decides.
+  - **The third roll (retrain chain 05Dec2026, 2026-12-05):** the B&W prior
+    held out on 3 B&W rolls is **2/3** on BOTH upstreams (chain session
+    `2026-12-05_024536_inversion_nn_direct_04`; old upstream, diagnostic
+    `…_025352_inversion_nn_direct_05`): 2209-3 0.0376 → 0.0291, 2308-10-1 0.0490
+    → 0.0150, but 2306-07-1 0.0237 → 0.0343. The 2306-07-1 look stays close to the
+    analytical one, and one prior can't serve both kinds of look. **The user adopted it
+    anyway** (needs 3/3; the mean over the 3 rolls is −29%): `prior_bw` fitted on all
+    3 rolls → `presets/stages/inversion/nn_direct_05Dec2026` (model.json
+    `bw_prior_override` records why) → preset **`chain_05Dec2026`** =
+    `presets/active.txt` since 2026-12-05. **B&W rolls now invert through the
+    NN B&W mode in darktable**; a preset whose direct model has no `prior_bw`
+    fails B&W rolls (the analytical B&W inversion was deleted the same day).
+  - **The fourth roll (1905-1, retrain chain 05Dec2026b):** B&W prior held out on 4 rolls
+    **3/4** — ADOPTED by the verdict (1905-1 0.0506 → 0.0418, 2209-3 0.0250 → 0.0233,
+    2306-07-1 0.0156 → 0.0146; 2308-10-1 0.0187 → 0.0192) → `nn_direct_05Dec2026b` in
+    `chain_05Dec2026b` (darktable's since 2026-12-06). The mono crop retrain with it
+    won 3/4 too (`nn_crop_bw_05Dec2026b`).
+  - **Film base on B&W GT:** NN film base (B&W mode) vs the user's approved bases
+    — level error 0.012 D (2306-07-1) / 0.001 D (2308-10-1); grey search 0.071 /
+    0.030 D.
+  - **Mono crop on B&W GT** (evaluate, session `2026-12-04_002457_crop_nn_07`):
+    objective 3.649 (analytical B&W) → 3.499; median edge error 1.20% → 0.20%,
+    BUT it ate the TOP edge of 6 frames of 2308-10-1 (13–32%: very dense B&W sky
+    reads dark like the holder to a model that only saw colour rolls in grey) and
+    trims slightly too little on most of 2306-07-1 (violations 32/34, small area).
+    → retrained WITH the two B&W rolls (config `crop_nn_cv_nn_base_mono`, session
+    `2026-12-04_011649_crop_nn_08`, 6 rolls leave-one-roll-out): B&W held out
+    2306-07-1 1.432 → 0.612, 2308-10-1 2.217 → 2.051 (the dense-sky top edges
+    still eaten on 7 edges, 16–44%); colour 2506-1 0.634 → 0.505, 2510-11-1 →
+    0.397, 2512-2601-1 → 0.366, but 2511-12-1 0.452 → 2.271 = ONE frame (DSC_0002,
+    the hue-decided wide rebate, which a mono model can't support) → mono stays
+    B&W-only. **Deep-trim guard** (`crop_nn.DEEP_TRIM_GUARD` 0.10; first relative
+    to the analytical crop, since 2026-12-04 to the ROLL'S MEDIAN margin — see
+    "NN crop stage"; source "guard: …", `deep_guard` in trainer records). On the GT it fires on exactly those 7
+    dense-sky edges and on 0 of 1488 colour edges (colour production unchanged,
+    verified) → 2308-10-1 ≈ 2.35 → 0.71 (estimated from per-edge errors).
+    **Installed 2026-12-04** (replacing 2026-12-02's colour-only mono, same user
+    decision): crop stage `nn_crop_01Dec2026_bw_mono04Dec` (= nn_crop_01Dec2026 +
+    `CROP_NN_MODEL_BW` → that session's final model, trained on all 6 rolls) →
+    preset `default_nn_base_nn_crop_bw_mono04Dec_and_nn_direct_inversion` =
+    `presets/active.txt`. In production (in-sample) the two B&W rolls crop at 0.218
+    / 0.244 vs analytical 1.432 / 2.217, no frame worse than 0.009. (That stage
+    preset + preset were deleted 2026-12-05 as superseded; the MODEL folder
+    `presets/stages/crop/nn_crop_01Dec2026_bw_mono04Dec/` stays — `nn_crop_05Dec2026`
+    names it as `CROP_NN_MODEL_BW`.)
+- vignette / global-base / exposure-comp are channel-agnostic and unchanged.
 
-No Lua change was needed: auto is the default, and `film_stock=0` rides in the
-existing hex blob the apply path writes verbatim. Guarded by `tests/test_bw.py`
-(fixture-free, generates tiny synthetic bluish-grey vs orange TIFF rolls end-to-
-end). Also fixed: the debug UI crashed (`IndexError` on `self.images[current_idx]`
-in `_crop_edge_at`/`handle_press_override`) when a click landed on the blank
-canvas of an all-errored (empty) session — now guarded.
+**Installed 2026-12-02 (user's call; superseded 2026-12-04 by the retrain
+above):** the mono crop of session
+`2026-12-02_071643_crop_nn_06` (leave-one-roll-out on the 4 colour crop rolls
+1.9821 vs analytical 2.1692, the colour model 1.4953 — it loses on 2506-1's wide
+rebate, where hue decides) as `CROP_NN_MODEL_BW` in crop stage
+`nn_crop_01Dec2026_bw_mono` (= `nn_crop_01Dec2026` + that field) → preset
+`default_nn_base_nn_crop_bw_mono_and_nn_direct_inversion` = `presets/active.txt`
+(all three deleted 2026-12-05 as superseded). On B&W roll 2306-07-1 (no crop GT) it hugged the frame edges where the
+analytical B&W crop cut into the picture at its 8% cap (37 of 136 edges). The
+inversion stage shows an EXPECTED upstream warning there (the crop stage's values
+changed by the B&W field; colour crops are identical) — the retrain after the B&W
+markup clears it.
+
+**Still analytical for B&W:** nothing (the analytical film base + crop were
+deleted 2026-12-04, the inversion 2026-12-05; `chain_05Dec2026`'s direct model
+carried a `prior_bw`, adopted by the user's decision at 2/3 held-out rolls; `chain_05Dec2026b`'s, since 2026-12-06, won 3/4 with 1905-1). A
+preset whose direct model has no `prior_bw` fails B&W rolls.
+
+No Lua change was needed: `film_stock` rides in the hex blob the apply path
+writes verbatim. Guarded by `tests/test_bw.py` (fixture-free synthetic tinted-B&W
+/ neutral-B&W / orange rolls: detection, adaptive stock, renderer `Dmin[0]`),
+`test_film_base_nn` / `test_crop_nn` / `test_nn_direct` (B&W modes),
+`test_nega_torch` (B&W-stock render equivalence); `test_bw` also covers the
+per-frame neutralization (a jittered-tint roll prints grey frame by frame, a
+roll-wide Dmin would not), the fit itself and the stored-session migration.
+`smoke_debug_ui` runs its colour pass on a COLOUR GT roll (it used to take the
+first roll — a B&W one since 2026-12-03) and then a B&W pass (mono histogram,
+hidden wheels, no colour rows, wb overrides ignored, neutral render). Also fixed
+(2026-07): the debug UI crashed on a click on the blank canvas of an all-errored
+session.
 
 ### Registered Actions
 
@@ -556,10 +601,9 @@ both are now STRIPPED from the code (user: "it works bad"); git history has them
   `critic_llm_eval.py`). The direction-only architecture worked offline with
   oracle signs (+40–72%), but local VLMs could not perceive the cast/tone
   errors, so it was shelved.
-The specs (03, 06) stay as the record of what was tried. NOT removed: the
-non-LLM learned-residual probes (`tests/build_residual_dataset.py` /
-`learn_residual.py`) and `tune_print_params(hi_ceil=)` (used by
-`calibrate_histogram_match.py`). Old session JSONs may still carry `scene` /
+The specs (03, 06) stay as the record of what was tried. The non-LLM
+learned-residual probes (`tests/build_residual_dataset.py` / `learn_residual.py`)
+and `tune_print_params` went with the analytical inversion, 2026-12-05. Old session JSONs may still carry `scene` /
 `scene_tuning` keys; nothing reads them.
 
 ### Debug UI
@@ -582,8 +626,8 @@ toward YELLOW — the "leaves look yellow in the debug UI but orange in darktabl
 mismatch (user-reported; was R −8/B +8 vs a real darktable sRGB export, now
 <0.3/255 per channel). This is SEPARATE from the earlier sRGB-as-linear INPUT
 saga (Data Flow §2). The histogram/clip-meter read the displayed pixels so they
-follow automatically; `tune_print_params`/`_high_pct`/`_clip_fraction` and the
-spec-04 histogram gate stay in working space ON PURPOSE (negadoctor clips at 1.0
+follow automatically; the clip budget (`CLIP_BUDGET`, Brighter/Darker) and the
+spec-04 histogram metric stay in working space ON PURPOSE (negadoctor clips at 1.0
 there; the gate is a relative algo-vs-GT match, same transform both sides).
 **MONITOR COLOR MANAGEMENT (also 2026-06-21):** with values now matching the
 sRGB export to <0.3/255, a residual "debug UI looks MORE saturated than
@@ -599,17 +643,26 @@ analysis/histogram stay on true sRGB (= the export). Override/disable via
 composes correctly because the user's ground truth IS the sRGB export
 (working→sRGB→monitor = a color-managed viewer showing that export). Benefits the
 crop/dust debug UIs too (same wide-gamut over-saturation).
-Markers: local
-film base (orange), GLOBAL winner (gold, double box; other frames carry a
-badge naming the winner), highlights patch (white),
-corrections (dashed green). (There is NO shadows patch — wb_low is region-
+Markers: the GLOBAL film base (gold box on the frame the roll's base came from —
+the NN model's winner, or your override's source), the film-base patch box
+(orange, shown while it is selected: key 1), highlights patch (white),
+corrections (dashed green). **Film-base frame (2026-12-04, user: "make global
+film base more prominent"):** the roll OPENS on that frame (base hook
+`initial_image_index`; in run mode the view jumps there once the frame streams
+in, unless you already moved — `_user_moved`), the thumbnail strip marks it
+`★ <stem>  film base` with a gold frame (base hooks `thumb_row_text` /
+`thumb_row_mark` → `THUMB_MARK_ROLE`, `refresh_thumb_captions`), and the
+toolbar's **★ Film base: <stem> ▸** button (gold while you are elsewhere, dim
+on it), key **G** and Navigate → *Film-base frame* (base hook
+`extend_navigate_menu`) jump back to it and select its box
+(`_go_to_film_base`). Smoke-tested (`film_base_nav`). (There is NO shadows patch — wb_low is region-
 based; the shadows color wheel is its manual control.) **Crop correction (key 8)**: drag a rubber-band
 rectangle around the TRUE photo content when crop detection got it wrong,
 or **grab an individual edge** of the rect (within ~10px, works in ANY mode
 without selecting crop first) and drag just it;
 scroll grows/shrinks all sides, C clears — the live re-render then
-recomputes the picker percentiles, D_max, black/exposure and the print tune
-INSIDE the crop (full production chain), the hide-rejected view and
+re-runs the direct NN inversion inside the crop (`_nn_repredict`; a frame of an
+older, analytically inverted session keeps its params), the hide-rejected view and
 histogram use it as authoritative, and the report/quality suite show
 user-crop vs auto border rect as the crop-tuning signal. **M cycles the
 analysis-crop view**: normal → red tint on the rejected outside-crop area
@@ -633,7 +686,7 @@ own section directly BELOW the histogram + pipette** (moved OFF the canvas 2026-
 negadoctor extends the base's `_build_histogram_panel` to add `clip_meter_canvas` and
 redraws it via the base's `_draw_histogram_extras` hook, which fires on every
 `_refresh_histogram`) (an H bar for highlights with a gold tick at the clip budget
-`PRINT_CLIP_BUDGET`=0.3% and an S bar for shadows, each full at `CLIP_METER_FULL_PCT`=2%,
+`CLIP_BUDGET`=0.3% and an S bar for shadows, each full at `CLIP_METER_FULL_PCT`=2%,
 with the exact %; the section title shows the L overlay state), red/blue
 **spikes** on the histogram edges (drawn by the base when `_clip_stats` is set) show the
 same fractions, and **L** toggles an **on-image overlay** (default OFF) tinting clipped
@@ -659,7 +712,7 @@ selects D max (dynamic range)** — offset and D_max are darktable's FILM-proper
 params, surfaced in the same adjustable/annotatable `PRINT_PARAMS` table because
 offset is the sole lever for the shadows cast (see the shadows-wheel offset note)
 and D_max divides every downstream picker. Scroll adjusts the value (Shift = big
-step) with live preview, stored as `print_overrides` in the annotations and the
+step) with live preview — over the slider or over the selected row itself, stored as `print_overrides` in the annotations and the
 report; all these overrides flow into `_corrected_params`/`applied_results` and
 into the calibration ground truth (`gt_params_for_frame` / `_load_ground_truth` /
 `check_ground_truth` now carry offset + D_max, `TOL_GT_OFFSET` / `TOL_GT_DMAX`).
@@ -686,14 +739,15 @@ where the source frame has one, else the auto value; `_paste_params` applies the
 onto another frame as `print_overrides`/`wb_overrides` (so they flow through the
 same live re-render + `applied_results`). The film base/Dmin (exposure-compensated
 per frame — that's the global film-base override) and crop (geometry) are NOT
-copied. The base key dispatcher (`_dispatch_key`) routes Ctrl+<letter> through
+copied — and the UI SAYS so (menu labels "Copy look … — no crop" / "Paste
+look … (keeps its crop)", the info messages, Help → Shortcuts). The base key dispatcher (`_dispatch_key`) routes Ctrl+<letter> through
 its own physical-key map and never falls through to the plain-letter binding, so
 Ctrl+C never also clears a correction. Smoke step
 `copy_paste_params` asserts the annotated-not-auto copy and the cross-frame paste.
 Any correction/override **live re-renders the inversion**
-(debounced): corrected film base re-derives Dmin/D_max, corrected
-shadows/highlights re-derive wb_low/wb_high, print overrides replace their
-values (otherwise black/exposure keep their tuned values); **X toggles
+(debounced): a corrected film base re-derives Dmin and re-runs the direct NN
+(`_nn_repredict`), a corrected highlights patch re-derives wb_high (darktable's
+picker), print overrides replace their values; **X toggles
 between the corrected render and the algorithm's default** for A/B
 comparison (badges mark which is shown). The info panel shows what wb the
 corrected patch produces vs applied. **Shadows/highlights color wheels**
@@ -857,17 +911,16 @@ gained optional `build_menus`/`build_toolbar` hooks (no-op for crop/dust) and an
   and `_make_progress_popup`/`_set_progress`. Smoke-tested (`run_mode_initial` +
   `preset_reanalyze` steps).
 **Global film-base OVERRIDE (Adjust → "Set global film base from this
-frame"):** the auto winner (`choose_global_base`) can be overridden — the
+frame"):** the auto winner (the NN film base's) can be overridden — the
 CURRENT frame's effective film base becomes the roll-wide base and every frame's
 Dmin is transferred from it via `dmin_for_frame` (exposure-factor ratio, the
 same math the pipeline uses). Stored as a snapshot `{winner_rgb, winner_factor}`
 in the SOURCE frame's annotation (`global_base`; one source at a time).
 **The whole roll is then RE-ANALYZED against it** (2026-11-30):
 `process_roll(base_override={winner_rgb, winner_factor, source_stem, rect})`
-replaces the auto winner from stage B1 on, so the content crop, picker
-percentiles, wb (incl. the roll-median fallback), black/exposure, the print tune
-and the NN correction all see the chosen base (the film-base SEARCH still runs;
-the replaced auto winner is kept as `roll["auto_base"]`). `frame_session_dict`
+replaces the auto winner from stage B1 on, so the crop and the direct
+inversion see the chosen base (the NN film base still runs; its replaced winner
+is kept as `roll["auto_base"]`). `frame_session_dict`
 records both in `film_base.base_override` / `film_base.auto_base` (only on a
 forced run — plain sessions are byte-identical). The UI compares that baked base
 with the ACTIVE override: while they differ (`_base_preview_active`), the old
@@ -994,33 +1047,28 @@ behavior (and self-test non-trivial checkers).
   proving the OUTER tail is still cut, and roll **2410-2503-1** (Sigma 50mm rig,
   2026-11-30): the outer-ring holder JUMP is cut (`VIG_TAIL_JUMP_MAX`), the fit
   leaves its range limits and follows the data (~1.47x at r=0.75).
-- `tests/test_film_base.py` — per-frame film-base candidate, fixture-free: a
-  narrow bright rebate beats a large dimmer uniform orange "sky" (and the old
-  uncut rule demonstrably picks the sky), a tiny bright speck can't set the
-  brightness reference, a no-rebate frame falls back to the brightest scene
-  area, 2x resolution gives a 2x rect.
-- `tests/calibrate_histogram_match.py` — OFFLINE spec-04 instrument (NOT a gate;
-  needs local TIFFs). Per GT frame over EVERY roll: renders production
-  vs GT params over the content crop and prints the histogram EMD (total/luma/
-  signed-luma/color + near-white mass), aggregate medians, a brightness-vs-color
-  gap verdict, and a `PRINT_HI_CEIL` sweep. `--write-baseline` writes each roll's
-  committed `histogram_baseline.json` (the `check_histogram_match` reference;
-  total/luma/color medians + bins + subsample_frac + print_gamma). Use it to
-  re-derive `PRINT_GAMMA` (a gamma sweep over all rolls put the joint luma/total-
-  EMD minimum near 5.0; 5.0–5.75 are within run-to-run noise as rolls accrue).
-  Shared render/GT-reconstruction
-  helpers (`gt_params_for_frame`, `_render_crop_rows`) live in
-  `run_quality_tests.py` so the instrument and the gate use ONE metric.
+- `tests/test_film_base.py` — the APPROVED film base of a GT roll
+  (`rqt._load_gt_film_base`: a crop-only session approves nothing, an inversion
+  session's stored winner is approved, an explicit override wins at its
+  corrected patch) — the NN film base's training target. (Its tests of the
+  analytical per-frame search and the `film_base` kind went with that code,
+  2026-12-04.)
+- `tests/calibrate_histogram_match.py` — the spec-04 offline instrument that
+  re-derived `PRINT_GAMMA` / `PRINT_HI_CEIL`; deleted 2026-12-05 with the
+  analytical inversion (git history). The shared render / GT helpers
+  (`gt_params_for_frame`, `_render_crop_rows`) stay in `run_quality_tests.py`.
 - `tests/test_resolution_invariance.py` — guardrail against reintroducing
-  absolute-pixel constants: runs the detectors on a synthetic frame at W and an
-  exact 2x copy and asserts outputs scale ~2x (fixture-free, always runs).
+  absolute-pixel constants: runs the holder-border detector and the film-base
+  display rect (`film_base_nn.largest_mask_rect`) on a synthetic frame at W and
+  an exact 2x copy and asserts outputs scale ~2x (fixture-free, always runs; the
+  NN crop / film base have their own 2x checks in test_crop_nn /
+  test_film_base_nn).
   Checks scaling not absolute values, so threshold tuning is safe.
 - `tests/test_bw.py` — black-and-white support (fixture-free, end-to-end): writes
   tiny synthetic bluish-grey (B&W) and orange (colour) TIFF rolls and asserts
   `auto` flips the grey roll to B&W (film_stock 0 / neutral wb / tinted Dmin /
   near-neutral render) but keeps the orange roll colour, that `off` refuses the
-  fallback and `on` forces it, and `make_params(bw=)` stamps film_stock. See the
-  "Black & white film" section.
+  fallback and `on` forces it. See the "Black & white film" section.
 - `tests/test_continuous_edit.py` — continuous-edit annotation seeding follows
   the darktable state (fixture-free): apply → re-run continues the edit; apply →
   Remove → re-run on the reused folder starts fresh; a darkroom negadoctor tweak
@@ -1029,11 +1077,6 @@ behavior (and self-test non-trivial checkers).
   (spec 07): torch == numpy render/colorout (f64 ~1e-15, f32 <2e-5), batched
   params, sorted-W1 == binned histogram EMD, NaN-free gradients at every kink,
   float64 gradcheck, and an oracle recovering a target picture. SKIPs w/o torch.
-- `tests/test_nn_model.py` — NN model layer (fixture-free): correction spec
-  validation, s=0 == analytical exactly / range ends / wb normalization, zero-init
-  + ensemble shrink, save/load, and `process_roll(model=…)` end-to-end on a
-  synthetic roll (untrained model ⇒ params_hex BYTE-IDENTICAL; corrections land +
-  provenance recorded; B&W skips the model). SKIPs w/o torch.
 - `run_quality_tests.selftest_gt_picture` — the GT picture carries soft_clip and
   is scored over the hand-drawn crop (`score_border`).
 - `tests/test_calibration_runner.py` — self-tests for the spec-05 calibration
@@ -1129,7 +1172,13 @@ Reworks tuning from lost stdout into **recorded, reproducible sessions** under
 **Revisiting GT:** the calibration manager's **Ground truth** tab (`NegaAdapter.gt_rolls` /
 `gt_edit_argv`) lists `fixtures/rolls/` with each roll's GT kinds + sessions +
 `check_gt_rolls` summary, and opens `debug_ui.py <newest session>` for in-place
-editing (no darktable apply). `debug_report.txt` under fixtures is git-ignored.
+editing (no darktable apply). The session picked in its dropdown is described
+above the summary (`gt_session_text`: saved / from / reviewed, the preset —
+"(deleted since)" when gone — and the 4 models its frames were analysed with,
+film type, film base, edit counts, which newer session overrides it); the tab
+re-lists itself when `fixtures/rolls/` changes (`gt_signature`, dir mtimes,
+polled every 2 s while shown). The debug UI's window title names the roll
+(`<roll> · <session>` for a GT folder). `debug_report.txt` under fixtures is git-ignored.
 
 Tests: `tests/test_retrain_chain.py` (simulated sessions in a temp presets tree +
 the manager's script job) and `tests/test_add_gt_roll.py`. Keep the doc, the
@@ -1137,8 +1186,8 @@ the manager's script job) and `tests/test_add_gt_roll.py`. Keep the doc, the
 name or the adopt flow changes.
 
 **Tuning order = pipeline order: vignette → film_base → crop → inversion.** The
-film base is measured on vignette-corrected frames; the crop classifies rebate /
-leak lines against the base (Dmin); inversion's pickers/wb/print tune run INSIDE
+film base is measured on vignette-corrected frames; the crop reads its edge
+profiles against the base (Dmin); inversion's pickers/wb/print tune run INSIDE
 the content crop on vignette-corrected data. Tune each stage only once the
 earlier ones are settled, and re-run the later ones whenever an earlier one is
 re-tuned. (Presets are written in this order too: `tuning.GROUPS`.)
@@ -1151,8 +1200,8 @@ to inline values; `tuning.load_with_info` resolves it and returns per-stage
 `ref` / value `digest` / `meta` + **upstream warnings** (a stage whose
 `_meta.upstream` digests differ from the upstream values it now sits on).
 The 4 shipped presets were split into stage presets (values verified identical);
-NN models keep their inline frozen copy, and `nn_spec.preset_digest` is now
-VALUE-based (resolved constants), so a layout change doesn't flag the parent.
+(Spec 07's NN models kept an inline frozen copy, digested by VALUE so a layout
+change didn't flag the parent; deleted 2026-12-05.)
 Calibration side: **`fit.base_preset`** (CLI `--base-preset`, manager *base
 preset* row) = the preset a session calibrates ON TOP OF. Because
 `DEFAULT_TUNING` (the base of every trial cfg AND every function's `cfg=` default)
@@ -1171,120 +1220,55 @@ via `schema.resolve`). Configs + Results are grouped by stage too
 (`CalibrationAdapter.stage_notes`, kinds() order). The debug UI dropdown tooltip
 shows each preset's stages + warnings. Guarded by `tests/test_staged_presets.py`
 (temp presets dir; schema, upstream warnings, runner provenance, manager adopt +
-compose flows offscreen).
+compose flows offscreen). **Retired constants (2026-12-04):**
+`TuningSchema(..., retired=, moved=)` — the names in `tuning.RETIRED` (the
+removed analytical film-base search + content crop) are DROPPED on load (old
+presets, stage files, recorded sessions all still load), and a field that MOVED to another stage (`tuning.MOVED`: `BORDER_MAX_FRAC`
+crop → vignette) is dropped from an old stage file of its former stage (its value
+then comes from the vignette stage, else its `default`). The analytical stage
+presets `stages/film_base/default`, `stages/crop/default` and
+`stages/crop/better_crop` were VALUE-LESS stubs (`_meta.removed_values`) for a
+day, deleted 2026-12-05 (see "Slimmed to the newest models"); the composite
+presets built on them were deleted (`default_better_crop_and_inversion`, `default_calib_on_two(_pca)`,
+`default_nn_base_and_better_crop`, `default_nn_crop_and_inversion`,
+`default_nn_crop_and_nn_direct_inversion`). Stage digests recorded before were
+migrated, so upstream warnings are unchanged. `presets/default.json` = the stages of
+`chain_05Dec2026` (vignette_05Dec2026 · nn_base_05Dec2026 · nn_crop_05Dec2026 ·
+nn_direct_05Dec2026) since 2026-12-05. The analytical inversion's stage presets
+(`stages/inversion/default`, `calib_on_two`, `calib_on_two_pca`) became value-less
+stubs too (deleted later that day), and `default_nn_base_nn_crop_and_inversion`
+was deleted. **Since 2026-12-05 only `default` + `chain_05Dec2026` ship** (see
+"Slimmed to the newest models"); since 2026-12-06 `default` + `chain_05Dec2026b` (see "Retrain chain 05Dec2026b").
 
-Four independent optimizer KINDS (+ the TRAINER kinds `film_base_nn` — see "NN
-film base (spec 10)" —, `crop_nn` — see "NN crop stage (spec 08)" —,
-`inversion_nn` — see "NN inversion mode (spec 07)" — and `inversion_nn_direct` —
-see "Direct NN inversion (spec 09)" below),
+One optimizer KIND — `vignette` — (+ the TRAINER kinds `film_base_nn` — see "NN
+film base (spec 10)" —, `crop_nn` — see "NN crop stage (spec 08)" — and
+`inversion_nn_direct` — see "Direct NN inversion (spec 09)" below; the
+analytical `film_base` / `crop` / `inversion` and spec 07's `inversion_nn` are
+retired),
 each with its OWN algorithm-INDEPENDENT metric and its own history index (never
 mixed):
-- **film_base** (2026-11-30) — per roll, the worst-channel density error of the
-  chosen GLOBAL base vs the roll's APPROVED base (`rqt._load_gt_film_base`: only
-  INVERSION GT sessions — annotations with wb/print overrides or a global-base
-  override; crop-only sessions' stored winners were never reviewed. Your explicit
-  `global_base` override wins, located by that frame's corrected film-base patch;
-  else the session's stored global winner is implicitly approved). The approved
-  base is RE-MEASURED (median over its rect) on the current vignette-corrected
-  frame, so re-tuning vignette doesn't silently invalidate it. Objective = Σ
-  max(0, error − `base_tol_d`) (default 0.02 D) — ZERO on the plateau of settings
-  that get every roll right, so nothing moves unless some roll needs it. Fits the
-  `BASE_*` search constants (+ `CLIP_FRAC_MAX`), which no other kind may fit
-  (`BASE_PREFIX_PARAMS` guard). Prep decodes each frame ONCE (vignette from the
-  base preset) into a cache at `fit.downsample` (default 2 = same picks on the
-  reference rolls, 1/4 RAM, ~3x faster; 1 = production-exact); per trial only
-  `find_film_base_candidate` + `choose_global_base` run, frame-parallel. A
-  film_base session reviews through the inversion view (its base reaches the
-  picture via the params). Bundled configs: `film_base_tol_grid.json` (grid over
-  `BASE_REL_DENSITY_TOL` → the optimal range) and `film_base_descent.json`.
-  Manager Guide page: `docs/calibration_film_base.md`. Workflow when a new roll
-  gets a wrong base: override it in the debug UI, save the GT session as a fixture
-  roll, run the grid. Guarded by `tests/test_film_base.py` (GT-loader rules +
-  evaluator + an end-to-end grid session on a synthetic DSC_0010-like roll).
-  Its rolls = every roll that is ground truth for the film base (incl. the
-  film-base-only night rolls; see "NN film base (spec 10)"). The analytical
-  search can't see a base strip narrower than `BASE_WIN_FRAC` (roll 2410-1's 1.4%
-  divider: 0.198 D wrong, session `2026-12-01_020856_film_base_04`); the NN film
-  base handles it.
-- **crop** — objective = total **over-trim** (fraction of frame AREA of content
-  the detected crop removed inside the user's hand-drawn rect; per-edge as a
-  fraction of the edge — never pixels), with **containment** (never extend
-  outside the user rect) a hard `+BIG_PENALTY` constraint. Fits `CROP_*_FRAC`.
-  Fast path: prep the per-frame vignette-CORRECTED buffer + global-base `dmin` once;
-  `detect_content_crop` is split into `_crop_fields` (heavy trial-INVARIANT pixel
-  math — full-res log10 density extremes + line means, precomputed once per frame)
-  + `_crop_decide` (cheap; reads the fitted CROP_* / HOLDER_LUMA_THR /
-  BORDER_MAX_FRAC at call time), so each trial re-runs only `_crop_decide`
-  (~16× cheaper/eval, bit-identical — guarded by
-  `test_calibration_runner.test_crop_fields_split_identical`).
-- **inversion** — objective = median **histogram EMD** (`nega_model.
-  histogram_distance`) between the algorithm's render and the user's GT-param
-  render over the **user's hand-drawn crop** (`rqt.score_border`; the auto border
-  only for a frame without one — the algorithm itself still tunes inside its own
-  auto border; the clip constraint is measured over the same region) (picture-vs-
-  picture; the GT render is FIXED per trial), with rendered hard-clip >
-  `clip_max_frac` a hard constraint. **GT PICTURE FIXES (2026-11-29):** the GT now
-  carries the user's **soft_clip** edits (`rqt.GT_PRINT_PARAMS`; it was silently
-  0.75 on all 90 frames the user edited it on) and is scored over the hand crop
-  (the auto crop kept an inverted-white holder/rebate strip on 53/150 frames).
-  Both shift the metric's numbers — old inversion sessions are not directly
-  comparable to newer ones. **GT
-  SETTINGS ARE FIXED + STORED (2026-06-28):** the GT picture is rendered from the
-  GT folder's *stored* auto base — `rqt._load_gt_base(fixtures)` reads each
-  `<stem>_debug_nega.json`'s `params` (the self-contained baked-preset base the
-  user approved) — with the annotations layered on top
-  (`gt_params_for_frame(fr, g, base=stored)`), NOT from a fresh default.json
-  re-run. So the GT histogram uses the user's stored ground-truth settings while
-  the candidate histogram uses the trial's params (the user: "immensely
-  important"). A stem with no stored `debug_nega` falls back to the live base.
-  Shared by the objective (fast + full), the `--review` GT source, and the
-  `check_histogram_match` gate / `calibrate_histogram_match` instrument (all via
-  `histogram_per_frame`). Changing the GT base shifts the metric, so re-arm
-  `histogram_baseline.json` (none committed yet → the regression guard is inert).
-  **The GT HISTOGRAM is hoisted out of the trial loop (2026-06-28):** GT params
-  are fixed, so its render AND its histogram/percentiles/means are trial-invariant.
-  `nega_model.histogram_distance` was split into `histogram_b_stats(b, bins)` (the
-  candidate-INDEPENDENT B side — the `[0,hi)` scale is dtype-only) +
-  `histogram_distance_to(a, bstats)` (the per-trial A side); the inversion prep
-  caches `gt_stats = histogram_b_stats(gt_f)` (instead of the GT render rows) and
-  each trial calls `histogram_distance_to(prod_f, c["gt_stats"])`, so the GT
-  histogram is built ONCE per frame, never per trial. Byte-identical to
-  `histogram_distance(a,b)` (guarded by `test_forward_model`'s hoisted-GT check).
-  Fits the
-  INVERSION-stage constants only (P_LOW/P_HIGH pickers, OFFSET/DMAX defaults,
-  patch search, **white balance** — desats/bands/priors, print tune): the
-  registry's `inversion` catalog = exactly the preset's inversion stage, and no
-  vignette / film-base / crop code reads any of them (checked 2026-11-30), so a
-  session can't move an upstream stage — those come from `fit.base_preset`
-  (recorded as `_meta.upstream` in `fitted_stage.json`). Dispatch: a
-  print-tune-only fit (`PRINT_TUNE_PARAMS`) re-tunes on cached frames (fast,
-  spec-04 path); any wb/picker/patch param re-runs stage B1/B2 per trial
-  (`_make_inversion_full`) — correct, slower. Vignette + film base (the prefix)
-  AND the content crop are computed ONCE per session: `an.attach_crop_cache`
-  stores each frame's crop on the prefix (`_crop_cache`) and process_roll's B1
-  reuses it while `crop_cache_key` (crop-stage digest incl. CROP_NN_MODEL +
-  global base + B&W) and the buffer shape match, else recomputes. Byte-identical
-  results; ~28% faster/trial on an NN-crop base (crop 1.25 s/frame NN, 0.35
-  analytical). Guarded by `test_calibration_runner.test_inversion_crop_cache`.
-  **OPTIONAL per-trial speedup — `--downsample N` / `fit.downsample` (inversion
-  only, 2026-06-27):** re-derive the params each trial on a buffer area-resampled
-  Nx in linear working space (`_downsample_lin` / `_down_prefix` in
-  run_calibration.py). The slow stage B1/B2 (full path) or `tune_print_params`
-  (fast path) then runs on ~N² fewer pixels (~2.7x faster/trial at 2x), while the
-  roll-wide **vignette + film base stay full res** (the prefix; their consts are
-  fractions / a colour), the full path's **content crop is the full-res
-  (production) crop scaled down** (`_down_prefix` rescales `_crop_cache`; before
-  2026-11-30 it was recomputed on the small buffer each trial — ≤0.005 per-frame
-  EMD difference, same median) and **the EMD that scores each trial is still measured on
-  the full-res buffer** — only the params are derived on fewer pixels. Probed on
-  roll 2506-1: params drift within `TOL_GT_*` (exposure/wb ~0.01), median
-  per-frame EMD shifts ~4%, and the shift is DETERMINISTIC per buffer (a fixed
-  landscape distortion, not per-eval noise), so it's safe for the SEARCH but the
-  fitted preset MUST be re-validated full-res (drop the flag / `--downsample 1`)
-  before adopting. Omit / 1 = byte-identical to before. The shared runner folds it
-  into the evaluator's tolerances dict, so crop/vignette/retouch ignore it.
-  Bundled configs: `inversion_descent_downsample2.json`,
-  `inversion_cmaes_downsample2.json`.
+- **film_base** / **crop** — RETIRED 2026-12-04 with the analytical film-base
+  search and content crop (`film_base_nn` / `crop_nn` replace them). Their configs
+  and recorded sessions stay in `tests/calibrations/` as HISTORY: the manager
+  lists them in a "✕ <kind> — retired" group at the end
+  (`NegaAdapter.retired_kinds` → `CalibrationAdapter.retired_kinds`) and refuses
+  to load them into the editor or queue them. What lived on: the crop metric
+  (`rqt.crop_overtrim`: over-trim area + containment as frame fractions) scores
+  the crop_nn trainer; the approved-base loader (`rqt._load_gt_film_base`) is the
+  film_base_nn target. Their evidence (e.g. `2026-11-30_115609_film_base_01`'s
+  plateau grid, the analytical crop's 2.148 objective that crop_nn beat) is in
+  their sessions + git history.
+- **inversion** — RETIRED 2026-12-05 with the analytical inversion it tuned
+  (`retired_kinds`: its configs + sessions stay as history; the registry holds
+  only `vignette`). What lived on is its picture metric, now the direct
+  trainer's (`nn_direct_dataset` / `nn_direct_train`): the median histogram EMD
+  between the candidate render and the user's GT render over the user's
+  hand-drawn crop (`rqt.score_border`), hard clip as a constraint, the GT
+  rendered from the GT folder's STORED settings + the annotations
+  (`rqt._load_gt_base` / `gt_params_for_frame`, incl. the soft_clip edits) —
+  unmovable — and its histogram computed once (`nm.histogram_b_stats` /
+  `histogram_distance_to`). Its `--downsample`, the crop cache
+  (`attach_crop_cache`) and the print-tune fast path went with it.
 - **vignette** — objective = `(#rolls rejected)·BIG + median residual`. The
   radial envelope is derived from the roll's TIFFs by `vignette_envelope()` (the
   accumulation half split out of `estimate_vignette`) — NO committed fixture. A
@@ -1332,9 +1316,10 @@ optimizer default. The EFFECTIVE method + its params (defaults filled in) are
 echoed to the console banner, the `report.md` "method params" line, and the
 `INDEX_<kind>.md` method column, so a one-off override is still fully recorded. `tests/calibration_registry.py` is the
 COMPLETE catalog of every tuning constant per kind (tuple constants exposed per
-element as `NAME[i]`, ints flagged); a config fits a SUBSET. **Tuning config object (dependency injection).** The 66 fittable constants (+ the
-non-fittable `FILM_BASE_NN_MODEL` / `CROP_NN_MODEL` / `INVERSION_NN_MODEL`
-settings, `str` schema fields — 69 fields) are
+element as `NAME[i]`, ints flagged); a config fits a SUBSET. **Tuning config object (dependency injection).** The vignette stage's 12
+constants (`BORDER_*` + `VIG_*`) and the `FILM_BASE_NN_MODEL` / `CROP_NN_MODEL` /
+`CROP_NN_MODEL_BW` / `INVERSION_NN_MODEL` settings (`str` schema fields) — 16
+fields since 2026-12-05 (43 after 2026-12-04, 69 before) — are
 the immutable `auto_negadoctor.Tuning` namedtuple. **Values are EXTERNAL** —
 `tuning.py` holds the schema + per-field docs (JSON can't carry comments) and
 `presets/*.json` hold the values (nested by calibration kind → pipeline
@@ -1344,23 +1329,22 @@ flat preset); `DEFAULT_TUNING = tuning.load($NEGA_PRESET or
 getattr/setattr utilities still resolve). `presets/default.json` is byte-identical
 to the old hardcoded constants. Select a preset with `--preset NAME|PATH` /
 `NEGA_PRESET`; **darktable runs** (no flag, no env) use `presets/active.txt` — one
-dropdown label (`default_better_…` or `nn: NAME`), read by `main()` only
+preset name (an `nn: NAME` entry of spec 07 now stops the run), read by `main()` only
 (`read_active_preset`) on every run, so switching needs no darktable restart and
 `DEFAULT_PRESET` (calibration/tests) is never moved by it. Precedence: flag > env >
 active.txt > `default`. The source holds NO hardcoded tuning values (only structural
 correctness facts like `CLIP_SRGB_THR` / byte offsets stay inline). Adopting a
 calibration result = drop in its `fitted_preset.json` (no editing `auto_negadoctor.py`).
 See `presets/README.md`. The analysis functions (`process_roll`,
-`detect_content_crop`/`_crop_decide`, `estimate_vignette`/`vignette_envelope`/
-`fit_vignette_profile`, the pickers, `make_params`, `tune_print_params`,
-`detect_dark_border`) take `cfg=DEFAULT_TUNING` and read constants as `cfg.NAME`.
+`content_crop`, `estimate_vignette`/`vignette_envelope`/
+`fit_vignette_profile`, `detect_dark_border`) take `cfg=DEFAULT_TUNING` and read constants as `cfg.NAME`.
 `calibration_registry.to_tuning(overrides)` builds a per-trial cfg (handles
 `NAME[i]` tuple elements + int coercion); the runner passes it down instead of
 mutating globals, and writes both `fitted_params.json` (just what moved) and a
 complete `fitted_preset.json` (drop-in). `apply`/`snapshot`/`restore` (global
 setattr) remain as utilities but are no longer on the hot path.
-PARALLELISM: (0) PREP — the trial-invariant precompute (decode + `_crop_fields` /
-the fixed GT render) runs frame-parallel per roll via `_map_frames_prep` (was a
+PARALLELISM: (0) PREP — the trial-invariant precompute (decode / the fixed GT
+render) runs frame-parallel per roll via `_map_frames_prep` (was a
 serial per-frame loop that idled the cores after process_roll); (1) per-frame
 within a trial (`_eval_frames` → `an._map_frames`; vignette refolds via the same
 pool) — all methods, ~4–5×; (2) per-trial for `random_search` (`_random` runs
@@ -1368,7 +1352,7 @@ trials in a thread pool, `--workers`/`fit.workers`; points sampled up front +
 recorded in order → bit-identical to serial). Worker count = `an._proc_workers`
 (`min(cpu,8)` default = memory-bandwidth knee; override `NEGA_PROC_WORKERS`). Enabled
 by the cfg refactor (no shared mutation). Scaling is GIL-bound: render-heavy
-inversion scales, crop's pure-Python `_crop_decide` less so. `coordinate_descent`
+inversion scales well. `coordinate_descent`
 is a dependent chain — per-frame parallel only. Guards:
 `test_calibration_runner.test_to_tuning_builds_cfg` /
 `test_random_search_parallel_equivalence`, and byte-identical default confirmed
@@ -1376,7 +1360,8 @@ by the full quality gate (crop containment numbers unchanged).
 The metric helpers are
 SHARED with the gates: `run_quality_tests.histogram_per_frame` (extracted from
 `_histogram_match_medians`) and `crop_overtrim` / `crop_overtrim_per_frame`.
-`--review <session>` works for **all three kinds**. It runs the pipeline under the
+`--review <session>` works for vignette and the trainer kinds (crop_nn: the
+crop; film_base_nn / inversion_nn_direct: the params). It runs the pipeline under the
 session's FITTED constants and (separately) the LIVE source-code constants, builds
 a third **GT** payload from the user's annotations (`_review_gt_payloads`:
 inversion = `gt_params_for_frame` over the **FIXED stored GT-folder base**
@@ -1405,70 +1390,24 @@ not a function of the candidate preset); fitted stays frozen too. `_review_paylo
 / `_review_run` build the payloads; the UI side is `_apply_review_source` /
 `_toggle_review_source` (3-cycle) / `_toggle_vignette` (smoke-tested).
 
-### NN inversion mode (spec 07) — `nega_torch.py` / `nn_spec.py` / `nn_model.py`
+### NN inversion mode (spec 07) — retired + deleted 2026-12-05
 
-A second, ADDITIVE way to reach negadoctor params (full design + results:
-`specs/07_nn_inversion.md`). The analytical pipeline runs as always under a BASE
-preset; a trained model then predicts per-frame, tanh-BOUNDED CORRECTIONS of the
-8 user-annotated params (wb_low/wb_high/D_max/offset/black/exposure/gamma/
-soft_clip; catalog + ranges in `nn_spec.PARAM_CATALOG`). Zero-initialised head ⇒
-an untrained model is BYTE-IDENTICAL to analytical. Trained THROUGH a torch
-transcription of negadoctor + darktable's colorout (`nega_torch.py`, equivalence-
-tested) against the same picture metric as the `inversion` kind (sorted-W1 = the
-histogram EMD), on the same pixels (the user's hand crop).
-- **Files.** `nega_torch.py` (render + loss), `nn_spec.py` (TORCH-FREE: catalog,
-  training defaults, model discovery (`presets/<name>/` folders), `nn: NAME` labels — so the
-  manager + dropdown work without torch), `nn_model.py` (features shared by
-  training AND inference, `NegaNet`, `Backbone` (frozen torchvision encoder),
-  `NNModel` save/load/predict), `tests/nn_dataset.py` (per-roll training cache in
-  `tests/nn_cache/`, gitignored, auto-rebuilt on any preset/annotation/TIFF change;
-  `--embedding-check`), `tests/nn_train.py` (train / leave-one-roll-out /
-  evaluate / oracle; the scoring reuses the inversion metric).
-- **Calibration kind `inversion_nn`** is a TRAINER kind of the shared runner
-  (`CalibrationAdapter.trainers` etc. — see root CLAUDE.md). Methods `train`
-  (+ cross-validate → ADOPT/DON'T verdict: beat analytical on ≥¾ held-out rolls,
-  0 new clip frames; + cv final fit → `<session>/model/`), `evaluate`, `oracle`.
-  Their in-manager help (method descriptions, every knob/tolerance/toggle
-  tooltip) is `nn_spec.METHOD_DOCS` / `KNOB_DOCS` / `TOLERANCE_DOCS` /
-  `TOGGLE_DOCS`, and the Guide… page is `docs/calibration_inversion_nn.md` —
-  update them with any knob/method change (a test pins that every knob has text).
-- **Adopt** = copy `<session>/model/` → `presets/<name>/` (models live beside the
-  `*.json` presets because the dropdown offers them as presets); it shows in the
-  debug UI dropdown as `nn: <name>` (analysis on the model's base preset +
-  corrections; `_cfg_for_preset` / `_nn_model_for`). CLI `--model NAME` /
-  `NEGA_MODEL`; darktable default = `nn: <name>` in `presets/active.txt`; a
-  missing torch stops `main()` with a "uv sync --group nn" message.
-  **Frozen base copy**: training writes `<model>/base_preset.json` (byte copy of
-  the base preset) and every consumer runs the model on it via
-  `nn_spec.base_source` (`main()`, `_cfg_for_preset`, the calibration review,
-  `evaluate`'s default base) — parent edits/deletion can't touch a model;
-  `model.json`'s `base_preset` is provenance. `nn_spec.base_status` → parent /
-  frozen / parent_state (same | changed — canonical-JSON digest vs the copy |
-  missing) / usable / trained_on / rebased. **REBASE** (2026-11-30): a copy may be
-  a STAGED preset, and `model.json` `rebased` = {date, base_preset (the preset the
-  copy now equals → the dropdown parent), trained_base_copy, changed_stages}
-  marks a model moved onto another stage after training (tooltip + darktable
-  note say so). `29Nov2026` was rebased onto crop `nn_crop_30Nov2026`
-  (= `default_nn_crop_and_inversion`; trained copy kept as
-  `base_preset_trained.json`): in-sample median EMD 0.0256 → 0.0260 (noise).
-  `nn_dataset._cache_key` hashes the base's RESOLVED values + the crop model's
-  files (hashing a staged preset's file missed edits to its stage presets). The dropdown (`_preset_catalog`) lists each model UNDER its
-  parent as `nn: X  (base: P)` ("as of training" when the parent moved on) via
-  the shared combobox's `display` / `item_tips` / `disabled` (labels stay the
-  identifiers). Legacy models without a copy run on the parent by name; a missing
-  parent greys them out + stops `main()`.
-  `process_roll(model=)` corrects in B2 after the print tune (streaming intact),
-  stores `params_analytical` + `nn` in the session files, skips B&W rolls.
-- **Evidence so far (4 rolls; spec 07 "Results"):** held-out median EMD 0.0480 →
-  0.0433 (4/4 rolls, ADOPT) with the DEFAULT regime = free global bias + penalized
-  per-frame deviation, COMPACT features (analytic+render+roll), hidden 32, 80
-  epochs, ensemble 5. The 101 density-histogram dims and the image embedding both
-  made it OVERFIT (embedding: +0.0006, 1/4 rolls). Judge NN changes ONLY by
-  leave-one-roll-out — the final model looks ~2x better in-sample.
-- **Needs** `uv sync --group nn` (torch 2.14.1+cu130 from PyTorch's index; a
-  later plain `uv sync` removes it again). A model records its FEATURE_VERSION —
-  bump `nn_model.FEATURE_VERSION` when feature code changes (old models then
-  refuse to load → retrain).
+Spec 07 (2026-11-29) trained per-frame, tanh-bounded CORRECTIONS of the 8 params
+on top of the analytical inversion, through a torch transcription of negadoctor
++ colorout (`nega_torch.py`, which stays — the direct trainer renders through
+it). It went with the analytical inversion it corrected: the `inversion_nn` kind
+is in `retired_kinds` (its sessions stay as history), and its files
+(`nn_model.py`, `nn_spec.py`, `tests/nn_train.py`, `tests/nn_dataset.py`,
+`tests/test_nn_model.py`, `docs/calibration_inversion_nn.md`, the model
+`presets/29Nov2026/`) were deleted 2026-12-05 (user: "delete all already
+irrelevant"; git history has them). `--model` / an `nn: NAME` line in
+`presets/active.txt` stop a run with a message; the debug UI still shows the
+`params_analytical` of an older session saved under such a model. Lessons kept
+(full record: `specs/07_nn_inversion.md`): held-out median EMD 0.0480 → 0.0433
+(4/4 rolls) with a free global bias + penalized per-frame deviation and COMPACT
+features; the 101 density-histogram dims and the image embedding made it
+OVERFIT; judge NN changes ONLY by leave-one-roll-out — a final model looks ~2x
+better in-sample.
 
 ### NN crop stage (spec 08) — `crop_nn.py`
 
@@ -1479,19 +1418,35 @@ A trained network can REPLACE the analytical content crop (full design + results
 1-D residual CNN (`EdgeNet`, 5-net ensemble) → a probability per bin of where
 the user's crop line sits → the margin is its W/(1+W) QUANTILE (W =
 containment_weight 5 → 0.833: the Bayes-optimal point for over-trim + W·under-
-trim, so uncertainty moves the line inward). The wide-rebate guard keeps an
-analytical margin past BORDER_MAX_FRAC that is deeper (its wide tier fired — 1
-example in 150 frames, too rare to learn) IF the network gives ≥5%
-(`wide_guard_min_p`) probability to the line being there or deeper (real wide
-rebate 0.53; the tier's false alarm DSC_0033, a 7.6% over-trim, 0.0001).
-- **Selection = the crop STAGE**: `CROP_NN_MODEL` (crop group `nn`; `""` =
-  analytical) names a model folder `presets/stages/crop/<name>/` (`model.json` +
+trim, so uncertainty moves the line inward). **No analytical crop (2026-12-04):**
+the crop is decided per ROLL (`crop_nn.decide_roll`, shared by production and the
+trainer's scoring) with the model's own guards — the WIDE-rebate check
+(`wide_rebate`: a solid base-coloured band past the holder + its shadow, ending
+between 8% and 55% with the band's colour on the base; colour models only; it
+fires on the GT exactly on 2511-12-1 DSC_0002 at the user's 0.470, nowhere else)
+moves the line to the band's end when the network gives it ≥ `wide_guard_min_p`
+support, and exempts an edge the network already cuts at the band; the ROLL
+GUARD (`DEEP_TRIM_GUARD` 0.10: an edge cut > 10% deeper than the roll's median
+for that edge takes the median — the same holder frames every frame; fires on
+the GT only on 2308-10-1's 7 dense-sky edges, held out 2.35 → 0.62); a
+degenerate frame takes the roll's median crop (alone: an error).
+- **Selection = the crop STAGE**: `CROP_NN_MODEL` (crop group `nn`; `""` = no
+  model: the roll fails) names a model folder `presets/stages/crop/<name>/` (`model.json` +
   `weights.npz`), a model/session path, or a session NAME (a fresh session's
-  `fitted_stage.json` points at its own model so). `content_crop()` (stage B1's
-  crop call) runs the analytical crop, then the model; the frame keeps
-  `border_analytical` + `crop_nn` (margins, per-edge p10–p90 spread, guard
-  edges). B&W rolls / a model error / a degenerate prediction keep the
-  analytical crop; `main()` stops when the preset's model can't load.
+  `fitted_stage.json` points at its own model so). `process_roll` stage B1a
+  `prepare`s every frame (profiles + distributions, frame-parallel), then
+  `decide_roll`s the roll; the frame keeps `crop_nn` (margins, per-edge p10–p90
+  spread, sources: `nn` / `wide rebate` / `nn (wide rebate)` / `guard: …`). A
+  roll no model applies to (`an.crop_model_for`: none named, or a B&W roll
+  without a mono one) FAILS, saying why, and so does one whose named model can't
+  load (`main()` stops on that first).
+  `content_crop()` is the one-frame version. B&W rolls use
+  `CROP_NN_MODEL_BW` (else `CROP_NN_MODEL`) and only a **MONO** model (trainer knob
+  `mono=1`: profiles on the grey frame — `edge_profiles(..., mono=True)` — so B&W
+  is in its input distribution; mono datasets cache separately as
+  `<roll>__<preset>-mono__<key>.npz`; a mono model's adopt targets
+  `CROP_NN_MODEL_BW`; B&W crop GT rolls join only mono training). See "Black &
+  white film".
 - **Inference is numpy** (`crop_nn.forward` mirrors the torch net; masked
   GroupNorm makes the padded training batch == the unpadded profile, 1e-8) —
   darktable runs need no torch. `crop_nn.decide` is shared by production and the
@@ -1501,17 +1456,20 @@ rebate 0.53; the tier's false alarm DSC_0033, a 7.6% over-trim, 0.0001).
   preset + upstream and writes `fitted_stage.json` with `_meta.model_dir/
   model_field`; the manager's Adopt copies `model/` to `presets/stages/crop/
   <name>/` and points the stage at it). Methods `train` (+ cross-validate → ADOPT
-  if better than the base preset's analytical crop on ≥¾ held-out rolls AND in
-  total; + cv final fit) and `evaluate` (torch-free). Files: `tests/
+  if better than the base preset's own crop — its model; NO crop (margins 0)
+  where it names none, `crop_nn_dataset` DATASET_VERSION 3 — on ≥¾ held-out rolls
+  AND in total; + cv final fit) and `evaluate` (torch-free). Files: `tests/
   crop_nn_dataset.py` (cache `tests/nn_cache/crop/`, keyed by the vignette /
   film_base / crop stage digests + annotations + TIFFs), `tests/crop_nn_net.py`
   (torch), `tests/crop_nn_train.py`. Manager help: `crop_nn.METHOD_DOCS` /
   `KNOB_DOCS` / `TOLERANCE_DOCS` / `TOGGLE_DOCS` + `docs/calibration_crop_nn.md`.
-  Configs `crop_nn_cv`, `crop_nn_evaluate`. The manager numbers it `3a` (right
-  after `3. crop`; `inversion_nn` is `4a`).
+  Configs `crop_nn_cv`, `crop_nn_cv_nn_base`, `crop_nn_cv_nn_base_mono`,
+  `crop_nn_evaluate` (all on the active preset since 2026-12-04: a retrain must
+  beat the adopted model). The manager numbers it `3.` — trainers take their
+  `trainer_stage`'s number (`film_base_nn` 2., `inversion_nn_direct` 4.).
 - **Review**: FITTED = the base preset with its crop stage switched to the
-  session's model; the debug UI draws the analytical crop (violet, dashed) under
-  an NN crop when the crop is selected and lists the per-edge uncertainty.
+  session's model; the debug UI lists the per-edge uncertainty + sources when
+  the crop is selected.
 - **Evidence (session `2026-11-30_172035_crop_nn_01`, leave-one-roll-out):**
   crop objective (over + 5·under) 2.148 (better_crop) → 1.497 (−30%, 4/4 rolls),
   violations 38 → 25, edges off by >0.5% 90 → 22, max edge error 7.6% → 3.4%;
@@ -1521,8 +1479,12 @@ rebate 0.53; the tier's false alarm DSC_0033, a 7.6% over-trim, 0.0001).
   (spec 09) darktable's default was `default_nn_crop_and_nn_direct_inversion`
   (NN crop + direct NN inversion); since 2026-12-01 it is
   `default_nn_base_nn_crop_and_nn_direct_inversion` (spec 10: + NN film base,
-  crop retrained on it as `nn_crop_01Dec2026`). Judge NN-crop changes ONLY by
-  leave-one-roll-out.
+  crop retrained on it as `nn_crop_01Dec2026`); since 2026-12-02
+  `default_nn_base_nn_crop_bw_mono_and_nn_direct_inversion` (+ a MONO crop model
+  for B&W rolls, `nn_crop_01Dec2026_bw_mono`); since 2026-12-05 `chain_05Dec2026`
+  (`nn_crop_05Dec2026`; the older crop models + presets were deleted that day);
+  since 2026-12-06 `chain_05Dec2026b` (`nn_crop_05Dec2026b` + mono `nn_crop_bw_05Dec2026b`).
+  Judge NN-crop changes ONLY by leave-one-roll-out.
 - **Training speed (study 2026-12-01; sessions crop_nn_03…05).** The crop is the
   slow kind: ~25 min on 4 rolls vs ~7 for the direct inversion. That's 200 epochs
   of a real conv net vs 60 of a linear map — ~42k vs ~11k optimizer steps.
@@ -1566,18 +1528,25 @@ inversion's params, measurements and constants are never read (vs spec 07's
 - **Selection = the inversion STAGE**: `INVERSION_NN_MODEL` (inversion group `nn`)
   names `presets/stages/inversion/<name>/` (model.json + weights.npz), a model /
   session path or a session name. `process_roll` computes the roll context after
-  B1 and, in B2 after the analytical print tune, replaces `fr["params"]` (keeps
-  `params_analytical` + `inversion_nn` provenance in the session files). B&W rolls
-  and a model that can't load keep the analytical inversion; `main()` stops when
-  the preset's model can't load. Inference is numpy — no torch at run time.
+  B1 and sets `fr["params"]` in B2 (`inversion_nn` provenance in the session
+  files) — since 2026-12-05 the ONLY inversion: no model named, or one that
+  can't load, fails the roll; `main()` stops on it first. B&W rolls run the
+  model's B&W mode (neutral wb, the adaptive film stock, the prior alone), which
+  needs its `prior_bw` (`fit_bw_prior`; without one a B&W roll fails) — see
+  "Black & white film".
+  Inference is numpy — no torch at run time.
 - **Calibration kind `inversion_nn_direct`** — TRAINER of the inversion stage
   (`trainer_stage`); methods train (+ cross-validate → ADOPT if better than the
-  base preset's analytical inversion on ≥¾ held-out rolls, 0 new clip frames;
+  base preset's own direct model — on rolls it was trained on, its recorded
+  held-out result (`tests/heldout_baseline.py`) — on ≥¾ held-out rolls, 0 new
+  clip frames; a base preset without a model is refused;
   + cv final fit) and evaluate (torch-free). Fold table also shows "prior only".
-  Files `tests/nn_direct_dataset.py` (cache `tests/nn_cache/direct/`, built with
-  the base preset's INVERSION_NN_MODEL forced off), `tests/nn_direct_net.py`
+  Files `tests/nn_direct_dataset.py` (cache `tests/nn_cache/direct/`, built up
+  to the inversion — `process_roll(inversion=False)` — + the base preset's own
+  model as the baseline), `tests/nn_direct_net.py`
   (torch), `tests/nn_direct_train.py`. Configs `inversion_nn_direct_cv`,
-  `inversion_nn_direct_evaluate`. Manager number 4b; help = `nn_direct.METHOD_DOCS`
+  `inversion_nn_direct_cv_nn_base`, `inversion_nn_direct_bw_prior`,
+  `inversion_nn_direct_evaluate`. Manager number 4.; help = `nn_direct.METHOD_DOCS`
   / `KNOB_DOCS` / … + `docs/calibration_inversion_nn_direct.md`.
 - **Evidence (session `2026-11-30_222600_inversion_nn_direct_01`,
   leave-one-roll-out, base `default_nn_crop_and_inversion`):** median EMD 0.0488
@@ -1594,7 +1563,9 @@ inversion's params, measurements and constants are never read (vs spec 07's
   (vignette default · film_base default · crop nn_crop_30Nov2026 · inversion
   nn_direct_30Nov2026) = `presets/active.txt` 2026-11-30 → 2026-12-01 (was
   `nn: 29Nov2026`; replaced by spec 10's
-  `default_nn_base_nn_crop_and_nn_direct_inversion`). The model learned on that upstream: retrain after changing
+  `default_nn_base_nn_crop_and_nn_direct_inversion`; both nn_direct_30Nov2026 and
+  nn_direct_01Dec2026 were deleted 2026-12-05 — the current model is
+  `nn_direct_05Dec2026`). The model learned on that upstream: retrain after changing
   vignette / film base / crop.
 - Bump `nn_direct.FEATURE_VERSION` when the inputs change (old models then refuse
   to load). Guarded by `tests/test_nn_direct.py` (numpy == torch, resolution
@@ -1618,13 +1589,19 @@ the base sits / how big it is is never asked.
   rolls' median residual). Numpy inference.
 - **Selection = the film_base STAGE**: `FILM_BASE_NN_MODEL` (film_base group `nn`)
   names `presets/stages/film_base/<name>/`. `process_roll_prefix` computes
-  `frame_pixels` in stage A, then `_nn_film_base` REPLACES the winner (stem = the
-  frame carrying most pooled weight, rgb, factor, rect = largest rect of that
-  frame's pixels within 0.02 D of the colour); `prep/roll["base_nn"]` keeps the
-  analytical winner (→ `film_base.nn` in the session JSON; debug UI shows "film
-  base: NN model …"). B&W rolls skip it, a model error keeps the analytical base,
-  a user override still wins; `main()` stops when the preset's model can't load.
-- **Ground truth**: the film_base kind's approved base. The 4 night rolls of
+  `frame_pixels` in stage A, then `_nn_film_base` IS the roll's base (stem = the
+  frame carrying most pooled weight, rgb, factor, rect =
+  `film_base_nn.largest_mask_rect` of that frame's pixels within 0.02 D of the
+  colour — the gold GLOBAL box / the rect a GT session re-measures);
+  `prep/roll["base_nn"]` → `film_base.nn` in the session JSON (debug UI: "film
+  base: NN model …"). It runs on B&W rolls too (`bw=True`: the learned bias as
+  its channel mean; 0.007 D from the user's base on B&W roll 2306-07-1, where the
+  removed grey search was 0.059 D off) and the same `frame_pixels` feed the
+  film-type detection (`film_type`). No model named, or a model error, FAILS
+  the roll unless a base was set by hand (a user override always wins); `main()`
+  stops first when the preset names no model or it can't load.
+- **Ground truth**: the roll's approved base (`rqt._load_gt_film_base`, the
+  retired `film_base` kind's target). The 4 night rolls of
   2026-11-30 the user opened (2410-1 + 2406-07-1 with an override; 2404-06-1 +
   2305-1 with look edits) are film-base-only ground truth (TIFFs hard-linked to
   the darktable temp folders). Until 2026-12-01 (evening) they had a folder of
@@ -1642,13 +1619,14 @@ the base sits / how big it is is never asked.
     dataset cache keys identical;
   - standalone scripts call `rqt.discover_rolls(gt=…)` for what they need.
 - **Calibration kind `film_base_nn`** — TRAINER of the film_base stage; methods
-  train (+ cross-validate → ADOPT when no roll the analytical gets right goes wrong
+  train (+ cross-validate → ADOPT when no roll the baseline — the base preset's
+  own film base: its model; none = every roll wrong — gets right goes wrong
   and fewer are wrong, or as few with no larger error; + cv final fit) and
   evaluate (torch-free). Training is full-batch Adam (per-cell balanced BCE vs
   "within 0.015 D of the approved colour" + the pooled colour's error),
   deterministic on CPU. Files `tests/film_base_nn_dataset.py` (cache
   `tests/nn_cache/film_base/`), `tests/film_base_nn_train.py`. Configs
-  `film_base_nn_cv`, `film_base_nn_evaluate`. Manager number 2a; help =
+  `film_base_nn_cv`, `film_base_nn_evaluate`. Manager number 2; help =
   `film_base_nn.METHOD_DOCS` / … + `docs/calibration_film_base_nn.md`.
 - **Evidence (session `2026-12-01_020118_film_base_nn_01`, 8 rolls held out):**
   wrong rolls 1 → 0 (2410-1 0.198 → 0.009 D), median 0.0045 → 0.0041 D, max 0.198
@@ -1660,9 +1638,13 @@ the base sits / how big it is is never asked.
   1.4953, the 30Nov model 1.4974; `nn_direct_01Dec2026`: median EMD 0.0384, the
   30Nov model 0.0376 — both level, the base moved ≤0.011 D on their 4 rolls) →
   preset **`default_nn_base_nn_crop_and_nn_direct_inversion`** =
-  `presets/active.txt` since 2026-12-01 (user's call, was
-  `default_nn_crop_and_nn_direct_inversion`). Intermediate training bases: `default_nn_base_and_better_crop`,
-  `default_nn_base_nn_crop_and_inversion`. Retrain crop_nn / inversion_nn_direct
+  `presets/active.txt` 2026-12-01 → 2026-12-02 (user's call, was
+  `default_nn_crop_and_nn_direct_inversion`); since 2026-12-02 its B&W variant
+  `default_nn_base_nn_crop_bw_mono_and_nn_direct_inversion` (crop stage
+  `nn_crop_01Dec2026_bw_mono`: the same colour model + `CROP_NN_MODEL_BW`; colour
+  rolls byte-identical) — see "Black & white film". Intermediate training bases: `default_nn_base_and_better_crop`,
+  `default_nn_base_nn_crop_and_inversion`. All of these were deleted by 2026-12-05;
+  the current model is `nn_base_05Dec2026` (in `chain_05Dec2026b` since 2026-12-06). Retrain crop_nn / inversion_nn_direct
   after any new film base model (configs `crop_nn_cv_nn_base`,
   `inversion_nn_direct_cv_nn_base`; their dataset caches hash the film base
   model's files).
@@ -1671,6 +1653,190 @@ the base sits / how big it is is never asked.
   invariance, cell separability, model I/O, process_roll parity + provenance +
   override + fallbacks + B&W, the schema field + digest rule, kind-aware
   discovery, end-to-end session + manager adopt).
+
+### Analytical code — removed (2026-12-04 / 2026-12-05)
+
+The user's goal: delete the analytical film base / crop / inversion. Done:
+1. The analytical code ran ONLY where no NN model applied — never as a fallback,
+   a guard or a training baseline: the NN crop got its own wide-rebate check +
+   roll guard + roll-median fallback ("NN crop stage"); every trainer's baseline
+   is the base preset's own stage — on rolls its model was TRAINED on, that
+   model's held-out result recorded in its training session, not a live
+   in-sample score (`tests/heldout_baseline.py`, 2026-12-05: found by the
+   weights file; † in the reports; a film-base roll whose approved base changed
+   since keeps its live score; a crop record from before the roll guard is
+   re-scored under it from its recorded margins, `crop_nn_train._redecide`);
+   the debug UI re-runs the direct NN on a
+   corrected crop / film base (`_nn_repredict`, from `inversion_nn.model_ref` +
+   the saved `roll_ctx` / `exposure_ratio`; older sessions recompute
+   analytically); the retrain chain gained the `crop_bw` (mono) step. Colour
+   production byte-identical (2410-1, 2511-12-1 incl. DSC_0002's wide rebate,
+   2512-2601-1).
+2. **The analytical FILM BASE and CROP were DELETED** (user: "Yes delete"):
+   code, constants (`tuning.RETIRED`, dropped on load), the `film_base` / `crop`
+   calibration kinds (`retired_kinds`: history only) and their registry entries,
+   the presets built on them (see "Staged presets"). `presets/default.json` now
+   names the NN film base + crop models. A roll without a film-base model (and no
+   hand-set base) or without a crop model that applies FAILS with the reason;
+   `main()` stops up front when the preset names no film-base / crop / inversion
+   model. Colour
+   output re-verified byte-identical (3 rolls, 113 frames).
+
+3. **The analytical INVERSION was DELETED (2026-12-05)**: `make_params`, the
+   pickers, the region wb, `find_neutral_patch`, `tune_print_params` and their
+   constants (`tuning.RETIRED`, dropped on load — 16 Tuning fields left: the
+   vignette constants + the 4 model settings); the `inversion` calibration
+   kind + registry entries and spec 07's corrective NN (`inversion_nn`,
+   `process_roll(model=)`, the `nn:` dropdown / active.txt entries, `--model` /
+   `NEGA_MODEL`) → `retired_kinds`; the offline instruments
+   `calibrate_histogram_match.py`, `build_residual_dataset.py`,
+   `learn_residual.py`; the presets on it (`default_nn_base_nn_crop_and_inversion`;
+   stage presets `inversion/default`, `calib_on_two`, `calib_on_two_pca` →
+   value-less stubs, deleted later that day). `process_roll(inversion=False)` returns crop + Dmin
+   (+ B&W neutral wb / stock) without params — the direct trainer's dataset
+   path. `presets/default.json` = `chain_05Dec2026`'s stages (since 2026-12-06 `chain_05Dec2026b`'s). A roll without a
+   direct model (B&W: one with a `prior_bw`) FAILS. Production re-verified
+   byte-identical vs the dataset caches the old code built that morning
+   (colour 2511-12-1 + B&W 2209-3, 37/37 frames each: crop, Dmin, model inputs,
+   params). The spec-07 files were deleted the same day (see "NN inversion mode
+   (spec 07)").
+
+**What is left analytical:** only the **vignette** (no NN replacement planned) —
+`detect_dark_border` (holder mask, `BORDER_*`) + the radial envelope fit. The
+debug UI's manual tools (highlight-patch picker, wb wheels, print sliders,
+Brighter/Darker) work on top of any params.
+
+**Retrain chain 05Dec2026 (third B&W roll 2209-3), all on the user's decisions:**
+the vignette was re-fitted (`vignette_05Dec2026`; 2209-3 was rejected). The
+remaining verdicts each lost and were overridden: film base `nn_base_05Dec2026`
+(2510-11-1 at 0.0206 D vs the 0.02 tolerance); colour crop `nn_crop_05Dec2026`
+(the whole loss = one edge of 2510-11-1 DSC_0040, the strip's last frame, where
+the film ends in a bright backlight gap); inversion `nn_direct_05Dec2026` + B&W
+prior (above).
+The B&W mono crop retrain lost 2/3, so the stage keeps `nn_crop_01Dec2026_bw_mono04Dec`
+(trained on the OLD vignette + film base). The chain's upstream check was per
+stage only, which is how it kept that model. **Since 2026-12-05 it checks the
+MODEL too**: every model records `upstream_digests` (crop + film base models
+already did; the direct trainer now too — backfilled into nn_direct_05Dec2026's
+model.json) and `retrain_chain.model_upstream_ok` checks the model a losing step
+keeps (`STEP_MODEL_FIELD`). On chain_05Dec2026 the mono crop model fails it, so
+the next chain whose mono retrain loses STOPS at crop_bw instead of keeping a
+model that never saw its upstream. Lessons, now in the trainers:
+- the colour inversion's DO NOT ADOPT compared against STALE recorded baselines.
+  2510-11-1's ground truth was re-saved on 2026-12-01 23:24, after
+  nn_direct_01Dec2026 was trained: all 38 stored settings were re-made under a
+  newer preset, so the unedited gamma went 4.50 → ~5.09.
+- the same training on the OLD upstream with today's code + GT (diagnostic
+  `2026-12-05_025352_inversion_nn_direct_05`) scored the same as the new one,
+  roll by roll.
+- so a recorded held-out baseline is only valid while the roll's GT and the
+  decision code are unchanged. The crop records are re-scored under the roll
+  guard (`_redecide`). **A GT change is detected since 2026-12-05**: every fold
+  record carries `gt_digest` (`heldout_baseline.gt_digest` = the parts of
+  `convert_legacy_gt.fingerprint` that trainer reads: crop → crops; direct
+  inversion → look + stored settings + crops; film base → the approved base),
+  and a record whose digest differs from the roll's ground truth today is not
+  used (live score; ‡ in the report). The 4 models adopted 2026-12-05 got
+  `heldout_gt_digests` backfilled into model.json (their GT was unchanged since
+  training — checked by file times); older records without a digest are
+  trusted.
+
+### Slimmed to the newest models (2026-12-05)
+
+User: "I just need the newest model executing. And seamless future tuning of
+the current GTs to train the current model further." Everything not needed for
+that was deleted (git history has it):
+- **Ships** (superseded 2026-12-06 by `chain_05Dec2026b`, see "Retrain chain 05Dec2026b"): presets `default` + `chain_05Dec2026` (= `presets/active.txt`);
+  stages `vignette_05Dec2026`, `nn_base_05Dec2026`, `nn_crop_05Dec2026`,
+  `nn_direct_05Dec2026` (each + its model folder) and the model folder
+  `stages/crop/nn_crop_01Dec2026_bw_mono04Dec/` (no stage preset of its own:
+  `nn_crop_05Dec2026` names it as `CROP_NN_MODEL_BW`).
+- **Deleted:** the value-less analytical stubs (`stages/{film_base,crop,inversion}/
+  default`, `crop/better_crop`, `inversion/calib_on_two(_pca)`),
+  `stages/vignette/default`, the 30Nov / 01Dec models and their stage presets,
+  every older composite preset, the 05Dec chain's step presets
+  (`chain_05Dec2026_1_vignette` / `_2_film_base` / `_3_crop`), the 26 configs of
+  the retired kinds, and every `tests/nn_cache` file (all were keyed by deleted
+  presets; the next training rebuilds them).
+- **Still names them, harmlessly:** model.json / stage `_meta` provenance
+  (`base_preset`, `upstream` names — upstream checks compare digests), recorded
+  sessions (history; `--review` of one whose base preset is gone fails), the GT
+  folders' baked `preset` + `inversion_nn.model_ref`. A GT folder renders from its
+  stored settings, and none of its frames saved a `roll_ctx`, so crop edits never
+  re-run a model there (`_nn_inversion_of` → None). Only a film-base RE-ANALYSIS
+  under the baked (deleted) preset fails, with a message; pick a current preset
+  (that already applied to 7 of 11 GT rolls after 2026-12-04).
+- **Held-out baselines still resolve:** `heldout_baseline.training_sessions` finds
+  each current model's session by weights (the mono model's by scanning:
+  `2026-12-04_011649_crop_nn_08`).
+- **Retraining after GT edits** = `retrain_chain` with base `chain_05Dec2026b` since 2026-12-06 (was `chain_05Dec2026`)
+  (plan verified: tag `05Dec2026b` today, next free date tag later). Trainers
+  train from scratch on all GT rolls and must beat the current model's recorded
+  held-out scores (‡ / live where the roll's GT changed). **Known stop:** the
+  mono crop model sits on the pre-05Dec vignette + film base
+  (`model_upstream_ok` False), so a chain whose crop_bw retrain loses STOPS
+  there — before the inversion. The 05Dec chain's mono retrain on the current
+  upstream exists: session `2026-12-05_023900_crop_nn_11` (B&W held out 2/3,
+  total −3%: 2209-3 1.734 → 1.778, 2306-07-1 0.612 → 0.548, 2308-10-1 0.545 →
+  0.486). Adopting it (user's call) removes the stop; the inversion's B&W prior
+  should then be re-fitted on it (chain `start_at` inversion). **Resolved 2026-12-06:** chain 05Dec2026b's mono retrain won 3/4 (`nn_crop_bw_05Dec2026b`).
+
+### Retrain chain 05Dec2026b (new GT rolls 1905-1 + 2305-1, 2026-12-05/06)
+
+New ground truth: **1905-1** (B&W; crop + film base + look) and **2305-1**
+(colour; was film-base-only, now crop + film base + look). 2305-1 is **Kodak
+Vision 250D**, scanned with the Sigma 50 mm; every other colour look roll is
+**Kodak Gold 200** on the Nikkor 60 mm. Chain on `chain_05Dec2026`
+(`2026-12-05_232721_retrain_chain_05`, resumed as `…_235327_retrain_chain_06`):
+- **vignette** kept (all 12 rolls fit); **film base** kept `nn_base_05Dec2026`
+  (retrain a tie: same wrong roll 2510-11-1, median 0.0037 → 0.0036 D).
+- **colour crop** lost 2/5 (total held-out −8%; 2510-11-1 0.526 → 0.371, three
+  losses of +0.004..+0.007, 2305-1 a tie) — **adopted by the user's decision** as
+  `nn_crop_05Dec2026b` (session `2026-12-05_212353_crop_nn_12`).
+- **B&W mono crop** won 3/4 (1905-1 2.41 → 1.94, 2209-3 1.72 → 1.57, 2306-07-1
+  0.61 → 0.58; 2308-10-1 0.23 → 0.56; total −7%) → model
+  `nn_crop_bw_05Dec2026b` (session `…_231814_crop_nn_13`; its stage file was
+  deleted, `nn_crop_05Dec2026b` names the folder as `CROP_NN_MODEL_BW`). This
+  replaced the old-upstream mono model, so the chain no longer stops at crop_bw.
+- **inversion** (`2026-12-05_235325_inversion_nn_direct_08`, on the new crops):
+  colour lost **0/5** (2506-1 0.036 → 0.056, 2510-11-1 0.044 → 0.048,
+  2511-12-1 0.038 → 0.039, 2512-2601-1 0.050 → 0.063, 2305-1 0.057 → 0.057);
+  the B&W prior (4 rolls) won 3/4 (1905-1 0.051 → 0.042). **Adopted by the
+  user's decision** as `nn_direct_05Dec2026b` → preset **`chain_05Dec2026b`** =
+  `presets/active.txt` + `default` since 2026-12-06. The user expects the
+  network to learn each stock's properties from the edits and keeps 2305-1's
+  look in training.
+
+**Why the colour retrain loses (diagnosed, for the next run):**
+- Training is deterministic: the same run without the new rolls reproduced the
+  05Dec held-out scores exactly (`…_233232_inversion_nn_direct_07`). So
+  2305-1 itself makes the Gold rolls worse.
+- Its look is far from the Gold rolls': shadows wb pulled to GREEN on ~30/39
+  frames (wb_low G = 1, R/B ≈ 0.5–0.65; the model predicts ≈ [0.65, 0.66, 1]
+  everywhere), gamma ~6.0 (Gold 4.5–5.0), black ~0.30 (Gold 0.14–0.19).
+- The film base colour can't name the stock: log(G/B) is 0.30 on Vision, 0.47–0.64
+  on Gold. 2512-2601-1, a Gold roll (log R/G 0.75), sits about as far from the
+  other Gold rolls as Vision does.
+- Scratch experiments (no sessions) on the new crop, 4 Gold rolls held out:
+  Gold-only training 0.034 / 0.044 / 0.038 / 0.051 (beats the old model 3/4).
+  All 5 rolls give 0.056 / 0.048 / 0.039 / 0.063. All 5 + an explicit stock
+  one-hot (2305-1 = Vision) give 0.048 / 0.049 / 0.039 / 0.057, so a stock label
+  removes only about half the harm. Vision differs in how the settings change with
+  the picture too, not only in its average.
+- On 2305-1 held out, the Gold prior alone (0.044) beats every network
+  (0.054–0.057): the linear map extrapolates badly to an unseen stock.
+- A second Vision 250D roll is what can make this learnable and testable. Then
+  an explicit per-roll film stock (GT field + a darktable tag at run time) is
+  the natural next design.
+
+Also deleted 2026-12-06 on the user's decision (superseded by
+`chain_05Dec2026b`): preset `chain_05Dec2026`, the chain's intermediate presets
+`chain_05Dec2026b_4_crop_bw` / `_4_crops`, the stage file
+`nn_crop_bw_05Dec2026b.json` (its model folder stays), and `nn_crop_05Dec2026`,
+`nn_direct_05Dec2026` (stage + model) and the model folder
+`nn_crop_01Dec2026_bw_mono04Dec/`. The configs' base preset is now `chain_05Dec2026b`.
+Every model of it passes `model_upstream_ok`, and each one finds its training session
+(`heldout_baseline.training_sessions`).
 
 ## Known Bugs / TODOs
 
@@ -1694,7 +1860,9 @@ the base sits / how big it is is never asked.
       guard; print auto-tune for normal brightness / max speculars.
 - [ ] Baseline still not generated — needs a user-approved debug-UI review
       first (`generate_baseline.py`, writes per-roll `baseline_session/<roll_id>/`).
-- [~] Converge to the wb/print ground truth — IN PROGRESS.
+- [x] Converge to the wb/print ground truth — SUPERSEDED 2026-12-05: the
+      analytical inversion was removed; the direct NN (spec 09) learns the
+      picture. The record:
       **Spec 04 (`specs/04_tune_algo_params_via_histograms.md`, 2026-06-14)
       reframed the loss: the ground truth is the rendered PICTURE (its
       HISTOGRAM), not the (non-unique, exposure↔wb↔black↔gamma-interdependent)
@@ -1749,7 +1917,8 @@ the base sits / how big it is is never asked.
       renders each frame's production params and FAILs if hard-clip fraction
       (any channel >= CLIP_OUT_THR=0.999) exceeds CLIP_MAX_FRAC=1% — so the
       suite can't go green on a clipping tuner. Production tune passes 0/37.
-- [ ] Per-frame wb vs roll-wide wb: the user's manual practice is one synced
+- [x] (moot since 2026-12-05: the analytical wb is gone) Per-frame wb vs
+      roll-wide wb: the user's manual practice is one synced
       wb per roll + per-frame black/soft_clip. Roll-median fallback exists;
       consider a full roll-consensus mode after more debug-UI feedback.
 - [x] gamma: PRINT_GAMMA = **5.0 (spec 04, histogram-matched over all annotated
@@ -1763,7 +1932,8 @@ the base sits / how big it is is never asked.
 - [ ] Live darktable re-verify after the bpp=32 switch: Debug mode, then
       InPlace KeepTemp, check darkroom result, Remove, re-run; confirm
       history doesn't grow on re-apply.
-- [ ] DSC_0002-class indoor frames: wb_low's region estimate can fall back to
+- [x] (moot since 2026-12-05: the analytical wb is gone) DSC_0002-class
+      indoor frames: wb_low's region estimate can fall back to
       the roll-median (B-suppressing), which disagrees noticeably with the
       user's manual pick — the second-session shadow rect ((1.0, 0.748→) wb_low)
       worked. (The shadows PATCH was removed 2026-06-20 — wb_low is region-based
@@ -1776,3 +1946,21 @@ the base sits / how big it is is never asked.
       a darktable restart; guards remain for regressions (Lua reads back
       format.bpp and warns; Python warns on 16-bit TIFF input and records
       source_16bit_tiff in the session).
+- [x] Debug UI: while editing, show current roll's name in window header
+      (2026-12-05: `_window_base_title` / `_roll_title` — review: the current
+      roll; a GT session: `<roll> · <session>`; else `add_gt_roll.guess_roll_id`
+      over source_paths.txt; smoke `roll_in_title`)
+- [x] Debug UI: mouse wheel should work on param name as well (when the param is selected), not only when we move mouse down to slider control
+      (2026-12-05: `ItemTable.on_row_wheel` → `_on_item_row_wheel`, same fine /
+      Shift-coarse step as the slider — over the row AND the whole expanded
+      section: name, value, reset button; smoke `row_wheel_steps_param`)
+- [x] Calib UI: after saving new GT session from darktable, it doesn't appear in the dropdown in calib UI without restarting the calib program, need refresh button or monitor
+      (2026-12-05: `NegaAdapter.gt_signature` polled while the tab is shown;
+      the Refresh button stays; test_add_gt_roll)
+- [x] Calib UI: selecting different sessions for GT doesnt change info below, but should write info on that session, e.g. which preset it used
+      (2026-12-05: `run_calibration.gt_session_text` via `gt_session_info`)
+- [x] Debug UI: ability to copy/paste params without crop
+      (2026-12-05: it never copied the crop; the user wanted that SAID — menu
+      "Copy look … (print + wb — no crop)" / "Paste look … (keeps its crop)",
+      the copy/paste messages + Help name crop + film base as NOT copied;
+      smoke `copy_paste_params` asserts the target's crop is untouched)

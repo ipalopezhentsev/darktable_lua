@@ -1,7 +1,7 @@
 """NN film base — the torch-FREE runtime (specs/10_nn_film_base.md).
 
-A trained model REPLACES the analytical choice of the roll-wide film base
-(`choose_global_base` over the per-frame largest-uniform-orange-RECTANGLE search).
+A trained model picks the roll-wide film base (it replaced the analytical
+largest-uniform-orange-rectangle search, removed 2026-12-04).
 It predicts the base COLOUR directly: where the base sits on the frames, or how
 big a patch it forms, is never asked. Its training target is the colour of the
 base you approved (your override, else the session's stored base) and its score
@@ -163,6 +163,30 @@ def roll_cells(frames):
 
 
 # ---------------------------------------------------------------------------
+# Film type: colour vs black & white (no model needed)
+# ---------------------------------------------------------------------------
+# A colour negative's orange mask tints EVERY bright pixel — film base and the
+# thin scene alike — while a B&W negative is grey (or one faint scan tint). So the
+# mass-weighted median log10(R/G) of the roll's bright colour cells separates
+# them: +0.27…+0.35 on all 8 colour ground-truth rolls, 0.000 on the B&W roll
+# 2306-07-1 (a bluish July B&W scan: about +0.01). The brightest 1% alone is NOT
+# safe: on roll 2512-2601-1 it is neutral light leak.
+BW_RG_MAX = 0.15
+_I_RG = FEATURE_NAMES.index("rg")
+
+
+def film_type(cells):
+    """-> (bw, info) from roll_cells(): bw = the bright cells' mass-weighted
+    median log10(R/G) is below BW_RG_MAX."""
+    rg = np.asarray(cells["X"][:, _I_RG], np.float64)
+    w = np.asarray(cells["cnt"], np.float64)
+    o = np.argsort(rg, kind="stable")
+    c = np.cumsum(w[o])
+    med = float(rg[o][min(int(np.searchsorted(c, c[-1] / 2.0)), len(o) - 1)])
+    return med < BW_RG_MAX, {"median_rg": round(med, 4), "threshold": BW_RG_MAX}
+
+
+# ---------------------------------------------------------------------------
 # Pooling: score-weighted colour of the densest scored cluster
 # ---------------------------------------------------------------------------
 MODE_TOP = 400           # mode search among this many highest-weight cells
@@ -286,21 +310,30 @@ class FilmBaseModel:
         return np.mean([forward(self.weights, f"m{k}.", self.n_hidden, x)
                         for k in range(self.members)], axis=0)
 
-    def predict_cells(self, cells, bias=True):
+    def predict_cells(self, cells, bias=True, bw=False):
         """(base log10 colour (3,), pooling weights p, near-mode mask) of a
-        roll's cells (exposure-normalized, like the cells)."""
+        roll's cells (exposure-normalized, like the cells). bw=True (a black &
+        white roll): the learned bias is applied as its channel MEAN only — it is
+        the colour rolls' residual, and its per-channel split would tint a grey
+        base."""
         p = cell_weights(self.scores(cells["X"]), cells["cnt"])
         col, near = pool_mode(cells["m"], p, self.radius)
-        return (col - self.bias if bias else col), p, near
+        if not bias:
+            return col, p, near
+        return col - (self.bias.mean() if bw else self.bias), p, near
 
-    def predict_roll(self, frames_pix, stems, factors):
-        """The roll's film base from its frames' frame_pixels. -> dict(rgb_norm
-        (linear, exposure-normalized), winner_index (the frame carrying most of
-        the pooled weight), winner_stem, winner_factor, winner_rgb (= rgb_norm x
+    def predict_roll(self, frames_pix, stems, factors, bw=False, cells=None):
+        """The roll's film base from its frames' frame_pixels (`cells` =
+        their roll_cells() when already computed). -> dict(rgb_norm (linear,
+        exposure-normalized), winner_index (the frame carrying most of the pooled
+        weight), winner_stem, winner_factor, winner_rgb (= rgb_norm x
         winner_factor, the value process_roll transfers to every frame), mass (the
-        pooled cluster's share of the weight), cells (count))."""
-        cells = roll_cells(frames_pix)
-        col, p, near = self.predict_cells(cells)
+        pooled cluster's share of the weight), cells (count)). bw: a black & white
+        roll (see predict_cells) — the colour-trained model picked roll
+        2306-07-1's base within 0.009 D of the user's (the grey search: 0.059)."""
+        if cells is None:
+            cells = roll_cells(frames_pix)
+        col, p, near = self.predict_cells(cells, bw=bw)
         # the frame contributing most of the near-mode weight
         sel = near[cells["pair_cell"]]
         w = (p[cells["pair_cell"][sel]] * cells["pair_cnt"][sel]
@@ -325,6 +358,69 @@ def base_mask(fp, rgb_norm, radius=0.02):
     near = np.abs(fp["L"] - np.log10(np.asarray(rgb_norm))).max(axis=1) <= radius
     mask[fp["y"][near], fp["x"][near]] = True
     return mask
+
+
+# the display / GT rect of the base (largest_mask_rect): found on a coarse grid
+RECT_STRIDE_FRAC = 0.004   # coarse-cell side, frac of width (resolution-invariant)
+RECT_SOLID_FRAC = 0.7      # a cell counts when this fraction of its pixels is set
+
+
+def largest_true_rectangle(mask):
+    """Largest axis-aligned all-True rectangle in a boolean 2D array.
+
+    Classic histogram/stack method, O(H*W): row by row, `heights[c]` counts
+    consecutive True cells ending at this row, then the maximal rectangle under
+    that histogram is found with a monotonic stack. Returns (x, y, w, h, area)
+    in mask coordinates; area 0 (and a degenerate rect) if the mask is all-False.
+    The per-row stack runs in Python, so callers pass a COARSE mask
+    (largest_mask_rect) to keep it cheap.
+    """
+    H, W = mask.shape
+    heights = np.zeros(W, dtype=np.int32)
+    best = (0, 0, 0, 0, 0)
+    for row in range(H):
+        heights = np.where(mask[row], heights + 1, 0)
+        hl = heights.tolist()
+        stack = []                       # indices of non-decreasing-height bars
+        c = 0
+        while c <= W:
+            cur = hl[c] if c < W else 0
+            if not stack or cur >= hl[stack[-1]]:
+                stack.append(c)
+                c += 1
+            else:
+                top = stack.pop()
+                ht = hl[top]
+                left = stack[-1] + 1 if stack else 0
+                area = ht * (c - left)
+                if area > best[4]:
+                    best = (left, row - ht + 1, c - left, ht, area)
+    return best
+
+
+def largest_mask_rect(mask):
+    """Largest inscribed rectangle of a boolean mask, found on a COARSE grid (the
+    per-row stack is Python): a coarse cell counts when >= RECT_SOLID_FRAC of its
+    pixels are set; the cell size is a fraction of width, so this is
+    resolution-invariant. Returns ((x, y, w, h) px of `mask`, area as a frame-area
+    FRACTION) or None when no cell is solid. (The display rect of the NN base on
+    its winner frame — auto_negadoctor._nn_film_base.)"""
+    h, w = mask.shape
+    stride = max(int(round(w * RECT_STRIDE_FRAC)), 1)
+    cw, ch = max(w // stride, 1), max(h // stride, 1)
+    coarse = cv2.resize(mask.astype(np.float32), (cw, ch),
+                        interpolation=cv2.INTER_AREA)
+    solid = coarse >= RECT_SOLID_FRAC
+    cx, cy, crw, crh, carea = largest_true_rectangle(solid)
+    if carea == 0:
+        return None
+    # Map the coarse rectangle back to `mask` pixels.
+    sx, sy = w / cw, h / ch
+    px = max(0, min(int(round(cx * sx)), w - 1))
+    py = max(0, min(int(round(cy * sy)), h - 1))
+    pw = min(max(int(round(crw * sx)), 1), w - px)
+    ph = min(max(int(round(crh * sy)), 1), h - py)
+    return (px, py, pw, ph), float(carea) / float(cw * ch)
 
 
 _CACHE = {}
@@ -367,7 +463,7 @@ TRAIN_DEFAULTS = {
     "bias": 1,
     "seed": 0,
     "device": "cpu",
-    "model": "",                # evaluate: the model to score ("" = analytical)
+    "model": "",                # evaluate: the model to score ("" = the baseline)
 }
 METHOD_KEYS = {
     "train": [k for k in TRAIN_DEFAULTS if k != "model"],
@@ -392,19 +488,20 @@ METHOD_DOCS = {
         "TRAIN a network that picks the roll's film base COLOUR directly from the "
         "colours of all its frames (no rectangle search). Tick 'cross-validate' for "
         "the honest test: one model per roll, trained WITHOUT that roll and scored "
-        "on it against the base preset's analytical film base → the ADOPT / DON'T "
-        "verdict. Tick 'cv final fit' to also train the model you can adopt (on "
+        "on it against the base preset's own film base (its model) → the ADOPT / "
+        "DON'T verdict. Tick 'cv final fit' to also train the model you can adopt (on "
         "ALL rolls), written to the session's model/ folder."),
     "evaluate": (
         "SCORE an existing film-base model without training ('model' = a name "
         "under presets/stages/film_base/, a model folder, or a calibration "
         "session). Main use: a NEW roll it never saw. Leave 'model' empty to "
-        "score the base preset's analytical film base alone. Needs no torch."),
+        "score the base preset's own film base alone. Needs no torch."),
 }
 
 KNOB_DOCS = {
     "base_preset": "Preset whose vignette the frames are corrected with, and whose "
-                   "analytical film base is the baseline the model must beat. "
+                   "own film base (its model) is the baseline the model must "
+                   "beat. "
                    "Empty = 'default' (or $NEGA_PRESET) — NOT presets/active.txt.",
     "hidden": "Hidden layer sizes of the cell-scoring network, comma-separated. "
               "Empty = linear (lost badly: it can't say 'bright AND orange').",
@@ -425,7 +522,7 @@ KNOB_DOCS = {
     "device": "cpu (default — the network is tiny) / cuda / auto.",
     "model": "evaluate: the model to score — a name under presets/stages/"
              "film_base/, a model folder, or a calibration session. Empty = the "
-             "analytical film base alone.",
+             "baseline film base alone.",
 }
 
 TOLERANCE_DOCS = {
@@ -437,7 +534,7 @@ TOLERANCE_DOCS = {
 TOGGLE_DOCS = {
     "cross_validate": "Leave-one-roll-out: train one model per roll WITHOUT that "
                       "roll and score it there — the honest unseen-roll numbers "
-                      "and the ADOPT / DON'T verdict (no roll the analytical film "
+                      "and the ADOPT / DON'T verdict (no roll the baseline film "
                       "base gets right may go wrong; fewer wrong rolls, or as few "
                       "and no larger error). Needs ≥2 rolls.",
     "cv_final_fit": "After the folds, also train the final model on ALL rolls and "

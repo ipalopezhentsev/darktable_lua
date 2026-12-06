@@ -20,13 +20,13 @@ runs on the previous one's output.
 | kind | metric (lower = closer) | hard constraint |
 |------|-------------------------|-----------------|
 | `vignette` | per roll: did `fit_vignette_profile` produce a **valid** fit? + its **residual**. objective = `(#rolls rejected)·1e6 + median residual`. | every selected roll must yield a non-rejected fit. |
-| `film_base` | per roll: worst-channel **density error** of the chosen global film base vs the roll's **approved** base (your global-base override in the inversion GT session, else that session's stored winner), re-measured under the current vignette. objective = Σ over rolls of the error beyond `tolerances.base_tol_d` (default 0.02 D) — **0 when every roll is right**. Guide: `auto_negadoctor/docs/calibration_film_base.md`. | — (a wrong roll costs its full error) |
-| `film_base_nn` | the `film_base` metric (worst-channel density error vs your approved base; right within `base_tol_d`) of a **trained NN film base** (spec 10) — the base COLOUR picked from every frame's colours, no rectangle search — next to the base preset's analytical film base on the same rolls. With `cross_validate` every roll is scored by a model trained WITHOUT it → an ADOPT / DON'T verdict. Uses every roll whose film base was reviewed, incl. the film-base-only ones. | — ; ADOPT needs no newly wrong roll and fewer wrong rolls (or as few with no larger error). |
-| `crop` | **total over-trim** = Σ over annotated frames of the *fraction of frame area* of content the detected crop removed **inside** the user's hand-drawn rect. Per-edge over-trim reported as a fraction of the edge dimension — **never pixels**. | **containment** (configurable, see below): the detected crop must not extend outside the user rect. |
-| `crop_nn` | the `crop` metric (over-trim + W·under-trim, frame-area fractions; W = `tolerances.containment_weight`, default 5) of a **trained NN crop** (spec 08), next to the base preset's analytical crop on the same frames. With `cross_validate` every frame is scored by a model trained WITHOUT its roll → an ADOPT / DON'T verdict. | — (soft containment via W); ADOPT needs a win on ≥¾ held-out rolls and in total. |
-| `inversion` | median **histogram EMD** between the algorithm's render and the user's GT-param render over the content crop — `nega_model.histogram_distance`, a pure *picture-vs-picture* comparison (luma/color/highlight), **independent of how the params were derived**. `luma`/`color`/`hi999` also reported. | rendered hard-clip fraction ≤ `tolerances.clip_max_frac` (else `+1e6` per clipping frame). |
-| `inversion_nn` | the SAME picture metric + pixels as `inversion`, scored on the **NN-corrected** render (spec 07). With `cross_validate` every frame is scored by a model trained WITHOUT its roll, next to the analytical result on the same frames → an ADOPT / DON'T verdict. | same clip constraint; ADOPT needs a win on ≥¾ held-out rolls and 0 new clipping frames. |
-| `inversion_nn_direct` | the SAME picture metric + pixels as `inversion`, scored on the render of a **direct NN** (spec 09) — params predicted from the negative + film base + crop alone, the analytical inversion unused. With `cross_validate` every frame is scored by a model trained WITHOUT its roll, next to the base preset's analytical inversion (and the "prior only" single best setting) on the same frames → an ADOPT / DON'T verdict. | same clip constraint; ADOPT needs a win on ≥¾ held-out rolls and 0 new clipping frames. |
+| `film_base` | **retired 2026-12-04**: the analytical film-base search was deleted (`film_base_nn` replaces it). Its old configs and sessions stay as history; the manager lists them under "✕ film_base — retired" and won't load or run them. | — |
+| `film_base_nn` | the `film_base` metric (worst-channel density error vs your approved base; right within `base_tol_d`) of a **trained NN film base** (spec 10) — the base COLOUR picked from every frame's colours, no rectangle search — next to the base preset's own film base (its adopted model; a base preset without one counts every roll wrong) on the same rolls. With `cross_validate` every roll is scored by a model trained WITHOUT it → an ADOPT / DON'T verdict. Uses every roll whose film base was reviewed, incl. the film-base-only ones. | — ; ADOPT needs no newly wrong roll and fewer wrong rolls (or as few with no larger error). |
+| `crop` | **retired 2026-12-04**: the analytical content crop was deleted (`crop_nn` replaces it). Its old configs and sessions stay as history, listed under "✕ crop — retired". The crop metric lives on in `crop_nn`. | — |
+| `crop_nn` | the crop metric — **over-trim + W·under-trim**, both the *fraction of frame area* of content cut away inside / of holder or rebate left in outside your hand-drawn rect, never pixels (W = `tolerances.containment_weight`, default 5) — of a **trained NN crop** (spec 08), next to the base preset's own crop (its adopted model; none = no crop) on the same frames. With `cross_validate` every frame is scored by a model trained WITHOUT its roll → an ADOPT / DON'T verdict. | — (soft containment via W); ADOPT needs a win on ≥¾ held-out rolls and in total. |
+| `inversion` | **retired 2026-12-05**: the analytical inversion was deleted (`inversion_nn_direct` replaces it). Its metric lives on there; its old configs and sessions stay as history, listed under "✕ inversion — retired". | — |
+| `inversion_nn` | **retired 2026-12-05** with the analytical inversion it corrected (spec 07). History only, listed under "✕ inversion_nn — retired". | — |
+| `inversion_nn_direct` | median **histogram EMD** between the render of a **direct NN** (spec 09: params predicted from the negative + film base + crop alone) and your GT-param render over your hand-drawn crop — `nega_model.histogram_distance`, a pure *picture-vs-picture* comparison (luma/color/highlight), independent of how the params were derived. With `cross_validate` every frame is scored by a model trained WITHOUT its roll, next to the base preset's own direct model and the "prior only" single best setting on the same frames → an ADOPT / DON'T verdict. | rendered hard-clip fraction ≤ `tolerances.clip_max_frac`; ADOPT needs a win on ≥¾ held-out rolls and 0 new clipping frames. |
 
 **Untouched = approved.** In a session saved with Ground truth → "Save as
 ground-truth roll…" (`gt_session.json`), a frame you didn't edit counts as
@@ -42,9 +42,9 @@ explicit-only meaning. See [`../fixtures/rolls/README.md`](../fixtures/rolls/REA
 **Which rolls a kind uses.** All rolls live in `../fixtures/rolls/`. A kind uses
 the rolls that are ground truth for what it needs (`run_calibration.discover_kind_rolls`;
 the manager's roll list follows the kind):
-- `film_base` / `film_base_nn`: rolls whose film base was reviewed — including the
+- `film_base_nn`: rolls whose film base was reviewed — including the
   film-base-only rolls, whose crops and look aren't marked;
-- `crop` / `crop_nn`: rolls whose crops were reviewed;
+- `crop_nn`: rolls whose crops were reviewed;
 - the inversion kinds: rolls whose look was reviewed;
 - `vignette`: every roll.
 
@@ -71,75 +71,93 @@ Results → *Adopt as stage preset…* copies the model to
 inversion stage with `INVERSION_NN_MODEL` pointing at the session; Adopt copies
 the model to `../../presets/stages/inversion/<name>/`. Methods `train`
 (+ cross-validate / cv final fit) and `evaluate` (no torch). Configs
-`inversion_nn_direct_cv`, `inversion_nn_direct_evaluate`. Guide:
+`inversion_nn_direct_cv`, `inversion_nn_direct_cv_nn_base`,
+`inversion_nn_direct_bw_prior`, `inversion_nn_direct_evaluate`. Guide:
 `auto_negadoctor/docs/calibration_inversion_nn_direct.md`. First session
 (2026-11-30): held-out 0.0488 → 0.0376, ADOPT.
 
-`inversion_nn` is a TRAINER kind: instead of fitted constants it writes a trained
+`inversion_nn` (retired 2026-12-05 with the analytical inversion; the record
+below is history) was a TRAINER kind: instead of fitted constants it wrote a trained
 model to `<session>/model/` (adopt = copy it to `auto_negadoctor/presets/<name>/`).
 Methods: `train` (+ the cross-validate / cv-final-fit toggles), `evaluate`,
 `oracle` (per-frame direct optimization — the floor the correction ranges allow).
-In the calibration manager, the selected method is described next to the method
-box, every field has a hover tooltip, and **Guide…** opens the full explanation
-([../../docs/calibration_inversion_nn.md](../../docs/calibration_inversion_nn.md)).
-Needs `uv sync --group nn`. Note (2026-11-29): the `inversion` GT picture now
+Its code and guide page were deleted 2026-12-05 (git history); the record is
+`../../specs/07_nn_inversion.md`. Note (2026-11-29): the `inversion` GT picture now
 includes the user's soft_clip edits and is scored over the hand-drawn crop, so
 `inversion` sessions before that date are not directly comparable to later ones.
+
+**Held-out baselines (2026-12-05).** The NN trainers' verdicts compare a
+retrain, held out roll by roll, with the base preset's own stage — usually an
+adopted model. On a roll that model was trained on, its live score is in-sample
+(the B&W mono crop: 0.46 in-sample vs ~1.3 held out), which a held-out retrain
+almost never beats. So there the baseline is the model's own held-out result for
+the roll, recorded in the session it was trained in
+(`../heldout_baseline.py`; the session is found by the model's weights file).
+Reports mark those baselines † and list the live in-sample number beside them.
+Rolls the model never saw are scored live. A crop record is used only for the
+same frame count and containment weight; a film-base record only while the
+roll's approved base is the same frame (else the live score is already
+held out). A crop record from before the roll guard (2026-12-04) is re-scored
+under it: the margins it cut come back from your crop + its signed edge
+errors, and today's guard + wide-rebate exemption are re-applied
+(`crop_nn_train._redecide`). The mono model's 2308-10-1: recorded 2.051 →
+0.545 (its 7 dense-sky edges guarded); the colour records don't change.
+**A recorded result is only valid while the roll's ground truth is
+unchanged.** Retrain chain 05Dec2026 hit this: 2510-11-1's look was re-saved
+after `nn_direct_01Dec2026` was trained. Its colour inversion verdict lost 1/4
+against those stale numbers. The same training on the old upstream with today's
+ground truth (`2026-12-05_025352_inversion_nn_direct_05`) scored the same as the
+retrain. **Since 2026-12-05 this is checked**: every fold record carries
+`gt_digest`, a digest of what that trainer reads from the roll's ground truth
+(crop: your crops; direct inversion: your look edits, the stored settings they
+render from, and your crops; film base: the approved base). A record whose
+digest differs from the roll's ground truth today is not used: the live score
+stays the baseline, and the report lists the roll under ‡. The models adopted
+2026-12-05 had the digests backfilled into their `model.json`
+(`heldout_gt_digests`). Older records carry none and are trusted, so for an
+older base model that check can't help. When a verdict looks off and a roll's
+GT changed since, re-run the base model's own training config on its own base
+preset: that is today's honest baseline.
 
 These compare the *rendered output / detected geometry / fitted envelope* against
 the *annotation/data* — never the inversion math — so they stay valid as the
 algorithm evolves (the whole point of spec 05).
 
-#### Crop containment: HARD vs soft (`tolerances.containment_weight`)
+#### Crop containment weight (`tolerances.containment_weight`)
 
-The crop constants are **global** across every frame, so a HARD containment rule
-(`+1e6` per frame that leaves any border) forces the optimizer to satisfy the
-single worst-prone frame by over-cropping **all** of them — a corner solution
-that loses content and underperforms hand-tuned params. To rebalance, set a
-finite **`containment_weight`** (`W`) in the config's `tolerances`:
-
-```jsonc
-"tolerances": { "containment_weight": 3.0 }
-```
-
-This switches the objective to a **symmetric, area-based** form:
+The crop score is symmetric and area-based:
 
 ```
 objective = total_overtrim_area + W · total_undertrim_area
 ```
 
-`undertrim_area` is the mirror of `overtrim_area` — the fraction of frame area of
-film **border the detector left in** (outside the user rect). Both are frame-area
+`undertrim_area` is the mirror of `overtrim_area`: the fraction of frame area of
+film **border the crop left in** (outside the user rect). Both are frame-area
 fractions, so `W` is the literal exchange rate: *leaving 1 px² of border is W×
-as bad as losing 1 px² of content.*
+as bad as losing 1 px² of content.* `crop_nn` uses the same W twice: to score,
+and to place each crop line (where the probability of being outside your crop
+drops to 1/(1+W)). Default W = 5. The report/index headline shows
+`undertrim … (W=…, viol N)`.
 
-- **larger `W`** → border more expensive → crops inward → **more** over-trim
-  (W→∞ reproduces the old HARD rule).
-- **smaller `W`** → border cheaper → tolerates a sliver of border → **less**
-  over-trim (W→0 ignores border entirely and under-crops).
+(The HARD containment rule — no W, `+1e6` per frame that leaves any border —
+and the advice to sweep W down belonged to the retired analytical `crop` kind,
+whose global constants had to fit every frame at once.)
 
-`W = 1` is the neutral midpoint. To stop over-cropping, **sweep down** from there
-(e.g. `3 → 1 → 0.3`) and pick the smallest `W` whose leftover border you still
-find acceptable in `--review`. Omitting `containment_weight` keeps the original
-HARD rule (so existing sessions reproduce). Ready-made config:
-`configs/crop_descent_soft.json`. The report/index headline shows
-`undertrim … (W=…, viol N)` for soft sessions, `viol N (HARD)` otherwise.
+### Tuning order: the pipeline order
 
-### Tuning order: crop + vignette FIRST, then inversion
+Each stage runs on the output of the ones before it, so tune in pipeline order
+and retrain everything AFTER a stage you changed:
 
-Tune in this order, because **inversion depends on both**:
+1. **vignette** — the film base, the crop and the look are all measured on
+   vignette-CORRECTED data (`load_frame(path, vignette)`).
+2. **film_base_nn** — every frame is divided by the film base; the crop reads
+   its rebate cues against it.
+3. **crop_nn** (+ its mono model for B&W rolls) — the content crop defines the
+   analysis area; every inversion picker (percentiles, wb, the print tune) and
+   the direct NN's features run INSIDE it.
+4. **inversion_nn_direct** — only meaningful once everything feeding it is right.
 
-1. **crop** — the content crop defines the analysis area; every inversion picker
-   (percentiles, wb, the print tune) runs INSIDE it, so a wrong crop lets holder
-   junk poison the levels.
-2. **vignette** — the level/color analysis runs on vignette-CORRECTED data
-   (`load_frame(path, vignette)`), so the fitted vignette shifts Dmin / wb /
-   exposure that inversion then measures.
-3. **inversion** — only meaningful once the crop and vignette feeding it are
-   right. Tuning inversion on a bad crop or vignette chases a moving target.
-
-Crop and vignette are independent of each other (either order); both must be
-settled before the inversion pass. Re-run inversion whenever you re-tune either.
+`retrain_chain` (below) runs steps 2–4 in order from one config.
 
 ### "Another roll fails to auto-find vignette" workflow
 
@@ -496,35 +514,31 @@ mismatch.
 ## Usage
 
 ```sh
-# evaluate the current algorithm (no search) and record a session
+# check the vignette on every roll (no search) and record a session
 uv run python auto_negadoctor/tests/run_calibration.py \
-    --config auto_negadoctor/tests/calibrations/configs/inversion_default.json \
+    --config auto_negadoctor/tests/calibrations/configs/vignette_default.json \
     --method none
-
-# fit, restricted to two rolls, tighter epsilon
-... --config .../inversion_default.json --method coordinate_descent \
-    --rolls 2512-2601-1 2510-11-1 --epsilon 0.0003
 
 # vignette fit (captures each roll's envelope from its TIFFs, then re-fits)
 ... --config .../vignette_default.json
 
-# inversion fit ~2.7x faster/trial via 2x downsampling (INVERSION ONLY): params
-# are re-derived on a downsampled buffer (vignette/film base stay full res, EMD
-# stays full res). For the SEARCH only — re-validate the result with --downsample 1.
-... --config .../inversion_cmaes_downsample2.json     # (or set --downsample 2 on any inversion config)
-... --config .../inversion_descent_downsample2.json
+# score the active preset's NN stages against the ground truth (no training)
+... --config .../film_base_nn_evaluate.json
+... --config .../crop_nn_evaluate.json
+... --config .../inversion_nn_direct_evaluate.json
 
-# cross-validate a re-tune (leave-one-roll-out): does it GENERALIZE across rolls?
-# folds only -> VERDICT (ADOPT / DO NOT ADOPT) + per-constant stability, no preset
-... --config .../inversion_default.json --method cmaes --cross-validate
-# ...and ALSO fit on all rolls to produce the adoptable fitted_preset.json:
-... --config .../inversion_default.json --method cmaes --cross-validate --cv-final-fit
+# retrain the whole NN chain on every ground-truth roll (plan first)
+uv run python auto_negadoctor/tests/retrain_chain.py --dry-run
+... --config .../retrain_chain.json
 
-# review ANY session (crop / vignette / inversion) in the debug UI:
-#   key R flips FITTED (this session) <-> live (current source-code) result;
+# review a vignette / trainer session in the debug UI:
+#   key R cycles FITTED (this session) -> GT -> live (the dropdown's preset);
 #   key N toggles the vignette correction on/off in the preview
-... --review auto_negadoctor/tests/calibrations/2026-06-16_141500_inversion_01
-... --review .../<crop-or-vignette-session> [--review-roll <roll_id>]
+... --review .../<session> [--review-roll <roll_id>]
 ```
+
+(The analytical `film_base` / `crop` / `inversion` kinds' configs — including
+the `inversion_default` / `*_downsample2` examples that stood here — were deleted
+on 2026-12-05; their sessions stay as history.)
 
 The runner **never edits the source** — adopt good fitted values by hand.

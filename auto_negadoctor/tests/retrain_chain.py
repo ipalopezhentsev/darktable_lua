@@ -12,7 +12,11 @@ The steps (docs/adding_a_gt_roll.md), each on the preset the step before produce
                  config's own method only when some roll's vignette is rejected.
   2. film_base — default config `film_base_nn_cv`                 (NN film base)
   3. crop      — default config `crop_nn_cv_nn_base`              (NN crop)
-  4. inversion — default config `inversion_nn_direct_cv_nn_base`  (direct NN inversion)
+  4. crop_bw   — default config `crop_nn_cv_nn_base_mono`         (the B&W rolls'
+                 MONO crop -> CROP_NN_MODEL_BW; judged on the B&W rolls; SKIPPED
+                 when no ground-truth roll is B&W with a reviewed crop)
+  5. inversion — default config `inversion_nn_direct_cv_nn_base`  (direct NN
+                 inversion; it also fits the B&W prior on the B&W rolls)
 Every step is an ordinary recorded session (tests/calibrations/<date>_<kind>_NN/)
 run in its own process — the base preset is applied when run_calibration.py
 starts. A step whose verdict wins (ADOPT; for the vignette: no roll rejected) is
@@ -24,7 +28,7 @@ which is allowed only while that stage still sits on the upstream values it was
 trained on (no upstream warning); otherwise the chain STOPS, because a stage
 must never run on a different upstream than it learned.
 
-When step 4 is reached the result is written as preset `chain_<tag>`; with
+When the last step is reached the result is written as preset `chain_<tag>`; with
 activate it becomes darktable's (presets/active.txt) — only when it has no
 upstream warnings. The chain records its own session `<date>_retrain_chain_NN/`
 (config / results / report.md / chain.log) + a row in INDEX_retrain_chain.md.
@@ -71,9 +75,15 @@ STEPS = [
     Step("film_base", "film_base_nn", "film_base_nn_cv", "film_base", "nn_base",
          "NN film base"),
     Step("crop", "crop_nn", "crop_nn_cv_nn_base", "crop", "nn_crop", "NN crop"),
+    Step("crop_bw", "crop_nn", "crop_nn_cv_nn_base_mono", "crop", "nn_crop_bw",
+         "NN crop for B&W rolls (mono)"),
     Step("inversion", "inversion_nn_direct", "inversion_nn_direct_cv_nn_base",
          "inversion", "nn_direct", "direct NN inversion"),
 ]
+# the model field each step trains: a step that loses keeps the base's model in
+# that field, which must have been trained on the upstream the base gives it
+STEP_MODEL_FIELD = {"film_base": "FILM_BASE_NN_MODEL", "crop": "CROP_NN_MODEL",
+                    "crop_bw": "CROP_NN_MODEL_BW", "inversion": "INVERSION_NN_MODEL"}
 STEP_KEYS = [s.key for s in STEPS]
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
            "Nov", "Dec")
@@ -119,8 +129,10 @@ METHODS = {"run": method_params(), "plan": method_params()}
 
 METHOD_DOCS = {
     "run": "Retrain the pipeline in pipeline order: vignette check (re-fit only "
-           "when a roll is rejected) → NN film base → NN crop → direct NN "
-           "inversion, each step on the preset the step before produced. A step "
+           "when a roll is rejected) → NN film base → NN crop → the B&W rolls' "
+           "mono crop (skipped without B&W crop ground truth) → direct NN "
+           "inversion (+ its B&W prior), each step on the preset the step before "
+           "produced. A step "
            "whose held-out verdict wins is adopted (stage preset + a preset with "
            "it swapped in); a losing step keeps its stage only while nothing "
            "upstream changed, else the chain stops. About an hour on 5 rolls.",
@@ -129,7 +141,8 @@ METHOD_DOCS = {
 }
 KNOB_DOCS = {
     "tag": "Name tag of everything the chain writes: stage presets nn_base_<tag> / "
-           "nn_crop_<tag> / nn_direct_<tag> (+ vignette_<tag> if re-fitted), "
+           "nn_crop_<tag> / nn_crop_bw_<tag> / nn_direct_<tag> (+ vignette_<tag> if "
+           "re-fitted), "
            "presets chain_<tag>_<n>_<step> and the final chain_<tag>. Empty = "
            "today's date (02Dec2026), with b / c / … when those names exist. "
            "Existing names are never overwritten.",
@@ -213,6 +226,34 @@ def free_tag(schema, base_tag, steps):
         if not taken_names(schema, tag, steps):
             return tag
     raise ChainError(f"no free tag left for {base_tag!r}")
+
+
+# --------------------------------------------------------------------------
+# B&W crop ground truth (step crop_bw runs only when there is some)
+# --------------------------------------------------------------------------
+ROLLS_DIR = TESTS / "fixtures" / "rolls"
+
+
+def bw_crop_gt_rolls(rolls_dir=None):
+    """Ground-truth rolls that are black & white and had their crops reviewed
+    (a saved session's gt_session.json + a B&W session file) — what the mono crop
+    step is judged on. Tests stub this."""
+    out = []
+    d = Path(rolls_dir or ROLLS_DIR)
+    if not d.is_dir():
+        return out
+    for roll in sorted(p for p in d.iterdir() if p.is_dir()):
+        for g in sorted(roll.rglob("gt_session.json")):
+            try:
+                reviewed = json.loads(g.read_text(encoding="utf-8")).get("reviewed") or []
+                dbg = next(g.parent.glob("*_debug_nega.json"), None)
+                bw = bool(dbg and json.loads(dbg.read_text(encoding="utf-8")).get("bw"))
+            except Exception:       # noqa: BLE001 — an unreadable session is not GT
+                continue
+            if "crop" in reviewed and bw:
+                out.append(roll.name)
+                break
+    return out
 
 
 # --------------------------------------------------------------------------
@@ -316,6 +357,49 @@ def check_step_configs(configs, configs_dir=None):
 # --------------------------------------------------------------------------
 # the chain
 # --------------------------------------------------------------------------
+def _model_meta(field, ref):
+    """model.json of the model a stage field names (a stage-preset model name,
+    a model folder or a session), or None when it can't be found."""
+    import crop_nn
+    import film_base_nn
+    import nn_direct
+    mod = {"FILM_BASE_NN_MODEL": film_base_nn, "CROP_NN_MODEL": crop_nn,
+           "CROP_NN_MODEL_BW": crop_nn, "INVERSION_NN_MODEL": nn_direct}[field]
+    try:
+        return mod.model_meta(ref)
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def model_upstream_ok(schema, base, step):
+    """(ok, why) — does the model the base preset names in this step's field sit
+    on the upstream it was TRAINED on? The stage check (adopt.stage_upstream_ok)
+    covers only the session that wrote the stage file; a stage can name more
+    than one model (the crop's colour + B&W mono models), and a model kept
+    across a retrain must not run on an upstream it never saw. A model that
+    records no `upstream_digests` (older direct models) is judged by its stage.
+    No model in the field (e.g. no separate B&W crop model): nothing to check."""
+    field = STEP_MODEL_FIELD.get(step.key)
+    if field is None:
+        return True, ""
+    cfg, info = schema.load_with_info(base)
+    ref = getattr(cfg, field, "")
+    if not ref:
+        return True, ""
+    meta = _model_meta(field, ref)
+    if meta is None:
+        return False, f"{field} model {ref!r} can't be read"
+    rec = meta.get("upstream_digests")
+    if not rec:
+        return True, f"{field} model {ref!r} records no upstream (judged by its stage)"
+    moved = [s for s, d in rec.items()
+             if s in info["stages"] and d and d != info["stages"][s]["digest"]]
+    if moved:
+        return False, (f"{field} model {ref!r} was trained on a different "
+                       f"{' / '.join(moved)} than {base} gives it")
+    return True, ""
+
+
 def adopter_ns():
     """What adopt.session_stage needs from an adapter: kind -> stage for trainers."""
     return types.SimpleNamespace(trainer_stage={s.kind: s.stage for s in STEPS
@@ -380,6 +464,14 @@ def _run_steps(summary, state, tag, steps, configs, schema, runner, log, comment
         log("#" * 70)
         note = ((comment.strip() + " — ") if comment.strip() else "") + \
             f"retrain chain {tag}, step {n} ({st.key}) on {base}"
+        if st.key == "crop_bw":
+            bw_rolls = bw_crop_gt_rolls()
+            if not bw_rolls:
+                rec["action"] = ("skipped: no black & white ground-truth roll with "
+                                 "reviewed crops (the mono crop is judged on them)")
+                log(f"[chain] {rec['action']}")
+                continue
+            log(f"[chain] B&W crop ground truth: {', '.join(bw_rolls)}")
         if st.key == "vignette":
             s = runner(st, cfg_name, base, ["--method", "none"], note + ": check", log)
             rec["sessions"].append(s.name)
@@ -415,13 +507,17 @@ def _run_steps(summary, state, tag, steps, configs, schema, runner, log, comment
             continue
         _cfg, info = schema.load_with_info(base)
         ref = info["stages"][st.stage]["ref"] or "inline"
-        if adopt.stage_upstream_ok(info, st.stage):
+        m_ok, m_why = model_upstream_ok(schema, base, st)
+        if adopt.stage_upstream_ok(info, st.stage) and m_ok:
             rec["action"] = (f"NOT adopted — kept {st.stage} '{ref}' (it still sits on "
-                             f"the upstream it was trained on)")
+                             f"the upstream it was trained on)"
+                             + (f"; {m_why}" if m_why else ""))
             log(f"[chain] {rec['action']}")
             continue
-        rec["action"] = (f"NOT adopted, and {st.stage} '{ref}' can't be kept: it was "
-                         f"trained on a different upstream than {base} gives it")
+        rec["action"] = (f"NOT adopted, and {st.stage} '{ref}' can't be kept: "
+                         + (m_why if not m_ok else
+                            f"it was trained on a different upstream than {base} "
+                            "gives it"))
         log(f"[chain] {rec['action']} — STOPPING")
         summary["status"] = "stopped"
         summary["resume_base"] = base

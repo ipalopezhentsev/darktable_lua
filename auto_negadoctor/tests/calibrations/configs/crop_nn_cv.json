@@ -1,12 +1,12 @@
 {
   "kind": "crop_nn",
   "rolls": [],
-  "comment": "NN crop (the swept default regime): leave-one-roll-out verdict vs the analytical better_crop + the final model trained on all rolls.",
+  "comment": "NN crop (the swept default regime): leave-one-roll-out verdict vs the base preset's own crop (the adopted model) + the final model trained on all rolls. (Its analytical-film-base base was removed 2026-12-04; now the same base as crop_nn_cv_nn_base.)",
   "fit": {
     "method": "train",
     "cross_validate": true,
     "cv_final_fit": true,
-    "base_preset": "default_better_crop_and_inversion",
+    "base_preset": "chain_05Dec2026b",
     "epochs": 200,
     "ensemble": 5,
     "channels": 32,

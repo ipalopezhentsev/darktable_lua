@@ -204,161 +204,52 @@ def test_crop_overtrim_metric():
         check("run_quality_tests crop-overtrim self-test", False, e)
 
 
-def test_crop_fields_split_identical():
-    """The crop speedup: detect_content_crop must equal _crop_decide(_crop_fields)
-    — and _crop_decide must honour a per-trial cfg override (proving the runner's
-    precomputed-fields path stays exact). No TIFFs."""
-    print("crop fields/decide split equivalence (no TIFFs):")
-    import numpy as np
-    rng = np.random.default_rng(0)
-    h, w = 240, 320
-    lin = np.full((h, w, 3), 0.5, dtype=np.float32)
-    lin += rng.normal(0, 0.01, lin.shape).astype(np.float32)
-    lin[:5] = 0.001; lin[-4:] = 0.001            # thin dark holder border (so the
-    lin[:, :6] = 0.001; lin[:, -5:] = 0.001      # trim is NOT capped at the max)
-    dmin = np.array([0.9, 0.6, 0.4], dtype=np.float32)
-
-    full = an.detect_content_crop(lin, dmin)
-    fields = an._crop_fields(lin, dmin)
-    split = an._crop_decide(fields)
-    check("detect_content_crop == _crop_decide(_crop_fields)", full == split,
-          (full, split))
-
-    # The runner re-runs ONLY _crop_decide on the precomputed fields per trial,
-    # with a per-trial cfg — _crop_decide MUST read constants from that cfg (not
-    # bake them into fields). BORDER_MAX_FRAC sets the trim cap, so a value BELOW
-    # the default tightens the result even on this saturated synthetic frame
-    # (which trims to the cap) — a clean reactivity probe.
-    tight_frac = 0.05
-    cfg = reg.to_tuning({"BORDER_MAX_FRAC": tight_frac})
-    tighter = an._crop_decide(fields, cfg)            # SAME precomputed fields
-    check("_crop_decide honours a per-trial cfg override on cached fields",
-          tighter != split and max(tighter) <= int(max(h, w) * tight_frac),
-          (split, tighter))
-
-
-def test_inversion_crop_cache():
-    """The inversion full path computes the content crop ONCE (an.attach_crop_cache)
-    and every trial's stage B1 reuses it: identical results, no content_crop call
-    while only inversion constants vary — but a crop-stage change or a film-base
-    override recomputes it, and _down_prefix scales it onto the small grid.
-    Synthetic orange roll, no fixtures."""
-    print("inversion full path: content crop computed once (no TIFF fixtures):")
-    from test_bw import _make_roll, ORANGE_TINT
-    calls = []
-    orig = an.content_crop
-
-    def spy(*a, **k):
-        calls.append(1)
-        return orig(*a, **k)
-
-    def run(prep, cfg, **kw):
-        calls.clear()
-        frames, _roll = an.process_roll(paths, {}, cfg=cfg, prep=prep, **kw)
-        return [f for f in frames if not f.get("error")], len(calls)
-
-    with tempfile.TemporaryDirectory() as tmp:
-        paths = _make_roll(tmp, ORANGE_TINT, n=3, w=240, h=180)
-        cfg = an.DEFAULT_TUNING
-        prefix = an.process_roll_prefix(paths, {}, cfg=cfg)
-        ref, _ = an.process_roll(paths, {}, cfg=cfg, prep=prefix)
-        ref = [f for f in ref if not f.get("error")]
-        n = an.attach_crop_cache(prefix, ref, cfg)
-        check("attach_crop_cache caches every analysed frame",
-              n == len(ref) == 3, (n, len(ref)))
-        an.content_crop = spy
-        try:
-            same, k = run(prefix, cfg)
-            check("same cfg: crop reused (no content_crop call), params identical",
-                  k == 0 and [f["params"] for f in same] == [f["params"] for f in ref]
-                  and [f["border"] for f in same] == [f["border"] for f in ref],
-                  k)
-            check("the precomputed-crop entry never leaks into results",
-                  not any("_crop_cache" in f for f in same))
-            other = cfg.PRINT_GAMMA + 0.5
-            _f, k = run(prefix, reg.to_tuning({"PRINT_GAMMA": other}))
-            check("an inversion-constant trial reuses the crop", k == 0, k)
-            _f, k = run(prefix, reg.to_tuning({"BORDER_MAX_FRAC": 0.05}))
-            check("a crop-stage change recomputes the crop", k == n, k)
-            _f, k = run(prefix, cfg, base_override={
-                "winner_rgb": [v * 0.9 for v in prefix["winner_rgb"]],
-                "winner_factor": prefix["winner_factor"]})
-            check("a film-base override recomputes the crop", k == n, k)
-            down = rc._down_prefix(prefix, 2)
-            pf = next(f for f in prefix["frames"] if f.get("_crop_cache"))
-            df = next(f for f in down["frames"] if f["stem"] == pf["stem"])
-            lin_d = df["_loaded"][1]
-            check("_down_prefix scales the cached crop onto the small grid",
-                  tuple(df["_crop_cache"]["shape"]) == lin_d.shape[:2]
-                  and df["_crop_cache"]["border"] == rc._scale_border(
-                      pf["_crop_cache"]["border"], pf["width"], lin_d.shape[1])
-                  and pf["_crop_cache"]["shape"] == (pf["height"], pf["width"]),
-                  (df["_crop_cache"], pf["_crop_cache"]))
-            _f, k = run(down, cfg)
-            check("a downsampled trial reuses the scaled crop", k == 0, k)
-        finally:
-            an.content_crop = orig
-
-
 def test_registry_apply_restore():
     print("registry apply/restore leaves globals untouched:")
-    before = an.PRINT_GAMMA
-    snap = reg.snapshot(["PRINT_GAMMA"])
-    reg.apply({"PRINT_GAMMA": before + 1.234})
-    changed = an.PRINT_GAMMA
+    before = an.VIG_MIN_STRENGTH
+    snap = reg.snapshot(["VIG_MIN_STRENGTH"])
+    reg.apply({"VIG_MIN_STRENGTH": before + 0.01234})
+    changed = an.VIG_MIN_STRENGTH
     reg.restore(snap)
-    after = an.PRINT_GAMMA
-    check("apply changed the global", abs(changed - (before + 1.234)) < 1e-9)
+    after = an.VIG_MIN_STRENGTH
+    check("apply changed the global", abs(changed - (before + 0.01234)) < 1e-9)
     check("restore put it back", abs(after - before) < 1e-12)
 
 
-def test_registry_tuple_and_int():
-    print("registry handles tuple-element + integer constants:")
-    snap = reg.snapshot(["WB_HIGH_PRIOR[0]", "WB_HIGH_PRIOR[1]", "VIG_BINS"])
-    orig_tuple = an.WB_HIGH_PRIOR
+def test_registry_int():
+    # (negadoctor has no tuple-valued constant left since the analytical
+    # inversion's wb priors went, 2026-12-05; the generic NAME[i] path stays in
+    # common/calibration/registry.py)
+    print("registry handles integer constants:")
+    snap = reg.snapshot(["VIG_BINS"])
     orig_bins = an.VIG_BINS
     try:
-        reg.apply({"WB_HIGH_PRIOR[0]": 2.0})
-        check("indexed write set element 0", abs(an.WB_HIGH_PRIOR[0] - 2.0) < 1e-9,
-              an.WB_HIGH_PRIOR)
-        check("other tuple elements intact",
-              an.WB_HIGH_PRIOR[1] == orig_tuple[1]
-              and an.WB_HIGH_PRIOR[2] == orig_tuple[2], an.WB_HIGH_PRIOR)
-        check("current() reads the element",
-              abs(reg.current("WB_HIGH_PRIOR[0]") - 2.0) < 1e-9)
-        # two indices of the same tuple in one apply
-        reg.apply({"WB_HIGH_PRIOR[1]": 1.5, "WB_HIGH_PRIOR[2]": 0.9})
-        check("multi-index apply rebuilt the tuple once",
-              abs(an.WB_HIGH_PRIOR[1] - 1.5) < 1e-9
-              and abs(an.WB_HIGH_PRIOR[2] - 0.9) < 1e-9, an.WB_HIGH_PRIOR)
         reg.apply({"VIG_BINS": 33.7})
         check("int constant coerced to int", an.VIG_BINS == 34
               and isinstance(an.VIG_BINS, int), an.VIG_BINS)
     finally:
         reg.restore(snap)
-    check("restore put the whole tuple back", an.WB_HIGH_PRIOR == orig_tuple,
-          an.WB_HIGH_PRIOR)
     check("restore put the int back", an.VIG_BINS == orig_bins)
 
 
 def test_build_spec_rejects_unknown():
     print("build_spec rejects a non-fittable param:")
     try:
-        rc.build_spec("inversion", {"NOT_A_PARAM": {}})
+        rc.build_spec("vignette", {"NOT_A_PARAM": {}})
         check("raised", False, "no error")
     except ValueError:
         check("raised", True)
     # and accepts a real one, seeding init from the live value
-    spec = rc.build_spec("inversion", {"PRINT_GAMMA": {}})
-    check("init seeded from source", abs(spec["PRINT_GAMMA"]["init"]
-                                         - an.PRINT_GAMMA) < 1e-12)
+    spec = rc.build_spec("vignette", {"VIG_MIN_STRENGTH": {}})
+    check("init seeded from source", abs(spec["VIG_MIN_STRENGTH"]["init"]
+                                         - an.VIG_MIN_STRENGTH) < 1e-12)
     # "all" expands to the whole catalog for the kind
-    all_spec = rc.build_spec("inversion", "all")
-    check("'all' expands to the full inversion catalog",
-          len(all_spec) == len(reg.fittable("inversion")) and len(all_spec) > 20,
+    all_spec = rc.build_spec("vignette", "all")
+    check("'all' expands to the full vignette catalog",
+          len(all_spec) == len(reg.fittable("vignette")) and len(all_spec) > 10,
           len(all_spec))
-    check("'all' includes the white-balance levers",
-          "WB_LOW_DESAT" in all_spec and "WB_HIGH_PRIOR[0]" in all_spec)
+    check("'all' includes the holder-mask + profile-fit levers",
+          "BORDER_MAX_FRAC" in all_spec and "VIG_TAIL_JUMP_MAX" in all_spec)
 
 
 # A real centre-brightest radial vignette envelope (roll 2512-2601-1, captured
@@ -460,8 +351,8 @@ def test_session_end_to_end_vignette():
 
 
 def test_trainer_session():
-    """A TRAINER kind (inversion_nn's path) through the shared runner, with a fake
-    trainer (no torch, no TIFFs): the staged artifact lands in the session, the
+    """A TRAINER kind through the shared runner, with a fake trainer kind
+    `fake_nn` (no torch, no TIFFs): the staged artifact lands in the session, the
     report embeds the trainer's body, the INDEX row is written, cross-validation is
     routed to the trainer with the flag set — and a FAILING trainer leaves no
     session behind. Also: sessions are matched by EXACT kind tag."""
@@ -493,18 +384,24 @@ def test_trainer_session():
     with tempfile.TemporaryDirectory() as tmp:
         o_dir, o_disc = rc.CALIB_DIR, rc.discover_image_rolls
         o_tr = dict(rc.NegaAdapter.trainers)
+        o_wk, o_hl = rc._worst_key, rc._headline
         rc.CALIB_DIR = Path(tmp) / "calibrations"
         rc.discover_image_rolls = fake_disc
-        rc.NegaAdapter.trainers["inversion_nn"] = fake_trainer
+        rc.NegaAdapter.trainers["fake_nn"] = fake_trainer
+        # the fake kind reports like the direct NN inversion trainer
+        rc.METRIC_NAME["fake_nn"] = rc.METRIC_NAME["inversion_nn_direct"]
+        rc._worst_key = lambda k: o_wk("inversion_nn_direct" if k == "fake_nn" else k)
+        rc._headline = lambda k, agg: o_hl(
+            "inversion_nn_direct" if k == "fake_nn" else k, agg)
         try:
-            cfg = {"kind": "inversion_nn", "rolls": [], "fit": {"method": "train"}}
+            cfg = {"kind": "fake_nn", "rolls": [], "fit": {"method": "train"}}
             session = rc.run_session(cfg)
             cv_session = rc.run_cross_validation(
-                {"kind": "inversion_nn", "rolls": [], "fit": {"method": "train"}})
+                {"kind": "fake_nn", "rolls": [], "fit": {"method": "train"}})
             cv_flag = seen.get("cv")
             failed = None
             try:
-                rc.run_session({"kind": "inversion_nn", "rolls": [],
+                rc.run_session({"kind": "fake_nn", "rolls": [],
                                 "fit": {"method": "train", "fail": True}})
             except RuntimeError as e:
                 failed = str(e)
@@ -513,6 +410,8 @@ def test_trainer_session():
             rc.CALIB_DIR, rc.discover_image_rolls = o_dir, o_disc
             rc.NegaAdapter.trainers.clear()
             rc.NegaAdapter.trainers.update(o_tr)
+            rc.METRIC_NAME.pop("fake_nn", None)
+            rc._worst_key, rc._headline = o_wk, o_hl
         check("trainer session folder created", session is not None and session.is_dir())
         if not session:
             return
@@ -523,8 +422,8 @@ def test_trainer_session():
         report = (session / "report.md").read_text(encoding="utf-8")
         check("report embeds the trainer's body + the shared tail",
               "FAKE TRAINER BODY" in report and "## Per-roll" in report)
-        idx = (session.parent / "INDEX_inversion_nn.md").read_text(encoding="utf-8")
-        check("INDEX_inversion_nn.md row uses the trainer's method_desc",
+        idx = (session.parent / "INDEX_fake_nn.md").read_text(encoding="utf-8")
+        check("INDEX_fake_nn.md row uses the trainer's method_desc",
               "train(fake)" in idx)
         check("cross-validation routed to the trainer with the flag set",
               cv_session is not None and cv_flag is True)
@@ -539,25 +438,32 @@ def test_trainer_session():
 
 def test_manager_docs_complete():
     """Every method / knob / tolerance the calibration manager offers has help
-    text (shown next to the method box + as tooltips), and inversion_nn's Guide
+    text (shown next to the method box + as tooltips), and each trainer's Guide
     page loads — so a new knob can't ship undocumented."""
     print("\n[manager help text]")
-    import nn_spec
+    import crop_nn
+    import film_base_nn
+    import nn_direct
     from common.calibration import calib_ui
-    d = rc.ADAPTER.docs.get("inversion_nn") or {}
-    check("inversion_nn: every method described",
-          set(d.get("methods", {})) == set(nn_spec.METHOD_KEYS),
-          set(nn_spec.METHOD_KEYS) ^ set(d.get("methods", {})))
-    knobs = {k for keys in nn_spec.METHOD_KEYS.values() for k in keys}
-    check("inversion_nn: every method parameter documented",
-          knobs <= set(d.get("knobs", {})), knobs - set(d.get("knobs", {})))
-    tols = {t for t, _ in nn_spec.tolerance_fields()}
-    check("inversion_nn: every tolerance documented",
-          tols <= set(d.get("tolerances", {})), tols - set(d.get("tolerances", {})))
-    check("inversion_nn: both CV toggles documented",
-          {"cross_validate", "cv_final_fit"} <= set(d.get("toggles", {})))
-    check("inversion_nn: Guide page loads",
-          "## The three methods" in (d.get("guide") or ""))
+    for kind, mod in (("crop_nn", crop_nn), ("film_base_nn", film_base_nn),
+                      ("inversion_nn_direct", nn_direct)):
+        d = rc.ADAPTER.docs.get(kind) or {}
+        check(f"{kind}: every method described",
+              set(d.get("methods", {})) == set(mod.METHOD_KEYS),
+              set(mod.METHOD_KEYS) ^ set(d.get("methods", {})))
+        knobs = {k for keys in mod.METHOD_KEYS.values() for k in keys}
+        check(f"{kind}: every method parameter documented",
+              knobs <= set(d.get("knobs", {})), knobs - set(d.get("knobs", {})))
+        tols = {t for t, _ in mod.tolerance_fields()}
+        check(f"{kind}: every tolerance documented",
+              tols <= set(d.get("tolerances", {})), tols - set(d.get("tolerances", {})))
+        check(f"{kind}: both CV toggles documented",
+              {"cross_validate", "cv_final_fit"} <= set(d.get("toggles", {})))
+        check(f"{kind}: Guide page loads", "\n## " in (d.get("guide") or ""))
+    check("the retired kinds are listed with why",
+          {"film_base", "crop", "inversion", "inversion_nn"}
+          <= set(rc.NegaAdapter.retired_kinds)
+          and not set(rc.NegaAdapter.retired_kinds) & set(rc.ADAPTER.kinds()))
     gen = {k for ps in calib_ui.METHOD_PARAMS.values() for k, _t, _d in ps}
     check("generic: every optimizer method described",
           set(calib_ui.METHODS) <= set(calib_ui.METHOD_DOCS))
@@ -567,21 +473,17 @@ def test_manager_docs_complete():
 
 def test_to_tuning_builds_cfg():
     """reg.to_tuning builds an immutable Tuning from overrides: scalar, int
-    coercion, indexed tuple element, and {} == DEFAULT_TUNING — the thread-safe
-    replacement for the global-mutating apply()."""
+    coercion, and {} == DEFAULT_TUNING — the thread-safe replacement for the
+    global-mutating apply()."""
     print("registry.to_tuning builds a per-trial cfg:")
     base = an.DEFAULT_TUNING
     check("to_tuning({}) == DEFAULT_TUNING", reg.to_tuning({}) == base)
-    cfg = reg.to_tuning({"PRINT_GAMMA": 9.0, "VIG_BINS": 40.4,
-                         "WB_HIGH_PRIOR[1]": 1.5})
-    check("scalar override applied", cfg.PRINT_GAMMA == 9.0)
+    cfg = reg.to_tuning({"VIG_MIN_STRENGTH": 0.05, "VIG_BINS": 40.4})
+    check("scalar override applied", cfg.VIG_MIN_STRENGTH == 0.05)
     check("int constant coerced to int", cfg.VIG_BINS == 40
           and isinstance(cfg.VIG_BINS, int), cfg.VIG_BINS)
-    check("indexed tuple element patched, siblings kept",
-          cfg.WB_HIGH_PRIOR[1] == 1.5
-          and cfg.WB_HIGH_PRIOR[0] == base.WB_HIGH_PRIOR[0], cfg.WB_HIGH_PRIOR)
     check("DEFAULT_TUNING is immutable / untouched",
-          an.DEFAULT_TUNING.PRINT_GAMMA == base.PRINT_GAMMA)
+          an.DEFAULT_TUNING.VIG_MIN_STRENGTH == base.VIG_MIN_STRENGTH)
 
 
 def test_tuning_presets():
@@ -610,17 +512,14 @@ def test_tuning_presets():
             check(f"rejects {label} key", False)
         except ValueError:
             check(f"rejects {label} key", True)
-    # a fitted cfg (indexed + int + scalar overrides) round-trips via dump/load
-    cfg = reg.to_tuning({"PRINT_GAMMA": 4.25, "WB_HIGH_PRIOR[0]": 2.0,
-                         "PRINT_TUNE_ITERS": 14.0})
+    # a fitted cfg (int + scalar overrides) round-trips via dump/load
+    cfg = reg.to_tuning({"VIG_MIN_STRENGTH": 0.03, "VIG_BINS": 14.0})
     with tempfile.TemporaryDirectory() as d:
         p = os.path.join(d, "fp.json")
         tuning.dump(cfg, p)
         back = tuning.load(p)
     check("fitted preset dump/load is identity", back == cfg)
-    check("int field stayed int through JSON", isinstance(back.PRINT_TUNE_ITERS, int))
-    check("tuple field stayed tuple through JSON",
-          isinstance(back.WB_HIGH_PRIOR, tuple) and back.WB_HIGH_PRIOR[0] == 2.0)
+    check("int field stayed int through JSON", isinstance(back.VIG_BINS, int))
     # nested layout: dump writes the GROUPS tree; GROUPS partitions FIELDS
     nested = tuning.to_nested(dflt)
     leaves = [n for kind in nested.values() for sub in kind.values() for n in sub]
@@ -628,8 +527,9 @@ def test_tuning_presets():
     pipeline = ["vignette", "film_base", "crop", "inversion"]
     check("top level is the calibration kinds, in pipeline order",
           list(nested) == pipeline, list(nested))
-    check("every top-level group is a calibration kind",
-          set(nested) <= set(rc.ADAPTER.kinds()), sorted(rc.ADAPTER.kinds()))
+    check("every top-level group is a calibration kind or a trainer's stage",
+          set(nested) <= set(rc.ADAPTER.kinds())
+          | set(rc.ADAPTER.trainer_stage.values()), sorted(rc.ADAPTER.kinds()))
     check("dump writes nested (kinds at top level)", list(json.load(
         open(tuning.preset_path("default")))) == pipeline)
     # an OLD flat preset still loads (back-compat)
@@ -638,21 +538,35 @@ def test_tuning_presets():
         json.dump(tuning.to_mapping(dflt), open(fp, "w"))
         check("flat preset still loads", tuning.load(fp) == dflt)
     # an OLD nested preset (film_base under inversion, predating the defaulted
-    # fields) still loads — the shipped named presets and NN base copies are so
+    # fields, still carrying the RETIRED analytical film-base / crop / inversion
+    # constants and BORDER_MAX_FRAC in the crop group) still loads — the NN
+    # models' frozen base copies and recorded sessions are so
     old = tuning.to_nested(dflt)
     fb = old.pop("film_base")
-    old["inversion"]["film_base"] = {n: v for sub in fb.values() for n, v in sub.items()
-                                     if n != "BASE_REL_DENSITY_TOL"}
+    old["inversion"]["film_base"] = {n: v for sub in fb.values() for n, v in sub.items()}
+    old["inversion"]["film_base"].update(BASE_MIN_LUMA=0.05, BASE_REL_DENSITY_TOL=0.1)
+    old["inversion"]["print"] = {"PRINT_GAMMA": 5.0, "PRINT_HI_CEIL": 0.97,
+                                 "WB_HIGH_PRIOR": [1.5, 1.2, 1.0]}
     old["vignette"]["profile"].pop("VIG_TAIL_JUMP_MAX")
+    old["crop"]["rebate"] = {"CROP_REBATE_MAX_FRAC": 0.04,
+                             "BORDER_MAX_FRAC": old["vignette"]["holder_mask"].pop(
+                                 "BORDER_MAX_FRAC")}
+    check("the retired names are known to the schema",
+          {"BASE_MIN_LUMA", "BASE_REL_DENSITY_TOL", "CROP_REBATE_MAX_FRAC",
+           "PRINT_GAMMA", "PRINT_HI_CEIL", "WB_HIGH_PRIOR"} <= set(tuning.RETIRED))
     with tempfile.TemporaryDirectory() as d:
         fp = os.path.join(d, "old_nested.json")
         json.dump(old, open(fp, "w"))
         back = tuning.load(fp)
-        check("old nested preset loads; added fields take their defaults",
-              back == dflt._replace(BASE_REL_DENSITY_TOL=0.1, VIG_TAIL_JUMP_MAX=1.5))
+        check("old nested preset loads; retired fields dropped, added fields "
+              "take their defaults", back == dflt._replace(VIG_TAIL_JUMP_MAX=1.5))
+        no_border = tuning.to_mapping(dflt)
+        no_border.pop("BORDER_MAX_FRAC")
+        check("BORDER_MAX_FRAC defaults to 0.08 when a preset lacks it",
+              tuning.from_mapping(no_border).BORDER_MAX_FRAC == 0.08)
     try:
         missing = dict(tuning.to_mapping(dflt))
-        missing.pop("BASE_MIN_LUMA")
+        missing.pop("VIG_BINS")
         tuning.from_mapping(missing)
         check("a missing field WITHOUT a default still fails", False)
     except ValueError:
@@ -741,15 +655,13 @@ def main():
     test_contributions()
     test_principal_components()
     test_crop_overtrim_metric()
-    test_crop_fields_split_identical()
-    test_inversion_crop_cache()
     test_to_tuning_builds_cfg()
     test_tuning_presets()
     test_random_search_parallel_equivalence()
     test_cmaes_parallel_equivalence()
     test_spsa_parallel_equivalence()
     test_registry_apply_restore()
-    test_registry_tuple_and_int()
+    test_registry_int()
     test_build_spec_rejects_unknown()
     test_vignette_objective_penalizes_rejection()
     test_session_end_to_end_vignette()

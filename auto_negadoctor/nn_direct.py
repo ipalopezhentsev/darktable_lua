@@ -1,13 +1,11 @@
 """NN inversion, DIRECT mode — the torch-FREE runtime (specs/09_nn_inversion_direct.md).
 
-A trained model REPLACES the analytical inversion. Per frame it predicts the 8
-negadoctor params the user edits (wb_low, wb_high, D_max, offset, black,
-exposure, gamma, soft_clip) straight from the NEGATIVE inside the content crop,
-given only what the upstream stages produced: the vignette-corrected frame, the
-film base (Dmin) and the crop. Nothing of the analytical inversion — its pickers,
-wb searches, print tune or constants — is read; the analytical result is only
-kept beside it for comparison and as the fallback. (The other NN mode, spec 07's
-`inversion_nn`, CORRECTS the analytical result instead.)
+A trained model IS the inversion (the analytical inversion it replaced was
+deleted 2026-12-05). Per frame it predicts the 8 negadoctor params the user
+edits (wb_low, wb_high, D_max, offset, black, exposure, gamma, soft_clip)
+straight from the NEGATIVE inside the content crop, given only what the upstream
+stages produced: the vignette-corrected frame, the film base (Dmin) and the crop.
+A preset whose inversion stage names no model makes the roll FAIL.
 
 INPUTS (`frame_inputs`; identical code at training and inference). Everything is
 measured on the density above the film base, d = log10(Dmin / pixel), sampled at
@@ -34,6 +32,20 @@ LOOK on any frame (the network never has to learn darktable's maths):
 Each output is a PRIOR plus a tanh-bounded per-frame move. The prior is fitted in
 closed form on the training rolls (the best single setting of this space for the
 user's edits); a zero network output reproduces it.
+
+BLACK & WHITE rolls (predict_frame(bw=True)): the white balance is the frame's
+NEUTRALIZING wb from process_roll (nm.bw_neutralize — evens the per-channel
+density slopes; [1,1,1] when none is given), decided before the tone is solved so
+black + exposure fit it, and the params carry the frame's neutralized Dmin + the
+film stock process_roll chose (nm.bw_film_stock). No per-frame network move is
+applied — the network learned on colour inputs (casts, per-channel Dmin) a B&W
+frame doesn't have — so a B&W frame gets the PRIOR's look, adapted to the frame
+by the anchored tone (its own thin / dense ends). The prior is the model's
+`prior_bw` (fitted on B&W ground truth: fit_bw_prior) when it has one, else the
+colour prior's tone / D_max / offset / gamma / soft_clip. PRODUCTION
+(process_roll) runs the B&W mode only with a prior_bw — on roll 2306-07-1 the
+colour prior printed B&W ~0.06 brighter (luma) than the look the user accepted —
+so a B&W roll FAILS under a model without one (an.inversion_model_for says why).
 
 Like the NN crop stage (crop_nn.py) the network is tiny, so inference is a numpy
 forward pass over weights exported from the torch trainer
@@ -234,10 +246,12 @@ def tone_ends(modes, A, samples, wb_high, wb_low, d_max, offset):
             transmission(A[:, 1], wb_high, wb_low, d_max, offset))
 
 
-def decode(g, anchors, prior, modes, samples=None):
+def decode(g, anchors, prior, modes, samples=None, bw=False, bw_wb=None):
     """Network outputs g (B, N_OUT) in [-1, 1] (tanh, ensemble-combined) + anchors
     (B, 4, 3) [+ pixel samples (B, S, 3) for tone "quantile"] -> dict of batched
-    params (wb_* (B,3), scalars (B,))."""
+    params (wb_* (B,3), scalars (B,)). bw=True (a black & white roll): the wb is
+    `bw_wb` = (wb_low, wb_high), each (3,) or (B,3) — the frames' neutralizing wb
+    — or [1,1,1]; the tone is solved for it."""
     g = np.asarray(g, np.float64)
     A = np.asarray(anchors, np.float64)
     R = ranges_for(modes["tone"])
@@ -268,6 +282,14 @@ def decode(g, anchors, prior, modes, samples=None):
     g_h = _zs(-np.log(np.maximum(r, D_FLOOR)))
     wh = np.exp(P["wb_high"] + _zs(R["wb_high"] * col("wb_high")) + a_h[:, None] * g_h)
     wb_high = np.clip(wh / wh.min(axis=1, keepdims=True), *nm.WB_RANGE)
+    if bw:
+        if bw_wb is None:
+            wb_low, wb_high = np.ones_like(wb_low), np.ones_like(wb_high)
+        else:
+            wb_low = np.broadcast_to(np.asarray(bw_wb[0], np.float64),
+                                     wb_low.shape).copy()
+            wb_high = np.broadcast_to(np.asarray(bw_wb[1], np.float64),
+                                      wb_high.shape).copy()
 
     if modes["tone"] in ("anchored", "quantile"):
         p_lo = P["tone_lo"] + R["tone_lo"] * col("tone_lo")[:, 0]
@@ -287,9 +309,10 @@ def decode(g, anchors, prior, modes, samples=None):
             "black": black, "exposure": exposure, "gamma": gamma, "soft_clip": soft}
 
 
-def to_params(dec, i, dmin):
-    """Row i of decode()'s output -> a full negadoctor params dict (colour film)."""
-    return {"film_stock": 1, "Dmin": [float(v) for v in dmin[:3]],
+def to_params(dec, i, dmin, film_stock=1):
+    """Row i of decode()'s output -> a full negadoctor params dict (film_stock 1 =
+    colour; a B&W roll passes the stock nm.bw_film_stock chose)."""
+    return {"film_stock": int(film_stock), "Dmin": [float(v) for v in dmin[:3]],
             "wb_high": [float(v) for v in dec["wb_high"][i]],
             "wb_low": [float(v) for v in dec["wb_low"][i]],
             "D_max": float(dec["D_max"][i]), "offset": float(dec["offset"][i]),
@@ -299,7 +322,7 @@ def to_params(dec, i, dmin):
 
 
 # ---------------------------------------------------------------------------
-# The network, numpy forward (mirror of nn_model.NegaNet in eval mode):
+# The network, numpy forward (mirror of tests/nn_direct_net.NegaNet in eval mode):
 # (Linear -> LayerNorm -> GELU) x hidden -> Linear head; ensemble -> tanh mean,
 # shrunk toward the prior where the members disagree.
 # ---------------------------------------------------------------------------
@@ -326,7 +349,7 @@ def forward(weights, prefix, n_hidden, x):
 
 def ensemble_g(raws, kappa=1.0):
     """Members' raw outputs -> one g in [-1, 1]: mean of tanh, shrunk toward 0
-    (the prior) where they disagree: m * m²/(m² + kappa·var). = nn_model.ensemble_s."""
+    (the prior) where they disagree: m * m²/(m² + kappa·var)."""
     S = np.stack([np.tanh(r) for r in raws])
     m = S.mean(axis=0)
     if S.shape[0] < 2 or kappa <= 0:
@@ -387,6 +410,11 @@ class DirectModel:
         self.n_hidden = len(meta["hidden"])
         self.kappa = float(meta.get("agree_kappa", 1.0))
         self.prior = {k: np.asarray(v, np.float64) for k, v in meta["prior"].items()}
+        # the B&W look (fit_bw_prior on B&W ground truth); absent = the colour
+        # prior's tone / D_max / offset / gamma / soft_clip (its wb is unused)
+        pb = meta.get("prior_bw")
+        self.prior_bw = ({k: np.asarray(v, np.float64) for k, v in pb.items()}
+                         if pb else None)
         self.modes = {"tone": meta.get("tone_mode", "anchored"),
                       "wb_gray": bool(meta.get("wb_gray", True))}
         self.mu = np.asarray(weights["mu"], np.float64)
@@ -422,19 +450,76 @@ class DirectModel:
         return ensemble_g([forward(self.weights, f"m{k}.", self.n_hidden, x)
                            for k in range(self.members)], self.kappa)
 
-    def predict(self, feats, anchors, dmins, samples=None):
+    def predict(self, feats, anchors, dmins, samples=None, bw=False, film_stock=1,
+                bw_wb=None):
         """Params dicts for a batch of frames (feats (B,F), anchors (B,4,3),
-        dmins (B,3), pixel samples (B,S,3))."""
-        dec = decode(self.g(feats), np.asarray(anchors).reshape(-1, 4, 3),
-                     self.prior, self.modes, samples)
-        return [to_params(dec, i, dmins[i]) for i in range(len(dmins))]
+        dmins (B,3), pixel samples (B,S,3)). bw=True: the B&W mode (module doc)
+        — the prior alone, the frames' neutralizing wb `bw_wb`, `film_stock`
+        written."""
+        A = np.asarray(anchors).reshape(-1, 4, 3)
+        if bw:
+            dec = decode(np.zeros((len(A), N_OUT)), A, self.bw_prior(), self.modes,
+                         samples, bw=True, bw_wb=bw_wb)
+        else:
+            dec = decode(self.g(feats), A, self.prior, self.modes, samples)
+            film_stock = 1
+        return [to_params(dec, i, dmins[i], film_stock) for i in range(len(dmins))]
 
-    def predict_frame(self, lin, border, dmin, roll_ctx, exposure_ratio=1.0):
-        """(params, info) of one frame (thread-safe: numpy only, no state)."""
+    def bw_prior(self):
+        """The prior a B&W frame is decoded with (prior_bw, else the colour one)."""
+        return self.prior_bw if self.prior_bw is not None else self.prior
+
+    def predict_frame(self, lin, border, dmin, roll_ctx, exposure_ratio=1.0,
+                      bw=False, film_stock=1, bw_wb=None):
+        """(params, info) of one frame (thread-safe: numpy only, no state). bw:
+        a black & white roll (module doc); `dmin` is then the frame's neutralized
+        Dmin and `bw_wb` its (wb_low, wb_high)."""
         feats, anchors, samples = frame_inputs(lin, border, dmin, roll_ctx,
                                                exposure_ratio)
-        p = self.predict(feats[None], anchors[None], [dmin], samples[None])[0]
-        return p, {"model": self.name, "tone_mode": self.modes["tone"]}
+        p = self.predict(feats[None], anchors[None], [dmin], samples[None], bw=bw,
+                         film_stock=film_stock, bw_wb=bw_wb)[0]
+        info = {"model": self.name, "tone_mode": self.modes["tone"]}
+        if bw:
+            info["bw"] = ("B&W prior" if self.prior_bw is not None else
+                          "B&W mode on the colour prior (no B&W ground truth yet)")
+        return p, info
+
+
+def fit_bw_prior(gt_params, anchors, samples=None, modes=None, wbs=None):
+    """The B&W prior: the best single setting of the decision space for black &
+    white ground truth (closed form, like the trainer's colour fit_prior; wb is
+    neutral). gt_params = the frames' approved params; anchors (N, 4, 3) /
+    samples (N, S, 3) = frame_inputs() of the same frames under the Dmin those
+    params carry; wbs = their (wb_low, wb_high) per frame (default [1,1,1]). A
+    median per output, so one roll already gives a usable prior. -> dict for
+    model.json "prior_bw"."""
+    modes = modes or {"tone": "anchored", "wb_gray": True}
+
+    def arr(k):
+        return np.array([float(p[k]) for p in gt_params], np.float64)
+
+    A = np.asarray(anchors, np.float64).reshape(-1, 4, 3)
+    dmx, off = arr("D_max"), arr("offset")
+    if wbs is None:
+        wl = wh = np.ones((len(A), 3))
+    else:
+        wl = np.array([w[0][:3] for w in wbs], np.float64)
+        wh = np.array([w[1][:3] for w in wbs], np.float64)
+    prior = {"D_max": math.log(float(np.median(dmx))),
+             "offset": float(np.median(off)),
+             "gamma": math.log(float(np.median(arr("gamma")))),
+             "soft_clip": float(np.median(arr("soft_clip"))),
+             "wb_low": [0.0, 0.0, 0.0], "wb_low_gray": 0.0,
+             "wb_high": [0.0, 0.0, 0.0], "wb_high_gray": 0.0}
+    if modes["tone"] in ("anchored", "quantile"):
+        e, b = arr("exposure"), arr("black")
+        t_lo, t_hi = tone_ends(modes, A, samples, wh, wl, dmx, off)
+        prior["tone_lo"] = float(np.median(e * (1.0 + b - t_lo)))
+        prior["tone_hi"] = float(np.median(e * (1.0 + b - t_hi)))
+    else:
+        prior["tone_lo"] = float(np.median(arr("black")))
+        prior["tone_hi"] = math.log(float(np.median(arr("exposure"))))
+    return prior
 
 
 _CACHE = {}
@@ -485,11 +570,12 @@ TRAIN_DEFAULTS = {
     "seed": 0,
     "device": "auto",
     "eval_every": 40,
-    "model": "",                # evaluate: the model to score ("" = analytical)
+    "model": "",                # evaluate / bw_prior: the model ("" = the base preset's)
 }
 METHOD_KEYS = {
     "train": [k for k in TRAIN_DEFAULTS if k != "model"],
     "evaluate": ["base_preset", "model"],
+    "bw_prior": ["base_preset", "model"],
 }
 # Loss / clip options (fit.tolerances) — the same terms as inversion_nn.
 TOLERANCE_DEFAULTS = {
@@ -511,12 +597,22 @@ GUIDE_FILE = (Path(__file__).resolve().parent / "docs"
               / "calibration_inversion_nn_direct.md")
 
 METHOD_DOCS = {
+    "bw_prior": (
+        "Give an EXISTING model ('model') a BLACK & WHITE look: fit its B&W prior "
+        "on your B&W ground-truth rolls (closed form — the network and its colour "
+        "look stay as they are). Tick 'cross-validate' for the honest test: the "
+        "prior is fitted WITHOUT each B&W roll and scored on it against the "
+        "base preset's own B&W inversion (its model's B&W prior, else its "
+        "colour prior printed B&W); the model + prior is written to the session's "
+        "model/ folder only when it wins. Adopt it like a trained model. ('train' "
+        "also fits the B&W prior, on top of a new colour model.)"),
     "train": (
         "TRAIN a network that sets every frame's negadoctor params DIRECTLY from "
-        "the negative (inside the crop, given the film base) — the analytical "
-        "inversion is not used at all. Tick 'cross-validate' for the honest test: "
+        "the negative (inside the crop, given the film base). Tick "
+        "'cross-validate' for the honest test: "
         "one model per roll, trained WITHOUT that roll and scored on it against "
-        "the base preset's analytical inversion → the ADOPT / DON'T verdict. Tick "
+        "the base preset's own direct model (on rolls that model was trained on, "
+        "its recorded held-out result) → the ADOPT / DON'T verdict. Tick "
         "'cv final fit' to also train the model you can adopt (on ALL rolls), "
         "written to the session's model/ folder. Without cross-validation the "
         "scores are in-sample and flattering."),
@@ -524,13 +620,14 @@ METHOD_DOCS = {
         "SCORE an existing direct model without training ('model' = a name under "
         "presets/stages/inversion/, a model folder, or a calibration session). "
         "Main use: a NEW roll the model never saw. Leave 'model' empty to score "
-        "the base preset's analytical inversion alone (the baseline). Needs no "
+        "the base preset's own inversion alone (the baseline). Needs no "
         "torch."),
 }
 
 KNOB_DOCS = {
     "base_preset": "Preset whose vignette + film base + crop the model reads, and "
-                   "whose analytical inversion is the baseline it must beat. "
+                   "whose own direct model is the baseline it must beat (it must "
+                   "name one). "
                    "Empty = 'default' (or $NEGA_PRESET) — NOT presets/active.txt.",
     "epochs": "Passes over the training frames. More fits the training rolls "
               "better but can memorize them — judge by the cross-validated score.",
@@ -570,9 +667,10 @@ KNOB_DOCS = {
     "seed": "Random seed (initialization, pixel sampling, views).",
     "device": "auto (GPU if available) / cuda / cpu. Inference is always numpy.",
     "eval_every": "Log progress every N epochs. Diagnostic only.",
-    "model": "evaluate: the model to score — a name under presets/stages/"
-             "inversion/, a model folder, or a calibration session. Empty = "
-             "the analytical inversion alone.",
+    "model": "evaluate: the model to score; bw_prior: the model to give a B&W "
+             "prior — a name under presets/stages/inversion/, a model folder, or "
+             "a calibration session. Empty (evaluate only) = the baseline "
+             "inversion alone.",
 }
 
 TOLERANCE_DOCS = {
@@ -587,14 +685,14 @@ TOLERANCE_DOCS = {
     "w_pixel": "Loss weight: per-pixel difference to your edit's render. 0 = off.",
     "w_clip": "Loss weight: soft penalty for clipping above 'clip_budget' during "
               "training.",
-    "clip_budget": "Clipping fraction the training penalty starts at. Empty = the "
-                   "base preset's PRINT_CLIP_BUDGET.",
+    "clip_budget": "Clipping fraction the training penalty starts at. Empty = "
+                   "auto_negadoctor.CLIP_BUDGET (0.3%).",
 }
 
 TOGGLE_DOCS = {
     "cross_validate": "Leave-one-roll-out: train one model per roll WITHOUT that "
                       "roll and score it there — the honest unseen-roll numbers "
-                      "and the ADOPT / DON'T verdict (better than the analytical "
+                      "and the ADOPT / DON'T verdict (better than the baseline "
                       "inversion on ≥¾ of the rolls, 0 new clipping frames). "
                       "Needs ≥2 rolls.",
     "cv_final_fit": "After the folds, also train the final model on ALL rolls and "

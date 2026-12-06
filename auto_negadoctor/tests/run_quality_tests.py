@@ -104,8 +104,6 @@ TOL_DMAX = 0.20
 TOL_WB = 0.10
 TOL_BLACK = 0.05
 TOL_EXPOSURE = 0.05
-TOL_PATCH_CENTER_PX = 30.0
-TOL_PATCH_SIZE_PX = 10
 # Verdict gates: fraction of frames allowed to differ from baseline
 PASS_DIFF_FRAC = 0.10
 WARN_DIFF_FRAC = 0.30
@@ -115,9 +113,9 @@ EXPOSURE_ORDER_REL_TOL = 0.02   # Dmin_i/Dmin_j vs factor_i/factor_j
 CROP_CONTAINMENT_ROUND_TOL = 1  # px slack for cross-resolution crop denorm
 
 # Ground-truth gate tolerances (the user's wheel/print annotations are the
-# target the production algorithm must converge to). Deliberately strict; the
-# gate is expected to FAIL until the wb finder + print tune (+ PRINT_GAMMA) are
-# tuned to match. Loosen ONLY with the user's sign-off.
+# target the production inversion must converge to). Deliberately strict; the
+# gate is expected to FAIL (per-frame taste is irreducible). Loosen ONLY with
+# the user's sign-off.
 TOL_GT_WB = 0.05         # abs delta per wb_low/wb_high component
 TOL_GT_DMAX = 0.10
 TOL_GT_OFFSET = 0.03
@@ -129,7 +127,7 @@ TOL_GT_GAMMA = 0.10
 # matches the param values can still blow out the highlights (a shadow-anchor
 # attempt clipped 3-60% of pixels on normal scenes — the user reported it
 # unusable on re-export). Rendering the user's own GT params clips ~0% on every
-# frame, so the production print tune must too.
+# frame, so the production inversion must too.
 CLIP_OUT_THR = 0.999     # rendered output at/above this = a hard-clipped pixel
 CLIP_MAX_FRAC = 0.01     # max fraction of hard-clipped pixels allowed per frame
 
@@ -163,6 +161,7 @@ def check_frame_invariants(frames, roll):
             bad.append(f"{stem}: {msg}")
 
     ok_frames = [f for f in frames if not f.get("error") and f.get("params")]
+    bw = bool((roll or {}).get("bw"))
     for fr in ok_frames:
         stem = fr["stem"]
         p = fr["params"]
@@ -172,6 +171,8 @@ def check_frame_invariants(frames, roll):
             ("offset", p["offset"], nm.OFFSET_RANGE),
             ("black", p["black"], nm.BLACK_RANGE),
             ("exposure", p["exposure"], nm.EXPOSURE_RANGE),
+            ("gamma", p["gamma"], nm.GAMMA_RANGE),
+            ("soft_clip", p["soft_clip"], nm.SOFT_CLIP_RANGE),
         ):
             chk(math.isfinite(val) and rng[0] <= val <= rng[1], stem,
                 f"{name}={val} outside {rng}")
@@ -191,37 +192,16 @@ def check_frame_invariants(frames, roll):
         chk(abs(min(p["wb_high"]) - 1.0) <= WB_NORM_EPS, stem,
             f"min(wb_high)={min(p['wb_high'])} != 1")
 
-        # film base must stay orange
-        chk(p["Dmin"][0] > p["Dmin"][1] > p["Dmin"][2], stem,
-            f"Dmin not orange-ordered: {p['Dmin']}")
-
-        # print curve: pipeline gamma (user taste), darktable-default soft_clip
-        chk(p["gamma"] == an.PRINT_GAMMA and p["soft_clip"] == nm.SOFT_CLIP_DEFAULT,
-            stem, "gamma/soft_clip not at pipeline defaults")
+        # a colour film base must stay orange (a B&W one is grey)
+        if not bw:
+            chk(p["Dmin"][0] > p["Dmin"][1] > p["Dmin"][2], stem,
+                f"Dmin not orange-ordered: {p['Dmin']}")
 
         # hex blob round-trip
         d = nm.decode_negadoctor_params(fr["params_hex"])
         chk(abs(d["exposure"] - p["exposure"]) < 1e-6
             and all(abs(a - b) < 1e-6 for a, b in zip(d["Dmin"], p["Dmin"])),
             stem, "params_hex does not round-trip to params")
-
-        # patch rects inside frame bounds; the highlight patch additionally
-        # inside the content crop (the film-base rect may legitimately sit in
-        # the rejected ring — base lives in gaps/rebate, and the crop governs
-        # LEVEL computations, not the base search)
-        w, h = fr["width"], fr["height"]
-        l, t, r, b = fr["border"]
-        for kind in ("base", "highlight_patch"):
-            obj = fr.get(kind) if kind != "base" else fr.get("base")
-            if not obj:
-                continue
-            x, y, ww, hh = obj["rect"]
-            chk(0 <= x and 0 <= y and x + ww <= w and y + hh <= h, stem,
-                f"{kind} rect {obj['rect']} out of bounds")
-            if kind != "base":
-                chk(x >= l and y >= t and x + ww <= w - r and y + hh <= h - b,
-                    stem,
-                    f"{kind} rect {obj['rect']} outside content crop {fr['border']}")
 
     # vignette: roll-level params sane and fit trustworthy
     vig_frames = [f for f in ok_frames if f.get("vignette")]
@@ -256,13 +236,11 @@ def selftest_invariants():
         "stem": "FAKE", "error": None, "width": 1000, "height": 660,
         "border": (10, 10, 10, 10),
         "exif": {"missing_exif": False}, "exposure_factor": 1.0,
-        "base": {"rect": [100, 100, 40, 40]},
-        "highlight_patch": None,
     }
     params = {
         "Dmin": [0.7, 0.3, 0.15], "wb_high": [1.2, 1.1, 1.0],
         "wb_low": [1.0, 0.9, 0.8], "D_max": 2.0, "offset": -0.05,
-        "black": 0.1, "gamma": an.PRINT_GAMMA,
+        "black": 0.1, "gamma": 5.0,
         "soft_clip": nm.SOFT_CLIP_DEFAULT, "exposure": 0.95, "film_stock": 1,
     }
     good = dict(base, params=params,
@@ -271,10 +249,10 @@ def selftest_invariants():
         "invariant self-test: clean frame was flagged"
 
     broken_params = dict(params, wb_low=[0.9, 0.8, 0.7],          # max != 1
-                         Dmin=[0.15, 0.3, 0.7])                    # not orange
+                         Dmin=[0.15, 0.3, 0.7],                    # not orange
+                         gamma=50.0)                               # out of range
     broken = dict(base, params=broken_params,
-                  params_hex=nm.encode_negadoctor_params(broken_params),
-                  highlight_patch={"rect": [2, 2, 40, 40]})        # outside crop
+                  params_hex=nm.encode_negadoctor_params(broken_params))
     violations = check_frame_invariants([broken], None)
     assert len(violations) >= 3, \
         f"invariant self-test: broken frame produced only {violations}"
@@ -299,10 +277,6 @@ def load_baseline(roll_id):
     return out
 
 
-def rect_center(rect):
-    return (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0)
-
-
 def diff_frame_vs_baseline(fr, base):
     """Return list of difference strings for one frame."""
     diffs = []
@@ -323,42 +297,6 @@ def diff_frame_vs_baseline(fr, base):
     if abs(p["exposure"] - bp["exposure"]) > TOL_EXPOSURE:
         diffs.append(f"exposure {p['exposure']:.4f} vs {bp['exposure']:.4f}")
 
-    base_local = (base.get("film_base") or {}).get("local")
-    ours_local = fr.get("base")
-    if bool(base_local) != bool(ours_local):
-        diffs.append(f"film-base candidate presence changed "
-                     f"({bool(ours_local)} vs {bool(base_local)})")
-    elif base_local and ours_local:
-        bx, by = rect_center(base_local["rect"])
-        ox, oy = rect_center(ours_local["rect"])
-        d = math.hypot(ox - bx, oy - by)
-        if d > TOL_PATCH_CENTER_PX:
-            diffs.append(f"film-base moved {d:.0f}px "
-                         f"({ours_local['rect']} vs {base_local['rect']})")
-
-    # highlight patch: presence, position AND size (sizes are user-tunable
-    # via the debug UI and must survive algorithm changes)
-    base_patches = base.get("patches") or {}
-    for kind, key in (("highlights", "highlight_patch"),):
-        b_obj = base_patches.get(kind) or {}
-        b_rect = b_obj.get("rect")
-        o_obj = fr.get(key)
-        o_rect = o_obj["rect"] if o_obj else None
-        if bool(b_rect) != bool(o_rect):
-            diffs.append(f"{kind} patch presence changed "
-                         f"({bool(o_rect)} vs {bool(b_rect)})")
-            continue
-        if not b_rect:
-            continue
-        bx, by = rect_center(b_rect)
-        ox, oy = rect_center(o_rect)
-        d = math.hypot(ox - bx, oy - by)
-        if d > TOL_PATCH_CENTER_PX:
-            diffs.append(f"{kind} patch moved {d:.0f}px ({o_rect} vs {b_rect})")
-        if (abs(o_rect[2] - b_rect[2]) > TOL_PATCH_SIZE_PX
-                or abs(o_rect[3] - b_rect[3]) > TOL_PATCH_SIZE_PX):
-            diffs.append(f"{kind} patch size changed "
-                         f"{o_rect[2]}x{o_rect[3]} vs {b_rect[2]}x{b_rect[3]}")
     return diffs
 
 
@@ -515,8 +453,8 @@ class _FakeFixture:
 def report_annotated_frames(frames, fixtures):
     """Informational check against committed user annotations
     (fixtures/rolls/<roll_id>/.../{stem}_annotations.json): show whether the
-    detector now finds patches on frames the user had to correct, and how
-    the wb from the user's rects compares to what was applied."""
+    wb from the user's patch rects / wheels and their print edits compare to
+    what was applied."""
     import auto_negadoctor as an
     import nega_model as nm
     if not fixtures:
@@ -547,9 +485,7 @@ def report_annotated_frames(frames, fixtures):
                 continue
             x, y, w, h = _rect_to_px(rect, fr["width"], fr["height"])
             rgb = [float(v) for v in lin[y:y + h, x:x + w].reshape(-1, 3).mean(axis=0)]
-            key = {"highlights": "highlight_patch", "film_base": "base"}.get(kind)
-            found = bool(fr.get(key)) if key else False
-            line = f"    {kind}: detector {'FOUND a patch' if found else 'fell back'}"
+            line = f"    {kind}: user rect"
             try:
                 if kind == "highlights":
                     wb = nm.compute_wb_high(p["Dmin"], rgb, p["D_max"],
@@ -949,9 +885,8 @@ def selftest_ground_truth():
 
 
 # Histogram-match gate (spec 04): the user's hard ground truth is the inverted
-# PICTURE, not the (non-unique) params that made it, so the loss for the
-# analytical print/wb tuning is the EMD between the algorithm's render and the GT
-# render over the content crop. Like check_ground_truth this would be RED if used
+# PICTURE, not the (non-unique) params that made it, so the measure is the EMD
+# between the production render and the GT render over the content crop. Like check_ground_truth this would be RED if used
 # as a strict per-frame match (per-frame gamma/exposure is irreducible darkroom
 # taste), so it is an informational dashboard + a REGRESSION guard against the
 # committed histogram_baseline.json. TRUE clipping is gated separately by
@@ -963,7 +898,7 @@ def selftest_ground_truth():
 # at 256 levels and could not see highlights — user feedback). check_histogram_match
 # also reports the top-highlight percentile deltas (hi999/hi9999).
 HIST_BINS = nm.HIST_BINS_14          # 16384 (= "14-bit"), float comparison
-HIST_SUBSAMPLE_FRAC = 0.001          # metric stride frac (denser than the tuner)
+HIST_SUBSAMPLE_FRAC = 0.001          # metric stride frac (denser than the clip check)
 HIST_REGRESS_EPS = 0.01              # median total EMD may grow this much over baseline
 HIST_HL_REGRESS_EPS = 0.01           # median |hi999| highlight delta may grow this much
 
@@ -1170,7 +1105,7 @@ def check_histogram_match(frames, fixtures, roll):
     histogram EMD) to the user's GT render — the param-invariant ground truth.
     Informational dashboard + REGRESSION guard vs the committed
     histogram_baseline.json. Inert until that baseline exists (write it with
-    calibrate_histogram_match.py --write-baseline after a review). Returns
+    `run_quality_tests.py --write-histogram-baseline` after a review). Returns
     violations."""
     med, n = _histogram_match_medians(frames, fixtures)
     if not med:
@@ -1186,7 +1121,7 @@ def check_histogram_match(frames, fixtures, roll):
     baseline = _load_histogram_baseline(roll)
     if not baseline:
         print(f"  no histogram_baseline.json yet for {roll['id']} — write it via")
-        print("  calibrate_histogram_match.py --write-baseline after a review")
+        print("  run_quality_tests.py --write-histogram-baseline after a review")
         return []
     if (baseline.get("bins") != HIST_BINS or abs(
             baseline.get("subsample_frac", -1) - HIST_SUBSAMPLE_FRAC) > 1e-9):
@@ -1387,7 +1322,28 @@ def run_roll(roll_info):
     return fail, warn
 
 
+def write_histogram_baseline(roll_info):
+    """Write the roll's histogram_baseline.json (the check_histogram_match
+    reference): the production render's median EMD to the GT render under the
+    current default preset. Only after a debug-UI review approved the result."""
+    frames, _roll = an.process_roll(roll_info["images"], roll_info["exif"])
+    med, n = _histogram_match_medians(frames, roll_info["fixtures"])
+    if not med:
+        print(f"  {roll_info['id']}: no renderable GT frames — nothing written")
+        return
+    out = dict(med, n=n, bins=HIST_BINS, subsample_frac=HIST_SUBSAMPLE_FRAC,
+               space="srgb_float", preset=an.DEFAULT_PRESET)
+    path = roll_info["dir"] / "histogram_baseline.json"
+    path.write_text(json.dumps(out, indent=2))
+    print(f"  WROTE {path} (total {out['total']:.4f} hi999 {out['hi999']:.4f}, "
+          f"n={n})")
+
+
 def main():
+    if "--write-histogram-baseline" in sys.argv[1:]:
+        for roll_info in discover_rolls(gt="look"):
+            write_histogram_baseline(roll_info)
+        return 0
     selftest_invariants()
     selftest_ground_truth()
     selftest_gt_picture()

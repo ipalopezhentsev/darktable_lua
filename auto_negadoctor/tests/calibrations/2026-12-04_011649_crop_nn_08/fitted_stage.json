@@ -1,0 +1,60 @@
+{
+  "_meta": {
+    "stage": "crop",
+    "session": "2026-12-04_011649_crop_nn_08",
+    "created": "2026-12-04T00:25:31",
+    "rolls": [
+      "2306-07-1",
+      "2308-10-1",
+      "2506-1",
+      "2510-11-1",
+      "2511-12-1",
+      "2512-2601-1"
+    ],
+    "objective": 6.201517760275245,
+    "fitted": [
+      "CROP_NN_MODEL_BW"
+    ],
+    "kind": "crop_nn",
+    "comment": "MONO NN crop (reads frames in grey, so it also crops black & white rolls) on the NN film base: same regime and base as crop_nn_cv_nn_base, only mono=1; compare its leave-one-roll-out objective with nn_crop_01Dec2026 (1.4953). B&W rolls join its training once there are B&W crop ground truths.",
+    "base_preset": "default_nn_base_and_better_crop",
+    "upstream": {
+      "vignette": {
+        "name": "default",
+        "digest": "466d5e4e3f14b1d4"
+      },
+      "film_base": {
+        "name": "nn_base_01Dec2026",
+        "digest": "de32cdcf7b2b9200"
+      }
+    },
+    "model_dir": "model",
+    "model_field": "CROP_NN_MODEL_BW"
+  },
+  "border": {
+    "BORDER_MAX_FRAC": 0.08
+  },
+  "content": {
+    "HOLDER_LUMA_THR": 0.026601562500000002,
+    "CROP_JUNK_LINE_FRAC": 0.09687500000000002,
+    "CROP_LEAK_MARGIN_D": 0.03421875,
+    "CROP_REBATE_MARGIN_D": 0.12687500000000002,
+    "CROP_REBATE_LINE_FRAC": 0.18265625,
+    "CROP_REBATE_TERM_FRAC": 0.04,
+    "CROP_REBATE_MAX_FRAC": 0.026875000000000003,
+    "CROP_REBATE_HUE_TOL": 0.02,
+    "CROP_REBATE_WIDE_MAX_D": 0.387109375,
+    "CROP_REBATE_WIDE_LINE_FRAC": 0.8,
+    "CROP_REBATE_BAND_HUE_TOL": 0.009375,
+    "CROP_REBATE_WIDE_FRAC": 0.55,
+    "CROP_PAD_FRAC": 0.005000000000000001,
+    "CROP_SHADOW_REL": 0.7468750000000001,
+    "CROP_SHADOW_MAX_FRAC": 0.0309375,
+    "CROP_SHADOW_CORE_FRAC": 0.0166875,
+    "CROP_GAP_TOL_FRAC": 0.0153125
+  },
+  "nn": {
+    "CROP_NN_MODEL": "",
+    "CROP_NN_MODEL_BW": "2026-12-04_011649_crop_nn_08"
+  }
+}

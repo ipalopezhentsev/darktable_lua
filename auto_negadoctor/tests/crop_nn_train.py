@@ -7,11 +7,12 @@ the shared runner as a TRAINER of the `crop` stage). Methods:
             selected rolls. With `cross_validate`, first LEAVE-ONE-ROLL-OUT: per
             held-out roll, fit everything (feature scaling, the networks) on the
             OTHER rolls only and score the held-out roll against the base preset's
-            analytical crop on the same frames -> the ADOPT / DON'T verdict. The
+            own crop on the same frames -> the ADOPT / DON'T verdict. The
             final model (trained on ALL rolls) is written when not cross-validating,
             or with `cv_final_fit`.
   evaluate  score a saved model (`model` = name / folder / session) — or, with no
-            model, the analytical crop alone — on the selected rolls. Needs no torch.
+            model, the base preset's own crop alone — on the selected rolls. Needs
+            no torch.
 
 Scoring is the `crop` kind's metric (run_quality_tests.crop_overtrim on the export
 pixels: content cut inside your crop = over-trim, holder/rebate left in = under-trim,
@@ -65,13 +66,16 @@ def resolve_opts(fit):
     o["tolerances"] = tol
     o["dilations"] = tuple(int(v) for v in str(o["dilations"]).replace(" ", "")
                            .split(",") if v)
-    if not o["base_preset"] and fit.get("method") == "evaluate" and o["model"]:
-        o["base_preset"] = crop_nn.model_meta(o["model"]).get("base_preset") or ""
+    if fit.get("method") == "evaluate" and o["model"]:
+        meta = crop_nn.model_meta(o["model"])
+        if not o["base_preset"]:
+            o["base_preset"] = meta.get("base_preset") or ""
+        o["mono"] = int(bool(meta.get("mono")))    # score it on what it reads
     o["base_preset"] = o["base_preset"] or an.DEFAULT_PRESET
     if o["device"] == "auto":
         o["device"] = _auto_device()
     for k in ("epochs", "batch_edges", "channels", "groups", "ensemble",
-              "jitter_views", "seed"):
+              "jitter_views", "seed", "mono"):
         o[k] = int(o[k])
     return o
 
@@ -109,21 +113,27 @@ def decision_quantile(tol):
 # ---------------------------------------------------------------------------
 
 class Data:
-    """Every hand-cropped frame of the selected rolls (B&W rolls are left out —
-    production keeps the analytical crop on them)."""
+    """Every hand-cropped frame of the selected rolls (their profiles as the
+    model reads them: grey ones for a MONO model). B&W rolls join only a mono
+    model: a colour model is never run on B&W."""
 
-    def __init__(self, datasets, log):
+    def __init__(self, datasets, log, mono=False):
         self.frames = []
+        self.mono = bool(mono)
         for ds in datasets:
-            if ds["bw"]:
-                log(f"[crop-nn] roll {ds['roll']}: B&W — not used (the NN crop "
-                    "is colour-only; B&W keeps the analytical crop)")
+            if ds["bw"] and not self.mono:
+                log(f"[crop-nn] roll {ds['roll']}: B&W — not used (a colour model "
+                    "is never run on B&W; train with mono=1 to include it)")
                 continue
             for fr in ds["frames"]:
-                self.frames.append(dict(fr, roll=ds["roll"]))
+                self.frames.append(dict(fr, roll=ds["roll"], bw=bool(ds["bw"])))
         self.n = len(self.frames)
         self.rolls = [f["roll"] for f in self.frames]
         self.roll_ids = list(dict.fromkeys(self.rolls))
+
+    def profile(self, i, v, e):
+        """Edge e's profile of frame i, view v (float32)."""
+        return self.frames[i]["views"][v][e].astype(np.float32)
 
     def edge_items(self, idx, views):
         """Padded arrays for edges of frames `idx`: views 'all' (training: every
@@ -137,7 +147,7 @@ class Data:
             vs = range(len(fr["views"])) if views == "all" else [views]
             for v in vs:
                 for e in range(4):
-                    p = crop_nn.edge_input(fr["views"][v][e].astype(np.float32), e)
+                    p = crop_nn.edge_input(self.profile(i, v, e), e)
                     L = p.shape[1]
                     x = np.zeros((p.shape[0], crop_nn.MAX_BINS), np.float32)
                     x[:, :L] = p
@@ -167,19 +177,37 @@ def _edge_errs(border, fr):
     return [border[e] / dims[e] - fr["gt_margins"][e] for e in range(4)]
 
 
-def score(data, idx, dists, quantile, wide_floor, W, wide_min_p=0.05):
-    """Per-frame records: the NN crop (dists -> margins via crop_nn.decide)
-    and the analytical crop, both scored with the crop kind's metric."""
+def score(data, idx, dists, quantile, use_wide, W, wide_min_p=0.05):
+    """Per-frame records: the NN crop — production's ROLL decision
+    (crop_nn.decide_roll over each roll's frames in `idx`: quantile, wide-rebate
+    check, roll guards) — and the BASELINE crop (the base preset's own crop: its
+    model's, or NO crop where it names none), both scored with the crop kind's
+    metric. dists None = the baseline alone."""
+    nn = {}
+    if dists is not None:
+        by_roll = {}
+        for i in idx:
+            by_roll.setdefault(data.rolls[i], []).append(i)
+        for ii in by_roll.values():
+            items = [{"dists": dists[i], "canon": data.frames[i]["canon"],
+                      "dims_hw": tuple(data.frames[i]["dims"]),
+                      "profiles": [p.astype(np.float32)
+                                   for p in data.frames[i]["views"][0]]}
+                     for i in ii]
+            for i, res in zip(ii, crop_nn.decide_roll(items, quantile, wide_min_p,
+                                                      use_wide)):
+                nn[i] = res
     recs = []
     for i in idx:
         fr = data.frames[i]
         h, w = fr["dims"]
-        base = tuple(fr["analytical"])
+        base = tuple(fr["baseline"])
         if dists is None:
             border, info = base, {}
         else:
-            border, info = crop_nn.decide(dists[i], fr["canon"], (h, w), base,
-                                          wide_floor, quantile, wide_min_p)
+            border, info = nn[i]
+            if border is None:          # degenerate, nothing to fall back on
+                border = base
         s = rqt.crop_overtrim(border, fr["gt_rect"], w, h)
         b = rqt.crop_overtrim(base, fr["gt_rect"], w, h)
         cost = s["overtrim_area"] + W * s["undertrim_area"]
@@ -195,12 +223,124 @@ def score(data, idx, dists, quantile, wide_floor, W, wide_min_p=0.05):
             "base_max_edge_err": max(abs(v) for v in berrs),
             "delta": cost - bcost, "edge_errs": [round(v, 5) for v in errs],
             "base_edge_errs": [round(v, 5) for v in berrs],
-            "wide_guard": any(str(s_).startswith("analytical")
+            "wide_guard": any(str(s_).startswith(("wide rebate", "nn (wide rebate)"))
                               for s_ in info.get("source", [])),
             "wide_rejected": any("unsupported" in str(s_)
                                  for s_ in info.get("source", [])),
+            "deep_guard": any(str(s_).startswith("guard:")
+                              for s_ in info.get("source", [])),
         })
     return recs
+
+
+def _hb():
+    import heldout_baseline
+    return heldout_baseline
+
+
+def _redecide(old, frames, W, use_wide):
+    """A recorded held-out roll re-scored under TODAY's roll decision. A record
+    from before the roll guard (no `deep_guard` key — sessions before
+    2026-12-04) was decided without it; the margins it cut are recoverable
+    (your crop + its signed edge errors), so the guard is re-applied to them:
+    an edge cut > crop_nn.DEEP_TRIM_GUARD deeper than the roll's median takes
+    the median. With `use_wide` (a colour model's wide-rebate check), an edge cut
+    at a wide rebate band (crop_nn.wide_rebate on the frame's own profiles, the
+    "nn (wide rebate)" rule of decide_roll) is exempt and kept out of the median.
+    -> fold stats like the record's (objective, over / under-trim, violations,
+    median edge error, guarded edges), or None when the record was decided with
+    the guard already or its frames don't match."""
+    if not old or all("deep_guard" in r for r in old):
+        return None
+    by = {fr["stem"]: fr for fr in frames}
+    if len(old) != len(frames) or any(r.get("stem") not in by for r in old):
+        return None
+    rows = []
+    for r in old:
+        fr = by[r["stem"]]
+        m = [fr["gt_margins"][e] + float(r["edge_errs"][e]) for e in range(4)]
+        ex = [False] * 4
+        if use_wide:
+            hc, wc = fr["canon"]
+            dims_c = (wc, hc, wc, hc)
+            for e in range(4):
+                d = crop_nn.wide_rebate(
+                    np.asarray(fr["views"][0][e], dtype=np.float32), dims_c[e])
+                ex[e] = d is not None and m[e] <= d + crop_nn.DEEP_TRIM_GUARD
+        rows.append((fr, m, ex))
+    med = []
+    for e in range(4):
+        v = [m[e] for _f, m, ex in rows if not ex[e]]
+        med.append(float(np.median(v)) if v else None)
+    tot = over = under = 0.0
+    viol, guarded, errs = 0, 0, []
+    for fr, m, ex in rows:
+        for e in range(4):
+            if (not ex[e] and med[e] is not None
+                    and m[e] > med[e] + crop_nn.DEEP_TRIM_GUARD):
+                m[e], guarded = med[e], guarded + 1
+        h, w = fr["dims"]
+        dims = (w, h, w, h)
+        border = tuple(int(round(m[e] * dims[e])) for e in range(4))
+        s = rqt.crop_overtrim(border, fr["gt_rect"], w, h)
+        tot += s["overtrim_area"] + W * s["undertrim_area"]
+        over += s["overtrim_area"]
+        under += s["undertrim_area"]
+        viol += 0 if s["contained"] else 1
+        errs += [abs(v) for v in _edge_errs(border, fr)]
+    return {"objective": tot, "total_overtrim_area": over,
+            "total_undertrim_area": under, "containment_violations": viol,
+            "median_edge_err": float(np.median(errs)) if errs else 0.0,
+            "guarded_edges": guarded}
+
+
+def _heldout_baselines(folds, base_cfg, bw_rolls, W, data=None, gt_now=None):
+    """Where the base preset's crop model was TRAINED on a fold's roll, replace
+    the fold's (in-sample) baseline with that model's own held-out result for the
+    roll, recorded in its training session (heldout_baseline) — only when that
+    record covers the same number of frames at the same containment weight (the
+    objective is a sum over frames). With `data`, a record from before the roll
+    guard is re-scored under it (_redecide). A record of a roll whose ground
+    truth changed since (`gt_now`, heldout_baseline.stale_reason) is not used.
+    Returns [(roll, session, live objective)]."""
+    hb, subs, cache = _hb(), [], {}
+    for f in folds:
+        try:
+            m, _why = an.crop_model_for(base_cfg, f["roll"] in bw_rolls)
+        except (OSError, ValueError):
+            m = None
+        if m is None:
+            continue
+        key = str(m.path)
+        if key not in cache:
+            cache[key] = hb.recorded(m, "crop_nn")
+        sess, rec = cache[key]
+        r = rec.get(f["roll"])
+        if (r is None or r.get("n") != f["n"]
+                or abs(float(r.get("containment_weight", W)) - W) > 1e-9):
+            continue
+        why = hb.stale_reason(r, f["roll"], (gt_now or {}).get(f["roll"]), m)
+        if why:
+            f["base_stale"] = f"{sess}: {why}"
+            continue
+        live = f["base_objective"]
+        f["base_objective_insample"] = live
+        src = r
+        if data is not None:
+            frames = [fr for fr, rl in zip(data.frames, data.rolls)
+                      if rl == f["roll"]]
+            red = _redecide(hb.frame_records(sess, f["roll"]), frames, W,
+                                bool(m.meta.get("wide_guard", True)) and not m.mono)
+            if red is not None:
+                f["base_objective_recorded"] = r["objective"]
+                f["base_guarded_edges"] = red["guarded_edges"]
+                src = red
+        for k in ("objective", "total_overtrim_area", "total_undertrim_area",
+                  "containment_violations", "median_edge_err"):
+            f["base_" + k] = src[k]
+        f["base_from"] = sess
+        subs.append((f["roll"], sess, f"{live:.4f}"))
+    return subs
 
 
 def _summ(recs, W):
@@ -251,46 +391,60 @@ def train(rolls, config, session_dir=None, log=print):
     W = float(o["tolerances"]["containment_weight"])
     q = decision_quantile(o["tolerances"])
     base_cfg = an._tuning.load(o["base_preset"])
-    wide_floor = base_cfg.BORDER_MAX_FRAC if o["wide_guard"] else None
+    # the model's own wide-rebate check (colour models only: a mono profile
+    # carries no hue)
+    use_wide = bool(o["wide_guard"]) and not bool(o["mono"])
     wmp = float(o["wide_guard_min_p"])
     t_prep = time.perf_counter()
     prep_by_roll, datasets = {}, []
     for r in rolls:
         t0 = time.perf_counter()
         datasets.append(crop_nn_dataset.load_roll(r, o["base_preset"],
-                                                  o["jitter_views"], log))
+                                                  o["jitter_views"], log,
+                                                  mono=bool(o["mono"])))
         prep_by_roll[r["id"]] = round(time.perf_counter() - t0, 2)
-    data = Data(datasets, log)
+    data = Data(datasets, log, o["mono"])
+    gt_now = _hb().gt_digests(rolls, "crop_nn")     # stale-baseline check
     if data.n == 0:
-        raise ValueError("no hand-cropped colour frames on the selected rolls")
+        raise ValueError("no hand-cropped frames on the selected rolls"
+                         + ("" if o["mono"] else " (B&W rolls need mono=1)"))
     prep_s = round(time.perf_counter() - t_prep, 2)
     log(f"[crop-nn] {data.n} hand-cropped frames over {len(data.roll_ids)} "
         f"roll(s); margin = {q:.3f}-quantile (containment weight {W:g}); "
         f"device {o['device']}")
 
     all_idx = list(range(data.n))
-    base_recs = score(data, all_idx, None, q, wide_floor, W, wmp)
+    bw_rolls = sorted({fr["roll"] for fr in data.frames if fr.get("bw")})
+    base_recs = score(data, all_idx, None, q, use_wide, W, wmp)
     obj_init = _summ(base_recs, W)["objective"]
     md = [f"## NN crop — {method}{' + leave-one-roll-out CV' if cv else ''}\n",
           f"- base preset: `{o['base_preset']}` (its vignette + film base feed the "
-          "profiles; its analytical crop is the baseline)",
+          "profiles; its OWN crop is the baseline — its crop model where it names "
+          "one (CROP_NN_MODEL, B&W: CROP_NN_MODEL_BW), else no crop)",
           f"- decision: margin = the {q:.3f}-quantile of each edge's predicted "
           f"distribution (containment weight W = {W:g}"
           + (", quantile set explicitly" if o["tolerances"].get("quantile")
              not in (None, "") else " → W/(1+W)") + ")"
-          + ("; wide-rebate guard ON (an analytical margin past BORDER_MAX_FRAC "
-             f"{base_cfg.BORDER_MAX_FRAC:g} that is deeper than the NN's is kept "
-             f"when the NN gives it ≥ {o['wide_guard_min_p']:g} probability)"
-             if wide_floor is not None else "; wide-rebate guard off"),
+          + ("; wide-rebate check ON (crop_nn.wide_rebate: a solid base-coloured "
+             "band past the holder, kept when the NN gives it ≥ "
+             f"{o['wide_guard_min_p']:g} probability)"
+             if use_wide else "; wide-rebate check off")
+          + f"; roll guard: an edge cut > {crop_nn.DEEP_TRIM_GUARD:g} deeper than the "
+          "roll's median takes the median",
           f"- network: {o['channels']} channels, dilations {list(o['dilations'])}, "
           f"GroupNorm {o['groups']}, dropout {o['dropout']}, ensemble "
           f"{o['ensemble']}; inputs {crop_nn.N_INPUT} channels x up to "
-          f"{crop_nn.MAX_BINS} bins",
+          f"{crop_nn.MAX_BINS} bins"
+          + ("; MONO (reads frames in grey — crops B&W too)"
+             if o["mono"] else ""),
           f"- training: {o['epochs']} epochs, batch {o['batch_edges']} edges, AdamW "
           f"lr {o['lr']} wd {o['weight_decay']}, target sigma {o['sigma_bins']} "
           f"bins, {o['jitter_views']} film-base jitter view(s), device {o['device']}",
           "- scoring: the crop kind's metric (export px; over-trim + W·under-trim, "
-          "frame-area fractions) vs the base preset's analytical crop", ""]
+          "frame-area fractions) vs the baseline (the base preset's own crop)"
+          + (f"; a MONO model's verdict is judged on the B&W rolls "
+             f"({', '.join(bw_rolls)}) — it is adopted as their crop"
+             if o["mono"] and bw_rolls else ""), ""]
     model, recs, verdict, extra = None, None, None, {}
     n_nets = 0
 
@@ -302,13 +456,13 @@ def train(rolls, config, session_dir=None, log=print):
             if fit.get("wide_guard_min_p") in (None, ""):
                 wmp = float(model.meta.get("wide_guard_min_p", wmp))
             recs = score(data, all_idx, predict_frames(model, data, all_idx), q,
-                         wide_floor if model.meta.get("wide_guard", True) else None,
+                         bool(model.meta.get("wide_guard", True)) and not model.mono,
                          W, wmp)
             md.append(f"Evaluated model `{model.path}` (in-sample if these rolls "
                       "were in its training set).\n")
         else:
             recs = base_recs
-            md.append("No model given — evaluated the ANALYTICAL crop alone.\n")
+            md.append("No model given — evaluated the BASELINE crop alone.\n")
     elif method == "train":
         if cv:
             if len(data.roll_ids) < 2:
@@ -323,35 +477,52 @@ def train(rolls, config, session_dir=None, log=print):
                 n_nets += o["ensemble"]
                 d = predict_frames(m, data, te)
                 oof_dists.update(d)
-                fr = score(data, te, d, q, wide_floor, W, wmp)
+                fr = score(data, te, d, q, use_wide, W, wmp)
                 for i, r in zip(te, fr):
                     oof[i] = r
                 s = _summ(fr, W)
                 s["roll"] = held
+                s["gt_digest"] = gt_now.get(held)
                 folds.append(s)
                 log(f"[crop-nn] fold {k}: held-out crop objective "
-                    f"{s['base_objective']:.4f} (analytical) -> {s['objective']:.4f} "
+                    f"{s['base_objective']:.4f} (baseline) -> {s['objective']:.4f} "
                     f"(NN); violations {s['base_containment_violations']} -> "
                     f"{s['containment_violations']}")
             recs = oof
-            wins = sum(1 for f in folds if f["objective"] < f["base_objective"])
-            need = math.ceil(0.75 * len(folds))
-            tot, btot = (sum(f["objective"] for f in folds),
-                         sum(f["base_objective"] for f in folds))
+            # on rolls the base model was trained on, its baseline is its own
+            # held-out result (heldout_baseline), not an in-sample score
+            subs = _heldout_baselines(folds, base_cfg, bw_rolls, W, data, gt_now)
+            for roll, sess, live in subs:
+                f = next(f for f in folds if f["roll"] == roll)
+                red = ("" if "base_objective_recorded" not in f else
+                       f"; recorded {f['base_objective_recorded']:.4f} before the "
+                       f"roll guard, re-scored under it: {f['base_objective']:.4f}, "
+                       f"{f['base_guarded_edges']} edge(s) guarded")
+                log(f"[crop-nn] {roll}: baseline = the base model's held-out "
+                    f"result from {sess} (live in-sample {live}{red})")
+            # a mono model becomes the B&W rolls' crop: judged on them
+            judged = ([f for f in folds if f["roll"] in bw_rolls]
+                      if o["mono"] and bw_rolls else folds)
+            wins = sum(1 for f in judged if f["objective"] < f["base_objective"])
+            need = math.ceil(0.75 * len(judged))
+            tot, btot = (sum(f["objective"] for f in judged),
+                         sum(f["base_objective"] for f in judged))
             adopt = wins >= need and tot < btot
-            verdict = {"adopt": adopt, "wins": wins, "folds": len(folds),
-                       "needed": need, "objective": tot, "base_objective": btot}
+            verdict = {"adopt": adopt, "wins": wins, "folds": len(judged),
+                       "needed": need, "objective": tot, "base_objective": btot,
+                       "judged_rolls": [f["roll"] for f in judged]}
             extra["folds"] = folds
             md.append("### Leave-one-roll-out (each roll scored by a model that "
                       "never saw it)\n")
-            md.append("| held-out roll | frames | analytical objective | NN objective "
-                      "| Δ | over-trim (NN / analytical) | under-trim (NN / analytical)"
-                      " | violations (NN / analytical) | median edge error (NN / "
-                      "analytical) |")
+            md.append("| held-out roll | frames | baseline objective | NN objective "
+                      "| Δ | over-trim (NN / baseline) | under-trim (NN / baseline)"
+                      " | violations (NN / baseline) | median edge error (NN / "
+                      "baseline) |")
             md.append("|---|---|---|---|---|---|---|---|---|")
             for f in folds:
                 md.append(
-                    f"| {f['roll']} | {f['n']} | {f['base_objective']:.4f} | "
+                    f"| {f['roll']} | {f['n']} | {f['base_objective']:.4f}"
+                    f"{' †' if f.get('base_from') else ''} | "
                     f"{f['objective']:.4f} | {f['objective'] - f['base_objective']:+.4f}"
                     f" | {f['total_overtrim_area']:.4f} / "
                     f"{f['base_total_overtrim_area']:.4f} | "
@@ -361,9 +532,20 @@ def train(rolls, config, session_dir=None, log=print):
                     f"{f['base_containment_violations']} | "
                     f"{_pct(f['median_edge_err'])} / {_pct(f['base_median_edge_err'])} |")
             md.append("")
-            md.append(f"**Verdict: {'ADOPT' if adopt else 'DO NOT ADOPT'}** — NN "
-                      f"better on {wins}/{len(folds)} held-out rolls (needs {need}); "
-                      f"total held-out objective {tot:.4f} vs analytical "
+            md += _hb().note_lines(subs)
+            md += _hb().stale_lines(folds)
+            red = [f for f in folds if "base_objective_recorded" in f]
+            if red:
+                md.append("Recorded before the roll guard (2026-12-04), so "
+                          "re-scored under today's roll decision from its recorded "
+                          "margins: " + "; ".join(
+                              f"{f['roll']} {f['base_objective_recorded']:.4f} → "
+                              f"{f['base_objective']:.4f} ({f['base_guarded_edges']} "
+                              "edge(s) guarded)" for f in red) + "\n")
+            md.append(f"**Verdict:{'ADOPT' if adopt else 'DO NOT ADOPT'}** — NN "
+                      f"better on {wins}/{len(judged)} held-out "
+                      f"{'B&W ' if judged is not folds else ''}rolls (needs {need}); "
+                      f"total held-out objective {tot:.4f} vs baseline "
                       f"{btot:.4f} ({(tot - btot) / max(btot, 1e-12):+.0%}).\n")
             # how the decision quantile trades the two errors (informational: the
             # session uses the fixed q above — picking q here would flatter it)
@@ -372,7 +554,7 @@ def train(rolls, config, session_dir=None, log=print):
             md.append("| quantile | objective | over-trim | under-trim | violations |")
             md.append("|---|---|---|---|---|")
             for qq in sorted({0.5, 0.7, 0.8, q, 0.9, 0.95}):
-                ss = _summ(score(data, all_idx, oof_dists, qq, wide_floor, W, wmp), W)
+                ss = _summ(score(data, all_idx, oof_dists, qq, use_wide, W, wmp), W)
                 md.append(f"| {qq:.3f}{' (used)' if abs(qq - q) < 1e-9 else ''} | "
                           f"{ss['objective']:.4f} | {ss['total_overtrim_area']:.4f} | "
                           f"{ss['total_undertrim_area']:.4f} | "
@@ -384,7 +566,7 @@ def train(rolls, config, session_dir=None, log=print):
             n_nets += o["ensemble"]
             if not cv:
                 recs = score(data, all_idx, predict_frames(model, data, all_idx), q,
-                             wide_floor, W, wmp)
+                             use_wide, W, wmp)
                 md.append("Scores below are IN-SAMPLE (the model trained on these "
                           "frames) — run with cross-validation for the honest "
                           "unseen-roll estimate.\n")
@@ -392,11 +574,25 @@ def train(rolls, config, session_dir=None, log=print):
         raise ValueError(f"unknown crop_nn method {method!r} (train / evaluate)")
 
     agg = _summ(recs, W)
+    if cv and method == "train" and any(f.get("base_from") for f in folds):
+        # the baseline totals = the verdict's (held-out where substituted); the
+        # per-frame records keep the live in-sample baseline, which the edge-error
+        # table below still shows (no per-edge held-out record exists)
+        agg["base_objective_insample"] = agg["base_objective"]
+        for k in ("objective", "total_overtrim_area", "total_undertrim_area",
+                  "containment_violations"):
+            v = sum(f["base_" + k] for f in folds)
+            agg["base_" + k] = int(v) if k == "containment_violations" else float(v)
+        agg["base_heldout_rolls"] = [f["roll"] for f in folds if f.get("base_from")]
+        obj_init = agg["base_objective"]
     md.append("### Edge errors (|crop line − your line|, fraction of the edge's "
               "dimension)\n")
+    if cv and method == "train" and any(f.get("base_from") for f in folds):
+        md.append("(The baseline row here is the base model's LIVE score — "
+                  "in-sample on the † rolls.)\n")
     md.append("| | median | p90 | max | edges > 0.5% |")
     md.append("|---|---|---|---|---|")
-    md.append(f"| analytical | {_pct(agg['base_median_edge_err'])} | "
+    md.append(f"| baseline | {_pct(agg['base_median_edge_err'])} | "
               f"{_pct(agg['base_p90_edge_err'])} | {_pct(agg['base_max_edge_err'])} | "
               f"{agg['base_edges_over_half_pct']} |")
     md.append(f"| NN | {_pct(agg['median_edge_err'])} | {_pct(agg['p90_edge_err'])} | "
@@ -404,14 +600,17 @@ def train(rolls, config, session_dir=None, log=print):
     md.append("")
     guarded = [r for r in recs if r.get("wide_guard")]
     if guarded:
-        md.append("Wide-rebate guard kept the analytical margin (network-supported) "
-                  "on: " + ", ".join(f"{r['roll']}/{r['stem']}" for r in guarded)
-                  + "\n")
+        md.append("Wide-rebate check (a deliberately scanned rebate band) on: "
+                  + ", ".join(f"{r['roll']}/{r['stem']}" for r in guarded) + "\n")
     rejected = [r for r in recs if r.get("wide_rejected")]
     if rejected:
-        md.append("Wide-rebate guard REJECTED an analytical wide trim the network "
-                  "gave < wide_guard_min_p support on: "
+        md.append("Wide-rebate check found a band the network gave < "
+                  "wide_guard_min_p support on (not used): "
                   + ", ".join(f"{r['roll']}/{r['stem']}" for r in rejected) + "\n")
+    deep = [r for r in recs if r.get("deep_guard")]
+    if deep:
+        md.append("Roll guard (an edge cut far deeper than the roll's median) on: "
+                  + ", ".join(f"{r['roll']}/{r['stem']}" for r in deep) + "\n")
 
     if model is not None and session_dir is not None and method == "train":
         model.meta.update({
@@ -448,7 +647,7 @@ def train(rolls, config, session_dir=None, log=print):
                 f"ensemble={o['ensemble']}, ch={o['channels']}, q={q:.3f}, "
                 f"base={o['base_preset']})")
     else:
-        desc = f"evaluate({o['model'] or 'analytical'}, base={o['base_preset']})"
+        desc = f"evaluate({o['model'] or 'baseline'}, base={o['base_preset']})"
     out = {
         "method_desc": desc,
         "prep_seconds": prep_s, "prep_seconds_by_roll": prep_by_roll,
@@ -460,7 +659,9 @@ def train(rolls, config, session_dir=None, log=print):
         "verdict": verdict, "crop_nn": extra, "report_md": "\n".join(md),
     }
     if model is not None and session_dir is not None and method == "train":
-        out["stage_model_field"] = "CROP_NN_MODEL"
+        # a mono model is adopted as the B&W rolls' crop (the colour model stays);
+        # set CROP_NN_MODEL to it as well to use it on colour too
+        out["stage_model_field"] = "CROP_NN_MODEL_BW" if o["mono"] else "CROP_NN_MODEL"
     return out
 
 

@@ -1,0 +1,40 @@
+{
+  "kind": "crop_nn",
+  "rolls": [
+    "2506-1",
+    "2510-11-1",
+    "2511-12-1",
+    "2512-2601-1"
+  ],
+  "comment": "MONO NN crop (reads frames in grey, so it also crops black & white rolls) on the NN film base: same regime and base as crop_nn_cv_nn_base, only mono=1 \u00e2\u20ac\u201d compare its leave-one-roll-out objective with nn_crop_01Dec2026 (1.4953). B&W rolls join its training once there are B&W crop ground truths.",
+  "fit": {
+    "method": "train",
+    "cross_validate": true,
+    "cv_final_fit": true,
+    "base_preset": "default_nn_base_and_better_crop",
+    "epochs": 200,
+    "ensemble": 5,
+    "channels": 32,
+    "dilations": "1,2,4,8,16,32,1",
+    "sigma_bins": 2.0,
+    "jitter_views": 2,
+    "wide_guard": 1,
+    "mono": 1,
+    "tolerances": {
+      "containment_weight": 5.0
+    },
+    "params": {}
+  },
+  "base_preset": "default_nn_base_and_better_crop",
+  "base_stages": {
+    "vignette": "default",
+    "film_base": "nn_base_01Dec2026",
+    "crop": "better_crop",
+    "inversion": "calib_on_two"
+  },
+  "stage": "crop",
+  "metric": "crop objective of the NN crop vs your hand-drawn crop: over-trim + W*under-trim (frame-area fractions; the crop kind's soft containment), vs the base preset's analytical crop; with cross-validation every frame is scored by a model that never saw its roll",
+  "created": "2026-12-02T06:45:46",
+  "git_commit": "89b0c0a",
+  "command_line": "auto_negadoctor/tests/run_calibration.py --config auto_negadoctor/tests/calibrations/configs/crop_nn_cv_nn_base_mono.json"
+}

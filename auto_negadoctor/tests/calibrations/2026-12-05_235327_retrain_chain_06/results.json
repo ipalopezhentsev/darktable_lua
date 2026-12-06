@@ -1,0 +1,24 @@
+{
+  "base": "chain_05Dec2026b_4_crops",
+  "tag": "05Dec2026b",
+  "steps": [
+    {
+      "step": "inversion",
+      "title": "direct NN inversion",
+      "base": "chain_05Dec2026b_4_crops",
+      "config": "inversion_nn_direct_cv_nn_base",
+      "sessions": [
+        "2026-12-05_235325_inversion_nn_direct_08"
+      ],
+      "verdict": "Verdict: DO NOT ADOPT \u2014 NN better than the baseline inversion on 0/5 held-out rolls (needs 4), 0 new frame(s) over the clip budget (needs 0). Mean held-out \u0394 +0.0077.",
+      "action": "NOT adopted, and inversion 'nn_direct_05Dec2026' can't be kept: INVERSION_NN_MODEL model 'nn_direct_05Dec2026' was trained on a different crop than chain_05Dec2026b_4_crops gives it"
+    }
+  ],
+  "final": null,
+  "warnings": [],
+  "activated": null,
+  "status": "stopped",
+  "resume_base": "chain_05Dec2026b_4_crops",
+  "last_preset": "chain_05Dec2026b_4_crops",
+  "wall_seconds": 537.0
+}

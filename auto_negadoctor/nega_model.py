@@ -197,16 +197,110 @@ def exposure_factor(shutter_s, iso, aperture):
 # Forward model (negative linear RGB -> inverted print, display-linear-ish)
 # ---------------------------------------------------------------------------
 
+def effective_dmin(params):
+    """The Dmin negadoctor actually divides by: darktable's commit_params copies
+    Dmin[0] to every channel for the black & white film stock (film_stock 0,
+    "ensure we use a monochrome Dmin for B&W film"); colour (1) uses Dmin as is.
+    -> 3 floats."""
+    d = [float(v) for v in params["Dmin"][:3]]
+    return [d[0]] * 3 if int(params.get("film_stock", 1)) == 0 else d
+
+
+# --- black & white neutralization ----------------------------------------------
+# A B&W negative's content is NEUTRAL (silver), so in a scan every channel's
+# density is an affine function of the channel mean. The scan adds a tint that
+# varies PER FRAME (camera auto-WB jitter: up to 0.024 D between frames of roll
+# 2306-07-1 — a +10/255 sepia on some frames, grey on others, under one roll-wide
+# Dmin). Each frame is therefore neutralized from its OWN pixels: the fit's
+# per-channel offset goes into the frame's Dmin, its slope into the frame's wb.
+BW_SLOPE_RANGE = (0.95, 1.05)   # density slope vs the channel mean, clamped
+BW_MIN_RANGE_D = 0.3            # flatter frames: offsets only (slope unreliable)
+
+# darktable's B&W stock (film_stock 0) divides every channel by ONE Dmin, so it
+# can't take a frame's per-channel offset. A roll gets it only when every frame's
+# neutralized Dmin is within this much (worst channel, D) of grey — 0.01 D is a
+# visible ~7/255 cast — else the colour stock (per-channel Dmin, same grey print).
+BW_TINT_MAX_D = 0.002
+
+
+def bw_neutral_fit(rows, dmin):
+    """(a, k) of a B&W frame: rows (N,3) = linear negative pixels of its content,
+    dmin = its Dmin. Fits D_c = a_c + k_c * D_mean per channel (D = log10(dmin /
+    pixel), over the pixels between the 1st and 99th percentile of D_mean). The
+    least-squares fits of the channels on their own mean have sum(a) = 0 and
+    mean(k) = 1, so neutralizing moves no brightness. Slopes are clamped to
+    BW_SLOPE_RANGE, and a frame flatter than BW_MIN_RANGE_D keeps k = 1 (median
+    offsets) — both renormalized to sum(a) = 0, mean(k) = 1."""
+    px = np.maximum(np.asarray(rows, np.float64).reshape(-1, 3), THR)
+    D = np.log10(np.maximum(np.asarray(dmin[:3], np.float64), THR) / px)
+    m = D.mean(axis=1)
+    if len(m) < 16:
+        return np.zeros(3), np.ones(3)
+    lo, hi = np.percentile(m, (1.0, 99.0))
+    sel = (m >= lo) & (m <= hi)
+    if sel.sum() < 16:
+        sel = np.ones(len(m), bool)
+    ms, Ds = m[sel], D[sel]
+    if hi - lo < BW_MIN_RANGE_D:
+        k = np.ones(3)
+        a = np.median(Ds - ms[:, None], axis=0)
+    else:
+        mc = ms - ms.mean()
+        k = (mc[:, None] * (Ds - Ds.mean(axis=0))).sum(axis=0) / max(
+            float((mc * mc).sum()), THR)
+        k = np.clip(k, *BW_SLOPE_RANGE)
+        a = Ds.mean(axis=0) - k * ms.mean()
+    k = k / k.mean()
+    return a - a.mean(), k
+
+
+def bw_neutralize(dmin, a, k):
+    """(Dmin, wb_low, wb_high) that print a B&W frame neutral grey, from its
+    bw_neutral_fit (a, k): Dmin_c = dmin_c * 10^-a_c removes the offsets
+    (log10(Dmin_c / pixel) = k_c * D_mean), wb_high_c ~ 1/k_c evens the slopes,
+    and wb_low_c ~ k_c keeps offset_c = wb_high_c * offset * wb_low_c equal on
+    every channel. In darktable's picker normalization (min wb_high = max wb_low
+    = 1); the product wb_high * wb_low stays channel-independent through it."""
+    a = np.asarray(a, np.float64)
+    k = np.asarray(k, np.float64)
+    d = np.asarray(dmin[:3], np.float64) * 10.0 ** (-a)
+    wh = 1.0 / k
+    wl = k.copy()
+    wh = wh / wh.min()
+    wl = wl / wl.max()
+    return ([float(v) for v in d], [float(v) for v in wl], [float(v) for v in wh])
+
+
+def bw_film_stock(dmins):
+    """(film_stock, Dmins) for a black & white roll whose frames' NEUTRALIZED
+    Dmins are `dmins` (one Dmin or a list of them): darktable's B&W stock (0) with
+    each frame's Dmin made grey (geometric mean) when every frame is within
+    BW_TINT_MAX_D of grey, else the colour stock (1) with the Dmins as they are.
+    A single Dmin returns a single Dmin."""
+    single = np.ndim(dmins[0]) == 0
+    arr = np.atleast_2d(np.asarray(dmins, np.float64))[:, :3]
+    d = np.log10(np.maximum(arr, THR))
+    dev = np.abs(d - d.mean(axis=1, keepdims=True)).max()
+    if float(dev) <= BW_TINT_MAX_D:
+        out = [[float(10.0 ** row.mean())] * 3 for row in d]
+        stock = 0
+    else:
+        out = [[float(v) for v in row] for row in arr]
+        stock = 1
+    return stock, (out[0] if single else out)
+
+
 def render_negadoctor(lin_rgb, params):
     """Vectorized transcription of negadoctor's process()/commit_params().
 
     lin_rgb: (...,3) linear negative values (module input space).
     params: dict with Dmin, wb_high, wb_low (3-seq each), D_max, offset,
-            black, gamma, soft_clip, exposure.
+            black, gamma, soft_clip, exposure (+ film_stock: 0 = B&W, whose
+            commit_params uses Dmin[0] for every channel — effective_dmin).
     Returns (...,3) float64 output in [0, 1].
     """
     pix = np.maximum(np.asarray(lin_rgb, dtype=np.float64), THR)
-    dmin = np.asarray(params["Dmin"][:3], dtype=np.float64)
+    dmin = np.asarray(effective_dmin(params), dtype=np.float64)
     wb_high = np.asarray(params["wb_high"][:3], dtype=np.float64)
     wb_low = np.asarray(params["wb_low"][:3], dtype=np.float64)
     d_max = float(params["D_max"])

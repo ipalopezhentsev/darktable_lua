@@ -36,7 +36,8 @@ def _F(doc, kind="float", default=_NO_DEFAULT):
     predates it (an older named preset, an NN model's frozen base copy, a recorded
     calibration session) loads with this value instead of failing validation, and
     without its file being rewritten (which would change its digest). Fields
-    without a default stay mandatory."""
+    without a default stay mandatory. (A field REMOVED from the schema goes in
+    TuningSchema's `retired` instead.)"""
     return _Field(kind, doc, default)
 
 
@@ -67,12 +68,25 @@ class TuningSchema:
     So one calibrated stage can be shared by many presets, and `load_with_info`
     warns when a preset combines a stage with a different upstream than the one
     it was calibrated on.
+
+    RETIRED FIELDS. `retired` names constants REMOVED from the schema (their code
+    is gone): a preset, stage preset, NN model's frozen base copy or recorded
+    session that still holds one loads with it silently dropped — so history keeps
+    loading without being rewritten. `moved` = {field: the stage it used to be
+    in} for a constant that moved to another stage: an old stage preset of its
+    former stage still holding it has it dropped (the value then comes from the
+    new stage's preset).
     """
 
     STAGES_SUBDIR = "stages"
 
-    def __init__(self, fields, groups, presets_dir, type_name="Tuning", pipeline=None):
+    def __init__(self, fields, groups, presets_dir, type_name="Tuning", pipeline=None,
+                 retired=(), moved=None):
         self.FIELDS = fields
+        self.RETIRED = frozenset(retired)
+        self.MOVED = dict(moved or {})
+        assert not (self.RETIRED & set(fields)), "a retired field is still in FIELDS"
+        assert all(n in fields for n in self.MOVED), "a moved field is not in FIELDS"
         self.GROUPS = groups
         self.PRESETS_DIR = presets_dir
         self.PIPELINE = list(pipeline) if pipeline else []
@@ -116,8 +130,8 @@ class TuningSchema:
         """Build a Tuning from a flat name->value mapping, validating it covers
         EXACTLY the schema (no missing or unknown keys) and coercing types. A
         missing field that declares a `default` (added after older presets were
-        written) takes that default."""
-        raw = dict(raw)
+        written) takes that default; a RETIRED field is dropped."""
+        raw = {k: v for k, v in dict(raw).items() if k not in self.RETIRED}
         for n, f in self.FIELDS.items():
             if n not in raw and f.default is not _NO_DEFAULT:
                 raw[n] = f.default
@@ -132,10 +146,10 @@ class TuningSchema:
         """Collapse a (possibly nested) preset mapping to a flat name->value dict.
         Any key that is a field name is a leaf; any other key must map to a nested
         dict (a group) and is recursed into. Accepts the OLD flat layout unchanged.
-        Raises on a stray/unknown key."""
+        A RETIRED field is skipped. Raises on a stray/unknown key."""
         flat = {} if _flat is None else _flat
         for k, v in tree.items():
-            if k == "_meta":           # provenance, not values
+            if k == "_meta" or k in self.RETIRED:   # provenance / removed constants
                 continue
             if k in self.FIELDS:
                 if k in flat:
@@ -222,11 +236,13 @@ class TuningSchema:
 
     def read_stage(self, stage, name):
         """(flat values, _meta) of a stage preset; validates that it holds only
-        that stage's constants (a missing one that has a default is filled later)."""
+        that stage's constants (a missing one that has a default is filled later;
+        a constant that MOVED out of this stage is dropped)."""
         path = self.stage_path(stage, name)
         with open(path, encoding="utf-8") as fh:
             raw = json.load(fh)
-        flat = self._flatten(raw, path)
+        flat = {n: v for n, v in self._flatten(raw, path).items()
+                if self.MOVED.get(n) != stage or self.STAGE_OF.get(n) == stage}
         foreign = sorted(n for n in flat if self.STAGE_OF.get(n) != stage)
         if foreign:
             raise ValueError(f"stage preset {path}: not {stage} constants: {foreign}")

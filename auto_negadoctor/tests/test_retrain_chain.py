@@ -12,6 +12,9 @@ this checks the chain's own logic in seconds:
   - a failed step KEEPS the base preset's stage when its upstream is unchanged…
   - …and STOPS the chain when an earlier step changed its upstream (vignette
     re-fit -> the old NN film base no longer fits) — darktable left alone
+  - the MODEL a kept stage names is checked too (its recorded upstream_digests):
+    a B&W mono crop model trained on an older vignette / film base stops the
+    chain even though the crop stage itself looks fine
   - a kept LAST step: the final preset is a copy under chain_<tag>
   - an error mid-way keeps the record of the steps already adopted
   - tag collisions get a b/c suffix; existing names are never overwritten
@@ -42,7 +45,14 @@ import retrain_chain as rc  # noqa: E402
 
 FAILURES = []
 MODEL_FIELD = {"film_base": "FILM_BASE_NN_MODEL", "crop": "CROP_NN_MODEL",
-               "inversion": "INVERSION_NN_MODEL"}
+               "crop_bw": "CROP_NN_MODEL_BW", "inversion": "INVERSION_NN_MODEL"}
+# the B&W crop step runs only with B&W crop ground truth: none by default here
+rc.bw_crop_gt_rolls = lambda rolls_dir=None: []
+# model.json of the models the presets name, by name: none records an upstream
+# unless a test puts one here (then the stage check alone decides, as before the
+# per-model check) — never the real presets/ models
+FAKE_MODEL_META = {}
+rc._model_meta = lambda field, ref: FAKE_MODEL_META.get(ref, {})
 
 
 def check(name, cond, detail=""):
@@ -104,8 +114,8 @@ class FakeRunner:
                 encoding="utf-8")
             (s / "model").mkdir()
             (s / "model" / "weights.npz").write_bytes(b"w" + s.name.encode())
-            meta.update(model_dir="model", model_field=MODEL_FIELD[step.stage])
-            adopt.set_nested(body, MODEL_FIELD[step.stage], s.name)
+            meta.update(model_dir="model", model_field=MODEL_FIELD[step.key])
+            adopt.set_nested(body, MODEL_FIELD[step.key], s.name)
             (s / "fitted_stage.json").write_text(json.dumps(body))
         (s / "results.json").write_text(json.dumps(res))
         log(f"Session written: {s}")
@@ -137,8 +147,12 @@ def test_all_win(s, tmp):
     check("each step trained on the preset the step before produced",
           [c[1] for c in runner.calls] == ["default", "default", "chain_T1_2_film_base",
                                             "chain_T1_3_crop"], runner.calls)
-    check("each step ran its default config",
-          [c[3] for c in runner.calls] == [st.config for st in rc.STEPS])
+    check("each step ran its default config (crop_bw skipped: no B&W GT)",
+          [c[3] for c in runner.calls] == [st.config for st in rc.STEPS
+                                           if st.key != "crop_bw"])
+    check("crop_bw skipped without B&W crop ground truth",
+          any(r["step"] == "crop_bw" and str(r.get("action", "")).startswith("skipped")
+              for r in summary["steps"]), [r.get("action") for r in summary["steps"]])
     check("final preset = the adopted stages",
           stages_of(s, "chain_T1") == {"vignette": "default", "film_base": "nn_base_T1",
                                         "crop": "nn_crop_T1", "inversion": "nn_direct_T1"},
@@ -215,7 +229,7 @@ def test_keep_unchanged_upstream(s, tmp):
 
 
 def test_kept_last_step(s, tmp):
-    print("the last step kept (analytical stage, no recorded upstream):")
+    print("the last step kept (its stage + model record no upstream):")
     steps = [st for st in rc.STEPS if st.key != "vignette"]
     summary, _r, _l = run(s, tmp, "default", "T4",
                           {"film_base": True, "crop": True, "inversion": False},
@@ -249,7 +263,7 @@ def test_names(s, tmp):
     check("taken tag gets a suffix", rc.free_tag(s, "T1", rc.STEPS) == "T1b",
           rc.free_tag(s, "T1", rc.STEPS))
     check("step names", rc.step_names("X", rc.STEPS[1]) == ("nn_base_X", "chain_X_2_film_base")
-          and rc.step_names("X", rc.STEPS[3]) == ("nn_direct_X", "chain_X"))
+          and rc.step_names("X", rc.STEPS[-1]) == ("nn_direct_X", "chain_X"))
     before = Path(s.stage_path("crop", "nn_crop_T1")).read_text()
     summary, _r, _l = run(s, tmp, "chain_T1", "T1", {"crop": True}, steps=[rc.STEPS[2]])
     check("existing stage preset never overwritten",
@@ -343,7 +357,8 @@ def test_manager():
                   if isinstance(e, QtWidgets.QComboBox)}
         check("its parameters are dropdowns (steps, activate, step configs)",
               set(combos) == {"start_at", "stop_after", "activate", "vignette_config",
-                              "film_base_config", "crop_config", "inversion_config"}
+                              "film_base_config", "crop_config", "crop_bw_config",
+                              "inversion_config"}
               and isinstance(ui.hyper_edits["tag"], QtWidgets.QLineEdit),
               sorted(ui.hyper_edits))
         offered = [combos["crop_config"].itemData(i)
@@ -433,14 +448,82 @@ def test_manager():
         ui.close()
 
 
+def test_bw_crop_step(s, tmp):
+    print("B&W crop ground truth: the mono crop step runs, lands in CROP_NN_MODEL_BW:")
+    keep = rc.bw_crop_gt_rolls
+    rc.bw_crop_gt_rolls = lambda rolls_dir=None: ["bw1"]
+    try:
+        summary, runner, _lines = run(s, tmp, "default", "TB",
+                                      {"vignette_check": 0, "film_base": True,
+                                       "crop": True, "crop_bw": True,
+                                       "inversion": True})
+    finally:
+        rc.bw_crop_gt_rolls = keep
+    check("status done, every step ran",
+          summary["status"] == "done"
+          and [c[0] for c in runner.calls] == ["vignette", "film_base", "crop",
+                                                "crop_bw", "inversion"],
+          [c[0] for c in runner.calls])
+    check("crop_bw trained on the colour crop's preset",
+          [c[1] for c in runner.calls if c[0] == "crop_bw"] == ["chain_TB_3_crop"])
+    cfg = s.load("chain_TB")
+    check("final crop stage: the colour model AND the B&W mono model",
+          (cfg.CROP_NN_MODEL, cfg.CROP_NN_MODEL_BW) == ("nn_crop_TB", "nn_crop_bw_TB")
+          and stages_of(s, "chain_TB")["crop"] == "nn_crop_bw_TB",
+          (cfg.CROP_NN_MODEL, cfg.CROP_NN_MODEL_BW))
+
+
+def test_kept_model_upstream(s, tmp):
+    print("a failed step's kept MODEL must sit on the upstream it was trained on:")
+    keep = rc.bw_crop_gt_rolls
+    rc.bw_crop_gt_rolls = lambda rolls_dir=None: ["bw1"]
+    cfg0, info0 = s.load_with_info("default")
+    bw_model = cfg0.CROP_NN_MODEL_BW
+    fresh = {st: info0["stages"][st]["digest"] for st in ("vignette", "film_base")}
+    try:
+        # the mono model was trained on THIS upstream: kept
+        FAKE_MODEL_META[bw_model] = {"upstream_digests": fresh}
+        summary, runner, _l = run(s, tmp, "default", "TM1",
+                                  {"vignette_check": 0, "film_base": False,
+                                   "crop": False, "crop_bw": False,
+                                   "inversion": False})
+        rec = {r["step"]: r for r in summary["steps"]}
+        check("unchanged upstream: the B&W mono model is kept (nothing changed)",
+              summary["status"] == "unchanged"
+              and rec["crop_bw"]["action"].startswith("NOT adopted — kept crop"),
+              rec["crop_bw"]["action"])
+        # a new film base, the colour crop retrained, the mono retrain loses:
+        # the old mono model would now sit on a film base it never saw -> STOP
+        summary, runner, _l = run(s, tmp, "default", "TM2",
+                                  {"vignette_check": 0, "film_base": True,
+                                   "crop": True, "crop_bw": False,
+                                   "inversion": True})
+        rec = {r["step"]: r for r in summary["steps"]}
+        check("a moved upstream: the stale B&W mono model stops the chain",
+              summary["status"] == "stopped"
+              and summary["steps"][-1]["step"] == "crop_bw"
+              and "CROP_NN_MODEL_BW" in rec["crop_bw"]["action"]
+              and "film_base" in rec["crop_bw"]["action"]
+              and [c[0] for c in runner.calls] == ["vignette", "film_base", "crop",
+                                                    "crop_bw"],
+              rec["crop_bw"]["action"])
+        check("... and the crop stage alone would have passed (the old blind spot)",
+              adopt.stage_upstream_ok(s.load_with_info("chain_TM2_3_crop")[1], "crop"))
+    finally:
+        rc.bw_crop_gt_rolls = keep
+        FAKE_MODEL_META.pop(bw_model, None)
+
+
 def main():
     sys.stdout.reconfigure(errors="replace")
     with tempfile.TemporaryDirectory() as tmp:
         s = make_schema(tmp)
         test_all_win(s, tmp)
+        test_bw_crop_step(s, tmp)
         test_refit_then_stop(s, tmp)
         test_keep_unchanged_upstream(s, tmp)
         test_kept_last_step(s, tmp)
+        test_kept_model_upstream(s, tmp)
         test_error_midway(s, tmp)
         test_names(s, tmp)
         test_config(s, tmp)

@@ -1,7 +1,13 @@
 # 07 — NN inversion mode (trained per-frame corrections)
 
-Status: implemented 2026-11-29. Additive: the analytical mode is unchanged and
-remains the default.
+Status: implemented 2026-11-29 (additive: the analytical mode stayed the
+default). **RETIRED 2026-12-05** with the analytical inversion it corrected —
+spec 09's direct NN inversion replaced both. The `inversion_nn` calibration kind
+is retired (history only), `process_roll` no longer takes a model, and `nn:`
+preset entries / `--model` stop a run with a message. Its code files and the
+model `presets/29Nov2026/` were deleted the same day (git history has them);
+`nega_torch.py` stays (the direct trainer renders through it). This document is
+the record.
 
 ## What the user asked for
 

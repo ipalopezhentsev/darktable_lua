@@ -169,6 +169,7 @@ def build_model(data, train_idx, o, quantile, log, tag=""):
             "members": len(nets), "quantile": quantile,
             "wide_guard": bool(o["wide_guard"]),
             "wide_guard_min_p": float(o["wide_guard_min_p"]),
+            "mono": bool(o.get("mono")),
             "containment_weight": float(o["tolerances"]["containment_weight"])}
     model = crop_nn.CropModel(meta, export_weights(nets, mu, sd))
     log(f"[crop-nn]{tag}: {len(nets)} net(s) on {len(train_idx)} frames "

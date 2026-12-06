@@ -1,0 +1,44 @@
+{
+  "_meta": {
+    "stage": "crop",
+    "session": "2026-12-05_212353_crop_nn_12",
+    "created": "2026-12-05T20:42:48",
+    "rolls": [
+      "1905-1",
+      "2209-3",
+      "2305-1",
+      "2306-07-1",
+      "2308-10-1",
+      "2506-1",
+      "2510-11-1",
+      "2511-12-1",
+      "2512-2601-1"
+    ],
+    "objective": 1.8077253900607195,
+    "fitted": [
+      "CROP_NN_MODEL"
+    ],
+    "kind": "crop_nn",
+    "comment": "New ground-truth rolls: 1905-1 (B&W; crop + film base + look) and 2305-1 (colour; was film-base-only, now crop + film base + look too). Base: the active chain_05Dec2026. \u2014 retrain chain 05Dec2026b, step 3 (crop) on chain_05Dec2026",
+    "base_preset": "chain_05Dec2026",
+    "upstream": {
+      "vignette": {
+        "name": "vignette_05Dec2026",
+        "digest": "3eb0b45ab56fafad"
+      },
+      "film_base": {
+        "name": "nn_base_05Dec2026",
+        "digest": "925baf8f30194b40"
+      }
+    },
+    "model_dir": "model",
+    "model_field": "CROP_NN_MODEL",
+    "note": "Adopted by the user's decision 2026-12-05 despite the lost verdict (NN better on 2/5 held-out rolls, needs 4; total held-out objective -8%; big win on 2510-11-1). CROP_NN_MODEL_BW = nn_crop_bw_05Dec2026b (session 2026-12-05_231814_crop_nn_13, adopted by retrain chain 05Dec2026b step 4) instead of the session base's old mono model.",
+    "adopted": "2026-12-05T23:42:42",
+    "model": "nn_crop_05Dec2026b/ (copied from 2026-12-05_212353_crop_nn_12/model)"
+  },
+  "nn": {
+    "CROP_NN_MODEL": "nn_crop_05Dec2026b",
+    "CROP_NN_MODEL_BW": "nn_crop_bw_05Dec2026b"
+  }
+}

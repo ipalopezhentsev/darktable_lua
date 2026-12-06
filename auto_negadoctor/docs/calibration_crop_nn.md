@@ -1,12 +1,10 @@
 # crop_nn — a crop learned from your hand-drawn crops
 
-The analytical crop (`crop` stage) finds the content rectangle with hand-written
-rules and ~18 thresholds: holder darkness, rebate density/hue, shadow depth. The
-`crop` kind tunes those thresholds, but one setting has to fit every frame, and
-the rules can't see what a frame edge looks like as a whole.
-
-`crop_nn` instead trains a small neural network on the crops you drew. It then
-places each of the four crop lines per frame, wherever your hand would.
+`crop_nn` trains a small neural network on the crops you drew. It then places
+each of the four crop lines per frame, wherever your hand would. It is the only
+crop: the analytical crop it replaced (hand-written rules and ~18 thresholds,
+calibration kind `crop`) was deleted on 2026-12-04. A preset whose crop stage
+names no model can't analyse a roll.
 
 ## How it works
 
@@ -23,45 +21,47 @@ places each of the four crop lines per frame, wherever your hand would.
 - **Crop line.** The line goes where the probability of being *outside* your crop
   drops to 1/(1+W). W is the *containment weight*: how much worse leaving
   holder/rebate in the picture is than cutting the same area of picture.
-  - With W = 5 (what `better_crop` was fitted with), that is the 83rd percentile.
+  - With W = 5 (the weight the old analytical crop was fitted with), that is the
+    83rd percentile.
   - When the network is unsure, the line moves inward; when it's sure, the line
     sits on the edge.
-- **Wide-rebate guard.** If you scrolled the film to scan a half-frame of rebate,
-  the analytical crop's wide-rebate rule still applies. That case appears once in
-  150 frames, too rarely to trust the network's line alone.
-  - The analytical wide trim is kept only if the network gives it at least 5%
-    probability.
-  - The real wide rebate got 53% (with its roll held out). The analytical rule's
-    one false alarm (2511-12-1 DSC_0033, a band of base-coloured scene that would
-    cut 7.6% too deep) got 0.01%, so the network's line is used there.
+- **Guards.** A deliberately scanned wide rebate band and frames that cut far
+  deeper than the rest of the roll get special handling (see *A model decides a
+  whole roll* below).
 
 Darktable runs need **no torch**: inference is a few numpy matrix products.
 
 ## The score
 
-The same metric as the `crop` kind, against your hand-drawn crop:
+The metric the old analytical crop was fitted on, against your hand-drawn crop:
 
 - **over-trim**: the area of picture the crop cut away.
 - **under-trim**: holder or rebate the crop left in.
 
 Both are measured as a fraction of the frame. **Objective = over-trim + W ·
 under-trim**, summed over frames. Every session also scores the base preset's
-analytical crop on the same frames, so the report always shows both.
+own crop on the same frames, so the report always shows both. That is its
+adopted model, so a retrain must beat it. A base preset with no crop model
+scores as no crop at all. On a roll the adopted model was trained on, the
+verdict uses that model's held-out score for the roll, recorded in its training
+session, instead of its in-sample one (marked † in the fold table). A score
+recorded before the roll guard existed (2026-12-04) is re-scored with it, so
+both sides follow today's rules.
 
 ## Training a model
 
-1. Use the bundled config **`crop_nn_cv`**: method `train`, *cross-validate* and
-   *cv final fit* both ticked, base preset `default_better_crop_and_inversion`.
+1. Use the bundled config **`crop_nn_cv_nn_base`**: method `train`,
+   *cross-validate* and *cv final fit* both ticked, base preset
+   `chain_05Dec2026b` (the NN film base the crop reads against comes from it).
 2. Run it (about 15 minutes on the GPU for 4 rolls).
    - **Cross-validation** trains one model per roll *without* that roll and
      scores it there. That is the honest estimate for a new roll.
-   - **Verdict: ADOPT** when the network beats the analytical crop on at least
-     ¾ of the rolls and in total.
+   - **Verdict: ADOPT** when the network beats the base preset's own crop on at
+     least ¾ of the rolls and in total.
    - **The final fit** trains the model you adopt, on all rolls.
 3. **Review** (the manager's Review button). **R** flips between the session's NN
    crop (FITTED), your crop (GT) and the live preset. Select the crop (key 8):
    - the auto rect reads *auto (NN)*;
-   - the analytical crop it replaced is drawn in violet;
    - the info panel shows how unsure the network was on each edge.
 4. **Adopt.** Results → *Adopt as stage preset…*:
    - copies the model to `presets/stages/crop/<name>/`;
@@ -72,16 +72,48 @@ analytical crop on the same frames, so the report always shows both.
    Choose that preset in the debug UI dropdown, or put it in
    `presets/active.txt` for darktable.
 
-The analytical crop constants stay in the stage preset. The analytical crop still
-runs: it is the wide-rebate guard's input and the fallback.
+**A model decides a whole roll** at once, with its own guards:
+- **Wide rebate:** a deliberately scanned rebate band (one frame in 150, too rare
+  to learn) is found by a small check on the model's own scan-line features: a
+  solid band of film-base colour right past the holder, ending between 8% and
+  55% of the frame. When the network gives that line some support, the crop goes
+  there. Colour models only.
+- **Roll guard:** the same holder frames every frame, so an edge cut more than 10%
+  of the frame deeper than the roll's median for that edge takes the median
+  (`guard:` in the per-edge sources).
+- **A collapsed crop** takes the roll's median crop.
 
-**Which frames keep the analytical crop:**
-- B&W rolls (the model is colour-only);
-- a model error;
-- a degenerate prediction.
+A roll no model applies to fails with an error: a B&W roll without a mono
+model (below), or a preset without a crop model. So does a model that is missing
+or broken.
 
-A model that is missing when darktable runs **stops the run** with an error,
-rather than silently cropping analytically.
+## Black & white rolls: mono models
+
+A normal (colour) model reads the frame's colour. On a black & white roll every
+pixel has the grey film base's hue, which it reads as "rebate everywhere", so it is
+never run on B&W.
+
+Set the knob **`mono` = 1** to train a MONO model. It reads every frame in grey
+(the channel mean, against the film base's channel mean), in training and when
+darktable runs, so a B&W roll looks to it like any other roll. B&W rolls with
+hand-drawn crops join its training data.
+
+- **Adopt** a mono session and it lands in the crop stage's `CROP_NN_MODEL_BW`:
+  the B&W rolls' crop. The colour model in `CROP_NN_MODEL` stays.
+- To crop colour rolls with it too, set `CROP_NN_MODEL` to it as well.
+- With `CROP_NN_MODEL_BW` empty, B&W rolls use `CROP_NN_MODEL` when that is a
+  mono model; otherwise a B&W roll can't be cropped and fails.
+
+What grey costs on colour rolls: the colour model wins on deliberately wide
+rebate, where hue is the decisive cue. Compare the mono session's
+leave-one-roll-out table with the colour model's before using mono on colour.
+
+The roll guard exists for very dense B&W skies, which look dark in grey like
+the holder: a mono model cut 13–44% into the top of 7 frames of roll
+2308-10-1. On the ground truth it fires only there.
+
+A mono session's verdict is judged on the B&W rolls: it is adopted as their
+crop.
 
 ## When a new roll crops badly
 
@@ -90,7 +122,8 @@ rather than silently cropping analytically.
    TIFFs.
 3. Run **`crop_nn_evaluate`** with `model` = your adopted model. This scores it on
    the new roll, which it never saw.
-4. Re-run `crop_nn_cv`: the new roll is one more fold and more training data.
+4. Re-run `crop_nn_cv_nn_base` (or the whole `retrain_chain`): the new roll is
+   one more fold and more training data.
 5. Adopt the new model if the verdict holds.
 
 ## Knobs (method parameters)
@@ -99,7 +132,7 @@ The defaults won a leave-one-roll-out sweep on the 4 fixture rolls
 (specs/08_nn_crop.md):
 
 - **Target width (`sigma_bins`).** 2 beat both 1 and 4.
-- **Analytical crop as an extra input.** Hurt.
+- **Analytical crop as an extra input.** Hurt (and that crop is gone now).
 - **Depth-scale augmentation.** Hurt.
 - **400 epochs.** Hurt.
 - **Film-base jitter views and the 5-network ensemble.** Kept. They make the

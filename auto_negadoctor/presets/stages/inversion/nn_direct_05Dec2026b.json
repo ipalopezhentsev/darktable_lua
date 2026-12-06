@@ -1,0 +1,47 @@
+{
+  "_meta": {
+    "stage": "inversion",
+    "session": "2026-12-05_235325_inversion_nn_direct_08",
+    "created": "2026-12-05T23:44:30",
+    "rolls": [
+      "1905-1",
+      "2209-3",
+      "2305-1",
+      "2306-07-1",
+      "2308-10-1",
+      "2506-1",
+      "2510-11-1",
+      "2511-12-1",
+      "2512-2601-1"
+    ],
+    "objective": 0.052661905611519344,
+    "fitted": [
+      "INVERSION_NN_MODEL"
+    ],
+    "kind": "inversion_nn_direct",
+    "comment": "Resumed after the user adopted the colour-crop retrain (2026-12-05_212353_crop_nn_12, lost 2/5) and the chain's B&W mono crop: preset chain_05Dec2026b_4_crops. New GT rolls 1905-1 (B&W) + 2305-1 (colour, Kodak Vision 250D; the other colour rolls are Kodak Gold 200). \u2014 retrain chain 05Dec2026b, step 5 (inversion) on chain_05Dec2026b_4_crops",
+    "base_preset": "chain_05Dec2026b_4_crops",
+    "upstream": {
+      "vignette": {
+        "name": "vignette_05Dec2026",
+        "digest": "3eb0b45ab56fafad"
+      },
+      "film_base": {
+        "name": "nn_base_05Dec2026",
+        "digest": "925baf8f30194b40"
+      },
+      "crop": {
+        "name": "nn_crop_05Dec2026b",
+        "digest": "6dac1bfa4ca1c322"
+      }
+    },
+    "model_dir": "model",
+    "model_field": "INVERSION_NN_MODEL",
+    "note": "Adopted by the user's decision 2026-12-06 despite the lost colour verdict (NN better on 0/5 held-out colour rolls, needs 4; mean held-out delta +0.0077 \u2014 training with 2305-1, the only Kodak Vision 250D roll, worsens the Kodak Gold 200 rolls; a Gold-only retrain on the same crop won 3/4). The B&W prior (1905-1, 2209-3, 2306-07-1, 2308-10-1) won 3/4.",
+    "adopted": "2026-12-06T00:05:15",
+    "model": "nn_direct_05Dec2026b/ (copied from 2026-12-05_235325_inversion_nn_direct_08/model)"
+  },
+  "nn": {
+    "INVERSION_NN_MODEL": "nn_direct_05Dec2026b"
+  }
+}

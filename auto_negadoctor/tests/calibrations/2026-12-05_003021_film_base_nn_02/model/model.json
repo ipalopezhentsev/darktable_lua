@@ -1,0 +1,73 @@
+{
+  "kind": "film_base_nn",
+  "feature_version": 1,
+  "members": 5,
+  "hidden": [
+    16
+  ],
+  "mode_radius": 0.01,
+  "bias": [
+    0.007319081952843365,
+    0.005593374721876265,
+    0.008927823951602631
+  ],
+  "feature_names": [
+    "log_frac_brighter",
+    "log_frac_brighter_similar_colour",
+    "rg_vs_ref",
+    "gb_vs_ref",
+    "log_mass",
+    "log_mass_nbhd",
+    "log_texture",
+    "log2_frames_nbhd",
+    "log2_frames",
+    "level_vs_anchor",
+    "rg",
+    "gb",
+    "min_chroma"
+  ],
+  "base_preset": "chain_05Dec2026_1_vignette",
+  "upstream_digests": {
+    "vignette": "3eb0b45ab56fafad"
+  },
+  "trained_on_rolls": [
+    "2305-1",
+    "2404-06-1",
+    "2406-07-1",
+    "2410-1",
+    "2506-1",
+    "2510-11-1",
+    "2511-12-1",
+    "2512-2601-1"
+  ],
+  "git_commit": "89b0c0a",
+  "created": "2026-12-05T00:23:35",
+  "verdict": {
+    "adopt": false,
+    "wrong": 1,
+    "base_wrong": 0,
+    "new_wrong": 1,
+    "objective": 0.0005999999999999998,
+    "base_objective": 0.0
+  },
+  "train_options": {
+    "base_preset": "chain_05Dec2026_1_vignette",
+    "hidden": [
+      16
+    ],
+    "ensemble": 5,
+    "epochs": 400,
+    "lr": 0.01,
+    "weight_decay": 0.001,
+    "w_pool": 1.0,
+    "pos_d": 0.015,
+    "mode_radius": 0.01,
+    "bias": 1,
+    "seed": 0,
+    "device": "cpu",
+    "model": "",
+    "tolerances": {
+      "base_tol_d": 0.02
+    }
+  }
+}

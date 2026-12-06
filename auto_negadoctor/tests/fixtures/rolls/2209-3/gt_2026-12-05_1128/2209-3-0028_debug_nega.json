@@ -1,0 +1,295 @@
+{
+  "stem": "2209-3-0028",
+  "negative_path": "C:\\Users\\ilyap\\AppData\\Local\\Temp\\darktable_autonegadoctor_1796344673\\2209-3-0028.tif",
+  "bw": true,
+  "film_type": {
+    "median_rg": 0.0126,
+    "threshold": 0.15,
+    "bw": true
+  },
+  "bw_neutral": {
+    "offset_d": [
+      0.02158,
+      -0.00735,
+      -0.01424
+    ],
+    "slope": [
+      0.96878,
+      0.99374,
+      1.03748
+    ]
+  },
+  "width": 1998,
+  "height": 1336,
+  "exif": {
+    "exposure_s": 0.008,
+    "aperture": 8.0,
+    "iso": 100.0,
+    "exposure_factor": 0.0125,
+    "missing_exif": false,
+    "camera": "NIKON D750",
+    "lens": "Manual Lens No CPU",
+    "focal_mm": 55.0
+  },
+  "border": [
+    106,
+    96,
+    153,
+    126
+  ],
+  "film_base": {
+    "applied_dmin": [
+      0.32492997932659123,
+      0.3347173247716535,
+      0.39984531434967596
+    ],
+    "is_global_winner": false,
+    "global_winner_stem": "2209-3-0013",
+    "global_rect_on_winner": null,
+    "base_override": {
+      "source_stem": "2209-3-0013",
+      "winner_rgb": [
+        0.34148678183555603,
+        0.32910192012786865,
+        0.3869507312774658
+      ],
+      "winner_factor": 0.0125
+    },
+    "auto_base": {
+      "stem": "2209-3-0015",
+      "winner_rgb": [
+        0.3538424257534655,
+        0.339738440335168,
+        0.394246293833887
+      ],
+      "winner_factor": 0.0125,
+      "rect": [
+        1351,
+        652,
+        90,
+        90
+      ]
+    },
+    "nn": {
+      "rgb_norm": [
+        28.307394060277236,
+        27.17907522681344,
+        31.539703506710957
+      ],
+      "winner_stem": "2209-3-0015",
+      "winner_factor": 0.0125,
+      "winner_rgb": [
+        0.3538424257534655,
+        0.339738440335168,
+        0.394246293833887
+      ],
+      "mass": 0.048415992023381274,
+      "cells": 1551,
+      "model": "nn_base_05Dec2026",
+      "rect": [
+        1351,
+        652,
+        90,
+        90
+      ],
+      "bw": true
+    }
+  },
+  "patches": {},
+  "source_16bit_tiff": false,
+  "vignette": {
+    "strength": 1.0,
+    "radius": 0.3,
+    "steepness": 0.925
+  },
+  "vignette_info": {
+    "frames": 37,
+    "bins": 9,
+    "residual": 0.0308,
+    "corner_falloff": 0.6491,
+    "profile": [
+      [
+        0.028,
+        1.0836
+      ],
+      [
+        0.083,
+        1.0
+      ],
+      [
+        0.139,
+        1.0093
+      ],
+      [
+        0.194,
+        1.0037
+      ],
+      [
+        0.25,
+        1.0
+      ],
+      [
+        0.306,
+        1.0
+      ],
+      [
+        0.361,
+        1.0
+      ],
+      [
+        0.417,
+        1.0149
+      ],
+      [
+        0.472,
+        1.0752
+      ]
+    ]
+  },
+  "params": {
+    "film_stock": 1,
+    "Dmin": [
+      0.32492997932659123,
+      0.3347173247716535,
+      0.39984531434967596
+    ],
+    "wb_high": [
+      1.0709137686231944,
+      1.044007616473901,
+      1.0
+    ],
+    "wb_low": [
+      0.9337819993533524,
+      0.9578474181802091,
+      1.0
+    ],
+    "D_max": 1.9131874999999998,
+    "offset": 0.01914062500000001,
+    "black": -0.019331559010148158,
+    "gamma": 4.77,
+    "soft_clip": 0.75,
+    "exposure": 1.1195101312354985
+  },
+  "params_hex": "01000000395da63e1260ab3e86b8cc3e00000000b413893f0ba2853f0000803f0000803f560c6f3f7d35753f0000803f0000803f54e3f43fcdcc9c3c385d9ebcd7a398400000403f1c4c8f3f",
+  "processing_time_s": 2.15,
+  "run_wall_time_s": 17.79,
+  "inversion_nn": {
+    "model": "nn_direct_05Dec2026",
+    "tone_mode": "anchored",
+    "bw": "B&W prior",
+    "model_ref": "nn_direct_05Dec2026",
+    "roll_ctx": [
+      0.19498566027393674,
+      0.6130159503777229,
+      1.1940121079392005,
+      0.1966536942622164,
+      0.6108897062566775,
+      1.1910540468106041,
+      0.20798527219064533,
+      0.6260680050571673,
+      1.238287451747106
+    ],
+    "exposure_ratio": 1.0
+  },
+  "crop_nn": {
+    "quantile": 0.8333333333333334,
+    "margins": [
+      0.05321,
+      0.0716,
+      0.07673,
+      0.09397
+    ],
+    "spread_p10_p90": [
+      0.00707,
+      0.19167,
+      0.04288,
+      0.00803
+    ],
+    "source": [
+      "nn",
+      "nn",
+      "nn",
+      "nn"
+    ],
+    "model": "nn_crop_01Dec2026_bw_mono04Dec"
+  },
+  "constants": {
+    "_PROC_WORKERS_ENV": 0,
+    "_FRAME_CACHE": true,
+    "_PROG_W_VIG": 0.9,
+    "_PROG_W_A": 1.0,
+    "_PROG_W_CROP": 2.4,
+    "_PROG_W_B1": 0.02,
+    "_PROG_W_B2": 0.06,
+    "_PROG_W_TOTAL": 4.379999999999999,
+    "_PROG_W_PREFIX": 1.9,
+    "CLIP_SRGB_THR": 0.97,
+    "PRINT_TUNE_SUBSAMPLE_FRAC": 0.003,
+    "CLIP_BUDGET": 0.003,
+    "HIGHLIGHT_PCT": 99.9,
+    "BW_MODES": [
+      "auto",
+      "on",
+      "off"
+    ],
+    "BW_FIT_STRIDE_FRAC": 0.003,
+    "LENS_MODFLAG_VIGNETTING": 2,
+    "LENS_V_OFFSET": 336,
+    "LENS_MODFLAGS_OFFSET": 4,
+    "_TUNABLE_NAMES": [
+      "BORDER_DARK_THR",
+      "BORDER_MAX_FRAC",
+      "BORDER_PAD_FRAC",
+      "CROP_NN_MODEL",
+      "CROP_NN_MODEL_BW",
+      "FILM_BASE_NN_MODEL",
+      "INVERSION_NN_MODEL",
+      "VIG_DOWNSAMPLE_FRAC",
+      "VIG_INSET_FRAC",
+      "VIG_BINS",
+      "VIG_PROFILE_PCT",
+      "VIG_MIN_BIN_SAMPLES",
+      "VIG_MIN_STRENGTH",
+      "VIG_PEAK_CENTER_FRAC",
+      "VIG_TAIL_CUT_REL",
+      "VIG_TAIL_JUMP_MAX"
+    ],
+    "DEFAULT_TUNING": [
+      0.02,
+      0.08,
+      0.004,
+      "nn_crop_05Dec2026",
+      "nn_crop_01Dec2026_bw_mono04Dec",
+      "nn_base_05Dec2026",
+      "nn_direct_05Dec2026",
+      0.003625,
+      0.005625,
+      18,
+      98.77734375,
+      25,
+      0.02,
+      0.15,
+      0.97,
+      1.5
+    ],
+    "BORDER_DARK_THR": 0.02,
+    "BORDER_MAX_FRAC": 0.08,
+    "BORDER_PAD_FRAC": 0.004,
+    "VIG_DOWNSAMPLE_FRAC": 0.003625,
+    "VIG_INSET_FRAC": 0.005625,
+    "VIG_BINS": 18,
+    "VIG_PROFILE_PCT": 98.77734375,
+    "VIG_MIN_BIN_SAMPLES": 25,
+    "VIG_MIN_STRENGTH": 0.02,
+    "VIG_PEAK_CENTER_FRAC": 0.15,
+    "VIG_TAIL_CUT_REL": 0.97,
+    "VIG_TAIL_JUMP_MAX": 1.5,
+    "MASK_USED": 0,
+    "MASK_BORDER": 2,
+    "CROP_NN_MODEL": "nn_crop_05Dec2026",
+    "CROP_NN_MODEL_BW": "nn_crop_01Dec2026_bw_mono04Dec",
+    "FILM_BASE_NN_MODEL": "nn_base_05Dec2026",
+    "INVERSION_NN_MODEL": "nn_direct_05Dec2026"
+  },
+  "preset": "chain_05Dec2026"
+}

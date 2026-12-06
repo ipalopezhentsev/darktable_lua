@@ -34,11 +34,24 @@ import debug_ui as dbg
 import run_quality_tests as rqt
 
 
-def build_session():
+def _roll_is_bw(roll):
+    """Whether a ground-truth roll is black & white (its stored session says)."""
+    for f in roll["fixtures"]:
+        dn = f.with_name(f.name.replace("_annotations.json", "_debug_nega.json"))
+        if dn.is_file():
+            return bool(json.loads(dn.read_text(encoding="utf-8")).get("bw"))
+    return False
+
+
+def build_session(bw=False):
     """Run the real pipeline on 3 test frames into a temp session dir.
-    Uses the first annotated roll's TIFF exports (real export format)."""
-    rolls = rqt.discover_rolls(gt=("crop", "look"))
+    Uses the first annotated COLOUR roll's TIFF exports (real export format) —
+    or, with bw=True, the first black & white one (None when there is none)."""
+    rolls = [r for r in rqt.discover_rolls(gt=("crop", "look"))
+             if _roll_is_bw(r) == bw]
     roll = rolls[0] if rolls else None
+    if bw and roll is None:
+        return None
     images = ([Path(p) for p in roll["images"][:3]] if roll
               else sorted((TESTS_DIR / "images").glob("*.jpg"))[:3])
     if not images:
@@ -86,6 +99,9 @@ def main():
 
     from common.debug_ui_base import ensure_app
     qapp = ensure_app()
+    # the colour pass closes its window before the B&W pass opens one: only
+    # finish() ends the run
+    qapp.setQuitOnLastWindowClosed(False)
     app = dbg.NegadoctorDebugUI(str(session))
     app.show()
     exit_code = [0]
@@ -108,6 +124,30 @@ def main():
         return int(cx), int(cy)
 
     def actions():
+        # the roll opens on its FILM-BASE frame (★ in the strip); the toolbar's
+        # ★ button / G jump back to it from any other frame
+        def film_base_nav():
+            fb = app._film_base_idx()
+            assert fb is not None, "the session names no film-base frame"
+            assert app.initial_image_index() == fb
+            assert app.current_idx == fb, \
+                f"opened on frame {app.current_idx}, the film base is on {fb}"
+            assert app.thumb_row_text(app.images[fb]).startswith("★"), "no ★ in the strip"
+            assert [bool(app.thumb_row_mark(d)) for d in app.images] == \
+                [k == fb for k in range(len(app.images))], "★ mark on the wrong frames"
+            assert "(this frame)" in app.film_base_btn.text(), app.film_base_btn.text()
+            other = (fb + 1) % len(app.images)
+            app._load_image_by_idx(other)
+            assert app.film_base_btn.text().endswith("▸"), app.film_base_btn.text()
+            app._go_to_film_base()
+            assert app.current_idx == fb and app.selected_patch == "film_base", \
+                (app.current_idx, app.selected_patch)
+            assert "(this frame)" in app.film_base_btn.text(), app.film_base_btn.text()
+            app._load_image_by_idx(other)
+            assert app._dispatch_key(FakeKey("g")), "G is not bound"
+            assert app.current_idx == fb, "G did not jump to the film-base frame"
+            app._load_image_by_idx(0)
+        step("film_base_nav", film_base_nav)
         step("nav_next", lambda: app._nav_image(+1))
         step("nav_prev", lambda: app._nav_image(-1))
         step("zoom_in", lambda: app._zoom_step(2.0))
@@ -329,6 +369,126 @@ def main():
             app._clear_correction()
             assert "exposure" not in app.annotations[stem]["print_overrides"]
         step("print_sliders", print_sliders)
+
+        # The wheel over the SELECTED print row itself (its name / value cells)
+        # steps the param like the slider; over any other row the table scrolls.
+        def row_wheel_steps_param():
+            from PySide6 import QtGui, QtWidgets
+            tree = app.item_tree
+            try:
+                app._select_patch("exposure")
+                app._show_inline_slider("exposure")
+                iid = app.selected_row_iid()
+                assert tree.on_row_wheel is not None, "no row-wheel hook installed"
+                before = app._effective_print_value("exposure")
+                assert tree.on_row_wheel(iid, ev(delta=120)), \
+                    "wheel over the selected print row not consumed"
+                fine = app._effective_print_value("exposure")
+                assert abs((fine - before) - dbg.PRINT_STEP["exposure"][0]) < 1e-6, \
+                    f"row wheel fine step wrong: {before}->{fine}"
+                assert not tree.on_row_wheel("print_gamma", ev(delta=120)), \
+                    "wheel over an UNselected row must scroll, not edit"
+                # a real wheel event over the row goes through ItemTable.wheelEvent
+                qapp.processEvents()
+                r = tree.visualItemRect(tree._rows[iid])
+                assert r.isValid(), "selected row not visible"
+                pos = QtCore.QPointF(r.center())
+                we = QtGui.QWheelEvent(pos, QtCore.QPointF(tree.viewport().mapToGlobal(
+                    r.center())), QtCore.QPoint(0, 0), QtCore.QPoint(0, -120),
+                    Qt.NoButton, Qt.ShiftModifier, Qt.NoScrollPhase, False)
+                QtWidgets.QApplication.sendEvent(tree.viewport(), we)
+                coarse = app._effective_print_value("exposure")
+                assert abs((fine - coarse) - dbg.PRINT_STEP["exposure"][1]) < 1e-6, \
+                    f"Shift+wheel event over the row: {fine}->{coarse}"
+                # ... and over the EXPANDED row's own param name / value readout
+                # (labels ignore the wheel; it must reach the row, not scroll)
+                for w in (app._inline_slider_label, app._inline_slider_value):
+                    assert w.isVisible(), "expanded row label not shown"
+                    c = w.rect().center()
+                    prev = app._effective_print_value("exposure")
+                    we = QtGui.QWheelEvent(
+                        QtCore.QPointF(c), QtCore.QPointF(w.mapToGlobal(c)),
+                        QtCore.QPoint(0, 0), QtCore.QPoint(0, 120),
+                        Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False)
+                    QtWidgets.QApplication.sendEvent(w, we)
+                    now = app._effective_print_value("exposure")
+                    assert abs((now - prev) - dbg.PRINT_STEP["exposure"][0]) < 1e-6, \
+                        f"wheel over the expanded row's {w.text()!r}: {prev}->{now}"
+            finally:
+                app._select_patch("exposure")
+                app._clear_correction()
+                app._select_patch("film_base")
+            assert "exposure" not in app.annotations[stem]["print_overrides"]
+        step("row_wheel_steps_param", row_wheel_steps_param)
+
+        # The window title names the roll: the raws' roll folder (source_paths)
+        def roll_in_title():
+            sp = Path(app.session_dir) / "source_paths.txt"
+            had = sp.read_text() if sp.is_file() else None
+            try:
+                sp.write_text("".join(
+                    f"{im['stem']}|D:/scans/2604-05-2/{im['stem']}.NEF\n"
+                    for im in app.images))
+                app._roll_title_cache = None
+                app._update_title()
+                title = app.root.windowTitle()
+                assert "2604-05-2" in title and app.WINDOW_TITLE in title, title
+            finally:
+                if had is None:
+                    sp.unlink()
+                else:
+                    sp.write_text(had)
+                app._roll_title_cache = None
+                app._update_title()
+        step("roll_in_title", roll_in_title)
+
+        # The slider row near the END of the table: with room to spare the table
+        # (rows + the expanded slider row) needs no scrollbar; in a short window
+        # it scrolls, and an edit's settle rebuild must KEEP the scroll position
+        # (it used to jump to the top after one click, losing the slider).
+        def slider_scroll_kept():
+            stem = app.images[app.current_idx]["stem"]
+            size0 = app.root.size()
+            tree = app.item_tree
+            bar = tree.verticalScrollBar()
+            try:
+                app.root.resize(1400, 1000)
+                qapp.processEvents()
+                app._select_patch("exposure")
+                app._show_inline_slider("exposure")
+                app._populate_items_list()
+                qapp.processEvents()
+                assert tree._gap is not None, "slider row not open"
+                assert bar.maximum() == 0, \
+                    f"table scrolls with room to spare (max {bar.maximum()})"
+                # squeeze the table (a big footer minimum on this instance) so
+                # it must scroll — the same fit path as a short window
+                app.ITEM_FOOTER_MIN_H = sum(app.item_vpaned.sizes()) - 150
+                app._populate_items_list()
+                qapp.processEvents()
+                assert bar.maximum() > 0, "expected a scrolling table when squeezed"
+                bar.setValue(bar.maximum())
+                v = bar.value()
+                app._apply_print_value(
+                    "exposure", app._effective_print_value("exposure") * 1.1)
+                if app._print_settle_job is not None:
+                    app.after_cancel(app._print_settle_job)
+                app._print_settle()                  # the rebuild after an edit
+                qapp.processEvents()
+                assert abs(bar.value() - v) <= 1, \
+                    f"edit rebuild scrolled the table: {v} -> {bar.value()}"
+                assert tree._gap is not None and app._inline_slider_frame.isVisible(), \
+                    "slider row lost after the rebuild"
+            finally:
+                app.__dict__.pop("ITEM_FOOTER_MIN_H", None)
+                app._select_patch("exposure")
+                app._clear_correction()
+                assert "exposure" not in app.annotations[stem]["print_overrides"]
+                app._select_patch("film_base")
+                app.root.resize(size0)
+                qapp.processEvents()
+                app._refit_item_table()
+        step("slider_scroll_kept", slider_scroll_kept)
 
         # Color wheels: dragging sets wb_low/wb_high directly (real event
         # path), the override lands in corrected params, C reverts to auto
@@ -761,7 +921,10 @@ def main():
             saved_w = {k: list(v) for k, v in sann["wb_overrides"].items()}
             sann["print_overrides"]["gamma"] = 4.321          # annotated value
             sann["wb_overrides"]["shadows"] = [1.0, 0.9, 0.8]
+            saved_sc = sann.get("crop_correction")
+            sann["crop_correction"] = [10, 10, 50, 40]       # a crop on the source
             app._copy_params()
+            assert set(app.params_clipboard) == {"source_stem", "print", "wb"},                 f"the clipboard carries more than the look: {set(app.params_clipboard)}"
             clip = app.params_clipboard
             assert clip and clip["source_stem"] == src_stem, "clipboard not set"
             assert abs(clip["print"]["gamma"] - 4.321) < 1e-9, \
@@ -778,7 +941,10 @@ def main():
             tann = app.annotations[tgt["stem"]]
             saved_tp = dict(tann["print_overrides"])
             saved_tw = {k: list(v) for k, v in tann["wb_overrides"].items()}
+            saved_tc = tann.get("crop_correction")
+            tann["crop_correction"] = [20, 15, 60, 45]       # the target's own crop
             app._paste_params()
+            assert tann["crop_correction"] == [20, 15, 60, 45],                 "paste touched the target's crop"
             assert abs(tann["print_overrides"]["gamma"] - 4.321) < 1e-9, \
                 "paste did not set the gamma override on the target"
             assert tann["wb_overrides"]["shadows"] == [1.0, 0.9, 0.8], \
@@ -791,6 +957,8 @@ def main():
             app._nav_image(src_idx - app.current_idx)
             sann["print_overrides"].clear(); sann["print_overrides"].update(saved_p)
             sann["wb_overrides"].clear(); sann["wb_overrides"].update(saved_w)
+            sann["crop_correction"] = saved_sc
+            tann["crop_correction"] = saved_tc
         step("copy_paste_params", copy_paste_params)
 
         # Ctrl+C must COPY (not clear) regardless of keyboard layout. The
@@ -828,15 +996,21 @@ def main():
         # chrome height is reserved live, not hardcoded). Drive a resize and
         # assert both wheels + chrome fit inside the pane.
         def wheel_resize():
+            def fits(pane_h, what):
+                sizes = [w.size for w in app.wheels.values()]
+                assert all(s >= dbg.ColorWheel.MIN_SIZE for s in sizes), sizes
+                # entries fit: 2 wheels + measured chrome stay within the pane
+                chrome = app._footer_chrome_h()
+                assert sum(sizes) + chrome <= pane_h + 2, \
+                    f"wheels+chrome overflow ({what}): {sizes} + {chrome} > {pane_h}"
             qapp.processEvents()
+            # a synthetic pane size: checked BEFORE the event loop runs, since
+            # the wheels' new size can make Qt re-lay out the real pane, whose
+            # own resize event then (correctly) refits them to ITS height
             app._resize_wheels(ev(width=app.scaled(360), height=app.scaled(560)))
+            fits(app.scaled(560), "synthetic 560")
             qapp.processEvents()
-            sizes = [w.size for w in app.wheels.values()]
-            assert all(s >= dbg.ColorWheel.MIN_SIZE for s in sizes), sizes
-            # entries fit: 2 wheels + measured chrome stay within the pane
-            new_chrome = app._footer_chrome_h()
-            assert sum(sizes) + new_chrome <= app.scaled(560) + 2, \
-                f"wheels+chrome overflow: {sizes} + {new_chrome} > {app.scaled(560)}"
+            fits(app._wheel_wrap.parentWidget().height(), "real pane")
         step("wheel_resize", wheel_resize)
 
         # Pane reflow: on a wide window the height-fit image leaves horizontal
@@ -1023,11 +1197,14 @@ def main():
         # back to "(as exported)", asserting the disk tracks the screen each time.
         def preset_persist():
             import auto_negadoctor as _an
-            pname = next((p for p in ("default_better_crop_and_inversion",
-                                      "default_calib_on_two")
-                          if p in [app.preset_combo.itemText(k) for k in range(app.preset_combo.count())]), None)
-            if pname is None:
-                return
+            listed = [app.preset_combo.itemText(k)
+                      for k in range(app.preset_combo.count())]
+            # any bundled preset other than the one on screen ("default" when
+            # it isn't), so deleting an old preset never breaks this step
+            others = [n for n in listed
+                      if not n.startswith("(") and n != app._current_preset_label]
+            assert others, f"no other bundled preset in the dropdown: {listed}"
+            pname = "default" if "default" in others else others[0]
             cur = app.current_idx
             stem0 = app.images[cur]["stem"]
             sess_file = session / f"{stem0}_debug_nega.json"
@@ -1046,11 +1223,13 @@ def main():
             assert disk.get("preset") == pname, \
                 f"on-disk session not stamped with the preset: {disk.get('preset')}"
             want = _an.frame_constants(_an._tuning.load(pname))
-            assert disk["constants"]["DMAX_DEFAULT"] == want["DMAX_DEFAULT"], \
+            assert (disk["constants"]["INVERSION_NN_MODEL"]
+                    == want["INVERSION_NN_MODEL"]), \
                 "on-disk constants block is not the active preset's"
             assert disk["params"]["D_max"] == app.images[cur]["params"]["D_max"], \
                 "on-disk params out of sync with the on-screen (switched) params"
-            assert app.data["constants"]["DMAX_DEFAULT"] == want["DMAX_DEFAULT"], \
+            assert (app.data["constants"]["INVERSION_NN_MODEL"]
+                    == want["INVERSION_NN_MODEL"]), \
                 "in-memory constants (report source) not refreshed on switch"
             # "(as exported)" re-bakes the ORIGINAL saved base (here: preset None,
             # the un-migrated start state).
@@ -1183,6 +1362,9 @@ def main():
             assert "delete_temp=0" in txt, f"expected delete_temp=0, got: {txt!r}"
         step("verify_close_choices", verify_close_choices)
 
+        QtCore.QTimer.singleShot(0, bw_phase)
+
+    def finish():
         if failures:
             print("SMOKE FAILURES:")
             for f in failures:
@@ -1193,6 +1375,61 @@ def main():
                 shutil.rmtree(session, ignore_errors=True)
             print("SMOKE OK")
         qapp.exit(exit_code[0])
+
+    def bw_phase():
+        """A black & white roll: no colour anywhere — one luma histogram curve +
+        a luma pipette, no wheels, no wb / highlight-patch rows, wb overrides
+        ignored, and a neutral render."""
+        bw_session = build_session(bw=True) if cleanup else None
+        if bw_session is None:
+            print("SMOKE: no black & white ground-truth roll — B&W UI pass skipped")
+            finish()
+            return
+        bw_app = dbg.NegadoctorDebugUI(str(bw_session))
+        bw_app.show()
+
+        def run():
+            def check():
+                img = bw_app.images[bw_app.current_idx]
+                assert img.get("bw"), "expected a B&W session"
+                assert bw_app._histogram_mono(), "histogram must be mono"
+                bw_app._refresh_histogram()
+                assert bw_app._hist_data is None or len(bw_app._hist_data) == 1, \
+                    "one luma curve"
+                assert bw_app._wheel_wrap.isHidden(), "wheels must be hidden"
+                assert not bw_app._bw_footer_note.isHidden(), "B&W note missing"
+                # no wheels: the item table takes their space (no empty footer
+                # beside a scrolling table)
+                qapp.processEvents()
+                bw_app._refit_item_table()
+                foot = bw_app.item_footer_height()
+                assert foot is not None and foot < 120, f"B&W footer height {foot}"
+                bottom = bw_app.item_vpaned.sizes()[1]
+                assert bottom <= foot + 2, f"B&W footer keeps {bottom}px (needs {foot})"
+                assert bw_app.item_tree.verticalScrollBar().maximum() == 0, \
+                    "B&W item table scrolls beside an empty footer"
+                names = [r["name"] for r in bw_app.item_rows()]
+                assert "highlights" not in names, names
+                assert not any(n in dbg.WB_NAMES for n in names), names
+                ann = bw_app.annotations[img["stem"]]
+                ann["wb_overrides"]["shadows"] = [1.0, 0.5, 0.5]
+                p = bw_app._corrected_params(img) or img["params"]
+                assert list(p["wb_low"]) == list(img["params"]["wb_low"]), \
+                    "a wb override must not reach a B&W frame"
+                del ann["wb_overrides"]["shadows"]
+                bw_app._select_patch("wb_shadows")
+                assert bw_app.selected_patch != "wb_shadows", "keys 2/3 on B&W"
+                assert bw_app.item_panel_header_text().startswith("B&W"),                     bw_app.item_panel_header_text()
+                arr = bw_app._display_rgb_array()
+                m = arr.reshape(-1, 3).mean(axis=0)
+                assert float(m.max() - m.min()) < 2.0, f"B&W render tinted: {m}"
+            step("bw_ui", check)
+            bw_app.CLOSE_DIALOG = False
+            step("bw_close", lambda: bw_app._on_close())
+            shutil.rmtree(bw_session, ignore_errors=True)
+            finish()
+
+        QtCore.QTimer.singleShot(2500, run)
 
     QtCore.QTimer.singleShot(2500, actions)
     qapp.exec()

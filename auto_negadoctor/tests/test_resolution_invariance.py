@@ -30,10 +30,10 @@ DMIN = np.array([1.0, 0.5, 0.4], dtype=np.float32)   # orange film base (linear)
 
 
 def _synthetic_frame(w, h, border, rebate):
-    """Linear-RGB frame engineered to exercise the border + content-crop
-    detectors: a dark holder border on all sides, a film-rebate strip (base
-    color) just inside the right border, and denser 'scene' content filling
-    the rest. Returns (h, w, 3) float32."""
+    """Linear-RGB frame engineered to exercise the holder-border detector and
+    the film-base rect: a dark holder border on all sides, a film-rebate strip
+    (base color) just inside the right border, and denser 'scene' content
+    filling the rest. Returns (h, w, 3) float32."""
     lin = np.full((h, w, 3), 0.20, dtype=np.float32)        # gray content (dense)
     lin[:, w - border - rebate:w - border] = DMIN            # right rebate = base
     lin[:border, :] = 0.001                                  # top holder
@@ -73,51 +73,47 @@ def main():
     lin2 = _upscale_2x(lin)
 
     b1, b2 = an.detect_dark_border(lin), an.detect_dark_border(lin2)
-    c1, c2 = an.detect_content_crop(lin, DMIN), an.detect_content_crop(lin2, DMIN)
 
-    # guard against a vacuous test: the detectors must actually find margins
-    nonzero = sum(b1) > 0 and sum(c1) > 0
+    # guard against a vacuous test: the detector must actually find margins
+    nonzero = sum(b1) > 0
     results.append(nonzero)
-    print(f"\n  [{'PASS' if nonzero else 'FAIL'}] detectors produced non-zero "
-          f"margins (border={b1}, crop={c1})")
+    print(f"\n  [{'PASS' if nonzero else 'FAIL'}] detector produced non-zero "
+          f"margins (border={b1})")
 
-    print("\ndetect_dark_border scales 2x:")
+    print("\ndetect_dark_border (the vignette's holder mask) scales 2x:")
     _check("border", b1, b2, results)
-    print("detect_content_crop scales 2x:")
-    _check("crop", c1, c2, results)
 
-    # film-base candidate: the rebate strip is the base rectangle. Its rect must
-    # scale ~2x and its area FRACTION must stay constant across resolution.
-    enc = np.zeros_like(lin)        # float-TIFF semantics: no clip flag
-    enc2 = np.zeros_like(lin2)
-    win1 = max(int(480 * an.DEFAULT_TUNING.BASE_WIN_FRAC),
-               int(round(480 * an.DEFAULT_TUNING.MIN_WIN_FRAC)))
-    win2 = max(int(960 * an.DEFAULT_TUNING.BASE_WIN_FRAC),
-               int(round(960 * an.DEFAULT_TUNING.MIN_WIN_FRAC)))
-    fb1 = an.find_film_base_candidate(lin, enc, win1)
-    fb2 = an.find_film_base_candidate(lin2, enc2, win2)
-    found = bool(fb1) and bool(fb2)
+    # The NN crop + NN film base have their own 2x checks (test_crop_nn /
+    # test_film_base_nn). What stays here: the film-base display rect on the
+    # winner frame (film_base_nn.largest_mask_rect over the base-coloured mask —
+    # the rect a later ground-truth session re-measures). The rebate strip is
+    # the rectangle; it must scale ~2x and its area FRACTION must stay constant.
+    import film_base_nn as fbn
+    m1 = np.all(lin == DMIN, axis=2)
+    m2 = np.all(lin2 == DMIN, axis=2)
+    r1, r2 = fbn.largest_mask_rect(m1), fbn.largest_mask_rect(m2)
+    found = bool(r1) and bool(r2)
     results.append(found)
     print(f"\n  [{'PASS' if found else 'FAIL'}] film-base rectangle found at both "
           f"resolutions")
     if found:
-        # The rectangle is located on a COARSE grid (cell = BASE_SCAN_STRIDE_FRAC
-        # of width), so each edge can shift by up to ~one coarse cell (~4px at 2x)
-        # — a quantization, not a resolution-tied constant (an absolute constant
-        # would not scale at all). area_frac below is the strong invariance proof.
-        base_tol = 2 * max(int(round(960 * an.DEFAULT_TUNING.BASE_SCAN_STRIDE_FRAC)), 1)
-        print(f"find_film_base_candidate rect scales 2x (+/-{base_tol}px coarse-grid):")
+        (rect1, af1), (rect2, af2) = r1, r2
+        # located on a COARSE grid (cell = RECT_STRIDE_FRAC of width), so each
+        # edge can shift by up to ~one coarse cell at 2x — a quantization, not a
+        # resolution-tied constant; area_frac below is the strong invariance proof
+        base_tol = 2 * max(int(round(960 * fbn.RECT_STRIDE_FRAC)), 1)
+        print(f"largest_mask_rect scales 2x (+/-{base_tol}px coarse-grid):")
         for i, edge in enumerate(("x", "y", "w", "h")):
-            expected = fb1["rect"][i] * 2
-            ok = abs(fb2["rect"][i] - expected) <= base_tol
+            expected = rect1[i] * 2
+            ok = abs(rect2[i] - expected) <= base_tol
             results.append(ok)
-            print(f"  [{'PASS' if ok else 'FAIL'}] base {edge}: {fb1['rect'][i]} -> "
-                  f"{fb2['rect'][i]} (expect ~{expected})")
-        af_ok = abs(fb1["area_frac"] - fb2["area_frac"]) <= 0.01
+            print(f"  [{'PASS' if ok else 'FAIL'}] base {edge}: {rect1[i]} -> "
+                  f"{rect2[i]} (expect ~{expected})")
+        af_ok = abs(af1 - af2) <= 0.01
         results.append(af_ok)
         print(f"  [{'PASS' if af_ok else 'FAIL'}] base area_frac stable: "
-              f"{fb1['area_frac']:.4f} -> {fb2['area_frac']:.4f} (frame fraction, "
-              f"must not change with resolution)")
+              f"{af1:.4f} -> {af2:.4f} (frame fraction, must not change with "
+              f"resolution)")
 
     print()
     if all(results):

@@ -1,7 +1,7 @@
 {
   "kind": "retrain_chain",
   "rolls": [],
-  "comment": "Retrain the NN pipeline on every ground-truth roll: vignette check (re-fit only if a roll is rejected) -> NN film base -> NN crop -> direct NN inversion, each step on the preset the step before produced, adopted when it wins its held-out verdict.",
+  "comment": "Retrain the NN pipeline on every ground-truth roll: vignette check (re-fit only if a roll is rejected) -> NN film base -> NN crop -> the B&W rolls' mono crop (skipped without B&W crop ground truth) -> direct NN inversion (+ its B&W prior), each step on the preset the step before produced, adopted when it wins its held-out verdict.",
   "fit": {
     "method": "run",
     "tag": "",
@@ -11,6 +11,7 @@
     "vignette_config": "vignette_default",
     "film_base_config": "film_base_nn_cv",
     "crop_config": "crop_nn_cv_nn_base",
+    "crop_bw_config": "crop_nn_cv_nn_base_mono",
     "inversion_config": "inversion_nn_direct_cv_nn_base"
   }
 }

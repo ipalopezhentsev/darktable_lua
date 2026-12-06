@@ -17,19 +17,21 @@ Input formats:
     is recovered only approximately
 
 Pipeline (single pass, no darktable round-trip):
-  1. per frame: linearize export -> approx module-input linear RGB,
-     trim dark film-holder borders, find the lightest uniform orange
-     window = local film-base candidate
-  2. roll-wide: exposure-normalize candidates via EXIF (shutter*iso/N^2),
-     pick the physically lightest as the global film base, distribute it
-     to every frame as Dmin rescaled by that frame's exposure factor
-  3. per frame: D_max/offset from frame percentiles, render the inverted
-     preview with nega_model's exact forward model, derive wb_low from a
-     region gray-world over a dark print-luma band, wb_high from a
-     light-neutral patch (NEGATIVE-space color) with a bright-region
-     fallback, then black + exposure
-  4. frames without usable region/patch wb fall back to roll-median wb
-  5. emit negadoctor_results.txt (params as ready 152-char hex blob) and,
+  0. roll-wide vignette (analytical: the per-pixel envelope of all frames)
+  1. per frame: linearize export -> approx module-input linear RGB; its
+     brightest pixels feed the NN film base (film_base_nn) and the film-type
+     (colour / B&W) detection
+  2. roll-wide: the NN film base picks the base colour from every frame's
+     colours (exposure-normalized via EXIF, shutter*iso/N^2); it reaches every
+     frame as Dmin rescaled by that frame's exposure factor. The NN crop
+     (crop_nn) crops the roll. (The analytical film-base search + content crop
+     were removed 2026-12-04: a preset without those models fails the roll.)
+  3. per frame: the direct NN inversion (nn_direct) sets every negadoctor
+     param from the negative inside the crop + Dmin (B&W: each frame
+     neutralized from its own pixels, the model's B&W prior). (The analytical
+     inversion was removed 2026-12-05: a preset without a direct model — or a
+     B&W roll whose model has no B&W prior — fails the roll.)
+  4. emit negadoctor_results.txt (params as ready 152-char hex blob) and,
      for --debug-ui, per-frame {stem}_debug_nega.json sessions (the UI renders
      the inverted preview + mask live from these — no baked images), then
      launch debug_ui.py
@@ -40,12 +42,10 @@ Results file format:
   ERR|stem|message
 """
 
-import copy
 import json
 import math
 import os
 import shutil
-import statistics
 import struct
 import subprocess
 import sys
@@ -70,15 +70,16 @@ import nega_model as nm
 import tuning as _tuning
 
 # --- batch parallelism -------------------------------------------------------
-# The per-frame analytical stages (film-base search, crop, percentiles, wb,
-# print tune) are independent and CPU/IO-bound, so they run frame-parallel.
+# The per-frame stages (frame pixels for the film base, crop profiles, the B&W
+# neutral fit, the NN inversion) are independent and CPU/IO-bound, so they run
+# frame-parallel.
 # Worker threads are NAMED with nega_model's pool prefix, which makes the
 # per-pixel render parallelism (render_negadoctor / linear_to_srgb) run INLINE
 # inside them — coarse frame-level parallelism instead of nested oversubscription.
-# Override the analytical width with NEGA_PROC_WORKERS.
+# Override the width with NEGA_PROC_WORKERS.
 _PROC_WORKERS_ENV = int(os.environ.get("NEGA_PROC_WORKERS", "0"))
-# Cache each frame's decoded (enc_f, lin) on its dict so the analytical stages
-# (A/B1/B2) share ONE TIFF decode instead of re-reading it per stage.
+# Cache each frame's decoded (enc_f, lin) on its dict so the stages (A/B1/B2)
+# share ONE TIFF decode instead of re-reading it per stage.
 # process_roll strips it before the dicts are serialized. Disable with
 # NEGA_FRAME_CACHE=0 to trade the speedup for a much smaller peak RSS (the cache
 # holds every frame's float buffers resident from stage A until the run ends).
@@ -195,15 +196,19 @@ def _map_frames(fn, items, workers, on_done=None, on_result=None):
 # Per-frame wall-cost weights for the progress bar, so it advances ~uniformly in
 # TIME across the very differently-priced stages instead of jumping (equal count
 # per stage made it race through the cheap stages and crawl/leap on the others).
-# RATIOS measured (12-frame roll, 8 workers): vignette 1.7s, A 2.8s, B1 6.1s,
-# B2 2.2s — B1 (full-frame preview render + wb region/patch search) is the
-# SLOWEST, NOT the print tune. Only the ratios matter; re-measure if the
-# pipeline's per-stage cost shifts.
-_PROG_W_VIG = 1.5    # stage 0: decode every TIFF (read + colour-manage)
-_PROG_W_A = 2.8      # stage A: film-base search on the cached decode
-_PROG_W_B1 = 6.0     # stage B1: one full-frame preview render + wb search (slow)
-_PROG_W_B2 = 2.2     # stage B2: print tune (renders the cropped region)
-_PROG_W_TOTAL = _PROG_W_VIG + _PROG_W_A + _PROG_W_B1 + _PROG_W_B2
+# Measured 2026-12-05 = wall seconds per frame x 10 of each stage's _map_frames
+# plus the serial work before it (the NN film base's roll prediction counts to
+# the crop), preset chain_05Dec2026, 37 frames, 8 workers, warm file cache:
+# colour roll 2511-12-1 (16.9 s) 0.093 / 0.105 / 0.247 / 0.000 / 0.006, B&W roll
+# 2209-3 (16.0 s) 0.093 / 0.102 / 0.226 / 0.002 / 0.005. Only the ratios matter;
+# re-measure if a stage's cost shifts. Frames stream in during B2, i.e. near the
+# end of the bar — that is where they really finalize.
+_PROG_W_VIG = 0.9    # stage 0: decode every TIFF (read + colour-manage)
+_PROG_W_A = 1.0      # stage A: the NN film base's frame pixels on the cached decode
+_PROG_W_CROP = 2.4   # stage B1a: the NN crop's edge profiles (+ the film base before)
+_PROG_W_B1 = 0.02    # stage B1b: Dmin + the B&W neutral fit
+_PROG_W_B2 = 0.06    # stage B2: the direct NN inversion
+_PROG_W_TOTAL = _PROG_W_VIG + _PROG_W_A + _PROG_W_CROP + _PROG_W_B1 + _PROG_W_B2
 _PROG_W_PREFIX = _PROG_W_VIG + _PROG_W_A   # standalone process_roll_prefix
 
 # --- resolution independence -------------------------------------------------
@@ -228,31 +233,35 @@ _PROG_W_PREFIX = _PROG_W_VIG + _PROG_W_A   # standalone process_roll_prefix
 # value would be a BUG (corrupt sidecar / wrong clip detection), not a different
 # look, so there is no objective to fit them against:
 CLIP_SRGB_THR = 0.97               # stored-encoding value above this counts as clipped
-PRINT_TUNE_SUBSAMPLE_FRAC = 0.003  # render every Nth pixel during tuning; stride
+PRINT_TUNE_SUBSAMPLE_FRAC = 0.003  # the clip check renders every Nth pixel; stride
                                    # = frac of width (keeps sample count ~constant)
+                                   # (named after the removed print tune it served)
+# The hard-clip budget: the fraction of rendered pixels (any channel >= 0.999)
+# allowed to clip — the direct trainer's loss + verdict and the debug UI's clip
+# meter use it. (Was the analytical print tune's PRINT_CLIP_BUDGET, 0.003 in
+# every preset, until 2026-12-05.)
+CLIP_BUDGET = 0.003
+# The highlight percentile the debug UI's brighter / darker op holds (P99.9 of
+# the rendered luma).
+HIGHLIGHT_PCT = 99.9
 
 # --- black & white film support ----------------------------------------------
 # A B&W negative has a NEUTRAL grey film base, not the strongly-orange colour-
 # negative mask. The DSLR always scans as RGB (the film is B&W, the sensor is
 # colour), so a B&W roll can NOT be told apart by channel count — it's identified
-# by its base being neutral. bw_mode is a runtime MODE, not a taste knob, so it is
-# threaded alongside cfg rather than living in the Tuning schema/presets:
-#   "auto" (default) — search for the orange base; if NO frame yields one (exactly
-#           the colour-path failure), re-search for a grey base and treat the roll
-#           as B&W. A real colour negative always has an orange base, so auto only
-#           ever flips to B&W when the orange search genuinely found nothing.
-#   "on"  — force B&W (skip the orange search, go straight to the grey base).
-#   "off" — force colour (never fall back to grey; a base-less roll errors as before).
-# For B&W the pixel math is unchanged (a grey negative just inverts monochromatically)
-# but the params get film_stock=0 (darktable's "black and white film" stock) and a
-# NEUTRAL wb (wb_low=wb_high=[1,1,1]) — the wb wheels are hidden for B&W in darktable
-# and there is no colour cast to correct. The crop's wide-rebate HUE path is disabled
-# (every pixel is near-neutral, so hue can't tell rebate from scene).
+# by its bright pixels being grey (film_base_nn.film_type). bw_mode is a runtime
+# MODE, not a taste knob, so it is threaded alongside cfg rather than living in
+# the Tuning schema/presets:
+#   "auto" (default) — detect the film type from the roll's bright pixels (orange
+#           on colour film, grey on B&W; colour when it can't tell).
+#   "on"  — force B&W.
+#   "off" — force colour.
+# For B&W the pixel math is unchanged (a grey negative just inverts
+# monochromatically); the NN film base runs in its B&W mode, the crop needs a MONO
+# model, every frame is neutralized from its own pixels and the film stock is
+# adaptive (see auto_negadoctor/CLAUDE.md "Black & white film").
 BW_MODES = ("auto", "on", "off")
-BW_BASE_PCT = 99.0                 # B&W film base = the colour of the brightest
-                                   # this-percentile transmission (min density);
-                                   # its actual tint becomes Dmin so neutral wb
-                                   # divides the cast out to a neutral grey print
+BW_FIT_STRIDE_FRAC = 0.003         # B&W neutral fit: pixel stride, frac of width
 
 # darktable lens-module params template (modversion 10, 356 bytes), taken
 # from the user's manually tuned roll: lensfun method, Nikon D750 + AF-S
@@ -319,31 +328,24 @@ ACTIVE_PRESET_FILE = Path(_tuning.PRESETS_DIR) / "active.txt"
 
 def read_active_preset(path=None):
     """The entry of presets/active.txt: its first line that is not blank or a
-    `#` comment, written as the debug UI's preset dropdown shows it — a preset
-    name (presets/NAME.json) or a .json path, or "nn: NAME" for an NN model
-    folder presets/NAME/ (a bare NAME that is only a model folder works too).
+    `#` comment — a preset name (presets/NAME.json) or a .json path, as the debug
+    UI's preset dropdown shows it.
 
-    Returns (preset, model, entry) with at most one of preset/model set;
-    (None, None, None) when the file is missing or holds no entry (= the bundled
-    "default"). Raises ValueError on an "nn:" entry without a name."""
+    Returns (preset, entry); (None, None) when the file is missing or holds no
+    entry (= the bundled "default"). Raises ValueError on an "nn: NAME" entry:
+    the spec-07 NN inversion models it named were removed 2026-12-05."""
     path = Path(path) if path else ACTIVE_PRESET_FILE
     if not path.is_file():
-        return None, None, None
+        return None, None
     for raw in path.read_text(encoding="utf-8-sig").splitlines():
         entry = raw.strip()
         if not entry or entry.startswith("#"):
             continue
         if entry.lower().startswith("nn:"):
-            name = entry[3:].strip()
-            if not name:
-                raise ValueError(f"{entry!r} names no model")
-            return None, name, entry
-        import nn_spec
-        if (not os.path.isfile(_tuning.preset_path(entry))
-                and (nn_spec.MODELS_DIR / entry / "model.json").is_file()):
-            return None, entry, entry
-        return entry, None, entry
-    return None, None, None
+            raise ValueError(f"{entry!r}: NN inversion models (\"nn: NAME\", spec 07) "
+                             "were removed 2026-12-05 — name a preset instead")
+        return entry, entry
+    return None, None
 
 
 # ---------------------------------------------------------------------------
@@ -711,571 +713,42 @@ def detect_dark_border(lin, cfg=DEFAULT_TUNING):
     )
 
 
-def _crop_fields(lin, dmin):
-    """The trial-INVARIANT heavy pixel math of detect_content_crop: full-res luma,
-    the per-pixel density extremes (the costly log10 over every channel) and the
-    row/column luma means + interior references. NONE of these depend on the
-    fittable CROP_* / HOLDER_LUMA_THR constants — only on the buffer and the
-    global base — so the calibration runner precomputes this ONCE per frame and
-    re-runs only the cheap _crop_decide per trial. Returns a fields dict."""
-    h, w = lin.shape[:2]
-    luma = lin.mean(axis=2)
-    dmin_arr = np.maximum(np.asarray(dmin, dtype=np.float32), nm.THR)
-    log_ratio = np.log10(dmin_arr[None, None, :] / np.maximum(lin, nm.THR))
-    density_min = np.min(log_ratio, axis=2)
-    density_max = np.max(log_ratio, axis=2)
-    # per-pixel HUE deviation from the film base. Unexposed rebate IS the base
-    # color, so its chromaticity matches almost exactly (dev ~0.01); any EXPOSED
-    # scene — even bright neutral sky/snow that reads "base-like" by density —
-    # sits far off the strongly-orange base hue. Chromaticity = channel / sum,
-    # L1 distance to the base chromaticity. (Drives the wide-rebate path.)
-    base_hue = dmin_arr / float(dmin_arr.sum())
-    px_hue = lin / np.maximum(lin.sum(axis=2, keepdims=True), 1e-6)
-    hue_dev = np.abs(px_hue - base_hue[None, None, :]).sum(axis=2)
-    # per-line RGB sums: let the wide-rebate path validate that a candidate
-    # band's MEAN color matches the film base (the single decisive guard against
-    # mistaking smooth orange daytime scene for rebate — see _crop_decide).
-    col_rgb = lin.sum(axis=0)        # (w, 3)
-    row_rgb = lin.sum(axis=1)        # (h, 3)
-    # holder-edge shadow reference: interior median of each line-mean luma
-    col_mean = luma.mean(axis=0)
-    row_mean = luma.mean(axis=1)
-    col_ref = float(np.median(col_mean[w // 4: 3 * w // 4]))
-    row_ref = float(np.median(row_mean[h // 4: 3 * h // 4]))
-    return {"h": h, "w": w, "luma": luma,
-            "density_min": density_min, "density_max": density_max,
-            "hue_dev": hue_dev, "base_hue": base_hue,
-            "col_rgb": col_rgb, "row_rgb": row_rgb,
-            "col_mean": col_mean, "row_mean": row_mean,
-            "col_ref": col_ref, "row_ref": row_ref}
-
-
-def detect_content_crop(lin, dmin, cfg=DEFAULT_TUNING, bw=False):
-    """Largest rectangular content area: trim each edge past the last scan
-    line contaminated by holder-dark pixels or bright leak (lighter than the
-    film base). Returns (left, top, right, bottom) margins in px."""
-    return _crop_decide(_crop_fields(lin, dmin), cfg, bw=bw)
+def crop_model_for(cfg, bw):
+    """(model, why) — the NN crop model that crops a roll: CROP_NN_MODEL, or for a
+    B&W roll CROP_NN_MODEL_BW (else CROP_NN_MODEL), and on B&W only a MONO one
+    (crop_nn: it reads frames in grey; a colour model reads a grey base as rebate
+    everywhere). model None = no model applies, and `why` says so: the roll then
+    has no crop (the analytical crop was removed 2026-12-04). A named model that
+    can't load RAISES (main() stops on it first)."""
+    name = (cfg.CROP_NN_MODEL_BW or cfg.CROP_NN_MODEL) if bw else cfg.CROP_NN_MODEL
+    if not name:
+        return None, ("the preset's crop stage names no crop model "
+                      "(CROP_NN_MODEL" + ("_BW, a mono model for B&W rolls)" if bw
+                                          else ")"))
+    import crop_nn
+    model = crop_nn.get_model(name)
+    if bw and not model.mono:
+        return None, (f"B&W roll: the preset's crop model {name!r} is a colour "
+                      f"model — B&W rolls need a MONO one (CROP_NN_MODEL_BW)")
+    return model, None
 
 
 def content_crop(lin, dmin, cfg=DEFAULT_TUNING, bw=False):
-    """THE content crop of a frame: the analytical crop, or — when the preset's
-    crop stage names a trained model (cfg.CROP_NN_MODEL, specs/08_nn_crop.md) —
-    the NN crop. Returns (border, extra): border = (left, top, right, bottom) px;
-    extra = {} for the analytical crop, else {"border_analytical": [...],
-    "crop_nn": info} for the session files (the NN's margins / per-edge spread /
-    which edges the wide-rebate guard kept analytical). The analytical crop always
-    runs: it is the NN's baseline, the wide-rebate guard's input and the fallback
-    — a B&W roll (the model is colour-only) and any NN error keep it."""
-    border = detect_content_crop(lin, dmin, cfg, bw=bw)
-    name = cfg.CROP_NN_MODEL
-    if not name:
-        return border, {}
-    extra = {"border_analytical": [int(v) for v in border]}
-    if bw:
-        extra["crop_nn"] = {"model": name,
-                            "skipped": "B&W roll (the NN crop is colour-only)"}
-        return border, extra
-    try:
-        import crop_nn
-        nn_border, info = crop_nn.get_model(name).predict(
-            lin, dmin, analytical=border, wide_floor=cfg.BORDER_MAX_FRAC)
-        extra["crop_nn"] = info
-        return tuple(int(v) for v in nn_border), extra
-    except Exception as e:          # never lose the frame over the NN crop
-        extra["crop_nn"] = {"model": name, "error": str(e)}
-        return border, extra
-
-
-def crop_cache_key(cfg, winner_rgb, winner_factor, bw):
-    """Everything a frame's content crop depends on besides its pixels: the crop
-    STAGE's values (incl. CROP_NN_MODEL — the crop code reads no other stage's
-    constant), the roll-wide film base (→ the frame's Dmin) and the B&W mode."""
-    return (_tuning.stage_digest(cfg, "crop"),
-            tuple(float(v) for v in winner_rgb), float(winner_factor), bool(bw))
-
-
-def attach_crop_cache(prep, frames, cfg=DEFAULT_TUNING):
-    """Store each frame's content crop on the `prep` frames (a
-    process_roll_prefix result) as `_crop_cache`, so later
-    process_roll(prep=prep) calls skip the crop while their crop key (crop stage
-    values, film base, B&W) and the frame's buffer shape still match — anything
-    else recomputes it. `frames` = a process_roll(prep=prep, cfg=cfg) result
-    without a base override. For the inversion calibration's full path, whose
-    trials re-run stage B1 with only inversion constants varying: the crop
-    (~0.35 s/frame analytical, ~1.25 s with the NN crop) is then computed once
-    per session instead of per trial. Returns the number of frames cached."""
-    if prep.get("winner_rgb") is None:
-        return 0
-    key = crop_cache_key(cfg, prep["winner_rgb"], prep["winner_factor"],
-                         prep.get("bw", False))
-    by_stem = {fr["stem"]: fr for fr in frames
-               if not fr.get("error") and fr.get("border") is not None}
-    n = 0
-    for pf in prep["frames"]:
-        fr = by_stem.get(pf["stem"])
-        if fr is None or pf.get("error") or not pf.get("width"):
-            continue
-        extra = {k: fr[k] for k in ("border_analytical", "crop_nn") if k in fr}
-        pf["_crop_cache"] = {"key": key, "shape": (pf["height"], pf["width"]),
-                             "border": tuple(int(v) for v in fr["border"]),
-                             "extra": extra}
-        n += 1
-    return n
-
-
-def _crop_decide(F, cfg=DEFAULT_TUNING, bw=False):
-    """The trial-VARIANT decision logic of detect_content_crop on precomputed
-    _crop_fields `F`: applies the fittable CROP_* / HOLDER_LUMA_THR /
-    BORDER_MAX_FRAC constants (from `cfg`, read at call time so calibration
-    overrides take effect) to classify junk / base-like / shadow lines and trim
-    each edge. Returns (left, top, right, bottom) px."""
-    h, w = F["h"], F["w"]
-    luma = F["luma"]
-    # size-dependent constants are fractions of the frame width
-    gap_tol = max(1, int(round(w * cfg.CROP_GAP_TOL_FRAC)))
-    shadow_max = max(1, int(round(w * cfg.CROP_SHADOW_MAX_FRAC)))
-    shadow_core = max(1, int(round(w * cfg.CROP_SHADOW_CORE_FRAC)))
-    crop_pad = max(1, int(round(w * cfg.CROP_PAD_FRAC)))
-    rebate_term = max(1, int(round(w * cfg.CROP_REBATE_TERM_FRAC)))
-    rebate_max = max(1, int(round(w * cfg.CROP_REBATE_MAX_FRAC)))
-    rebate_wide_w = max(1, int(round(w * cfg.CROP_REBATE_WIDE_FRAC)))
-    rebate_wide_h = max(1, int(round(h * cfg.CROP_REBATE_WIDE_FRAC)))
-    dark = luma < cfg.HOLDER_LUMA_THR
-    junk = dark | (F["density_min"] < -cfg.CROP_LEAK_MARGIN_D)
-    base_like = F["density_max"] < cfg.CROP_REBATE_MARGIN_D
-    # confident-rebate (drives the WIDE trim path): a pixel that is genuine
-    # unexposed film base. THREE independent signatures must all hold, because a
-    # DELIBERATELY wide rebate band (the user scans extra rebate) cannot be told
-    # from a diffuse bright-scene band by width alone:
-    #   1. HUE matches the saturated-orange base almost exactly (chromaticity L1
-    #      dev < CROP_REBATE_HUE_TOL ~0.03; in a negative even blue sky inverts to
-    #      a DENSE off-orange, and bright neutral snow is far off the base hue);
-    #   2. LOW density (max-channel < CROP_REBATE_WIDE_MAX_D) — the rebate is the
-    #      lightest, UNexposed region; any exposed scene is denser. (Looser than
-    #      base_like's CROP_REBATE_MARGIN_D so the vignette-darkened rebate near
-    #      the holder still qualifies.)
-    #   3. brighter than HOLDER_LUMA_THR (exclude the dark holder itself).
-    # The columns must then be SOLID (CROP_REBATE_WIDE_LINE_FRAC, much higher than
-    # the conservative rebate line frac): a true rebate fills ~all of a column;
-    # warm scene only ever speckles it.
-    rebate_hue = ((F["hue_dev"] < cfg.CROP_REBATE_HUE_TOL)
-                  & (F["density_max"] < cfg.CROP_REBATE_WIDE_MAX_D)
-                  & (luma > cfg.HOLDER_LUMA_THR))
-    if bw:
-        # B&W: the whole frame is near-neutral, so hue_dev ~0 EVERYWHERE and the
-        # wide-rebate path can no longer tell an unexposed rebate band from bright
-        # neutral scene (both hue-match the grey base). Disable it — the
-        # conservative density/luma path still trims the holder and thin rebate.
-        rebate_hue = np.zeros_like(rebate_hue)
-
-    def line_flags(mask, axis, thr):
-        return mask.mean(axis=axis) > thr
-
-    # holder-edge shadow: line mean luma well below the interior reference
-    col_shadow = F["col_mean"] < cfg.CROP_SHADOW_REL * max(F["col_ref"], nm.THR)
-    row_shadow = F["row_mean"] < cfg.CROP_SHADOW_REL * max(F["row_ref"], nm.THR)
-
-    col_hard0 = line_flags(junk, 0, cfg.CROP_JUNK_LINE_FRAC)
-    row_hard0 = line_flags(junk, 1, cfg.CROP_JUNK_LINE_FRAC)
-    col_rebate = line_flags(base_like, 0, cfg.CROP_REBATE_LINE_FRAC)
-    row_rebate = line_flags(base_like, 1, cfg.CROP_REBATE_LINE_FRAC)
-    col_rebate_wide = line_flags(rebate_hue, 0, cfg.CROP_REBATE_WIDE_LINE_FRAC)
-    row_rebate_wide = line_flags(rebate_hue, 1, cfg.CROP_REBATE_WIDE_LINE_FRAC)
-
-    def validated_shadow(flags, limit):
-        """Per-edge shadow validation: a run terminating within shadow_max
-        (CROP_SHADOW_MAX_FRAC of width) is real penumbra; a band continuing
-        deeper is dense scene and only the penumbra CORE near the edge counts."""
-        depth = 0
-        gap = 0
-        for i in range(limit):
-            if flags[i]:
-                depth = i + 1
-                gap = 0
-            else:
-                gap += 1
-                if gap > gap_tol:
-                    break
-        out = np.zeros_like(flags)
-        if depth == 0:
-            return out
-        if depth > shadow_max:
-            depth = shadow_core
-        out[:depth] = flags[:depth]
-        return out
-
-    def run_trim(flags, limit):
-        # advance through the edge-anchored junk run (gap-tolerant); junk
-        # detached from the edge is scene content, not holder/rebate
-        depth = 0
-        gap = 0
-        for i in range(limit):
-            if flags[i]:
-                depth = i + 1
-                gap = 0
-            else:
-                gap += 1
-                if gap > gap_tol:
-                    break
-        return min(depth + crop_pad, limit) if depth else 0
-
-    base_hue = F["base_hue"]
-
-    def band_hue_dev(line_rgb, last):
-        """L1 chromaticity distance between the MEAN color of the edge band
-        [0:last] and the film base. A true rebate band averages to the base
-        color almost exactly (~0.002); smooth orange daytime SCENE that speckles
-        the per-pixel mask still averages well off-base (~0.012-0.044). This is
-        the decisive wide-rebate guard."""
-        total = line_rgb[:last].sum(axis=0)
-        s = float(total.sum())
-        if s <= 0:
-            return 1.0
-        return float(np.abs(total / s - base_hue).sum())
-
-    def trim(hard, rebate, rebate_wide, line_rgb, limit, wide_limit):
-        t_hard = run_trim(hard, limit)
-        t_all = run_trim(hard | rebate, limit)
-        if t_all > t_hard:
-            # a base-like band wider than a real rebate strip is scene content
-            # (bright sky/snow reads base-like) - reject the extension
-            if t_all - t_hard > rebate_max:
-                t_all = t_hard
-            else:
-                # rebate-extended trim: only valid if the base-like band actually
-                # terminates (unexposed scene continues, true rebate doesn't)
-                end = t_all - crop_pad
-                window = rebate[end:end + rebate_term]
-                if t_all >= limit or len(window) == 0 or window.mean() > 0.5:
-                    t_all = t_hard
-        # WIDE confident-rebate tier: a hue-matched-to-base band may be
-        # DELIBERATELY wide (the user scrolls film in the holder to scan extra
-        # rebate past the frame edge), far past the normal rebate_max width cap.
-        # Only the strict `rebate_wide` mask (base HUE + low density + SOLID
-        # columns — see CROP_REBATE_WIDE_* in the caller) drives this. Advance
-        # past any leading holder, then run the CONTIGUOUS rebate band (gap
-        # tolerant) and stop where it ends — crucially NOT bridging through the
-        # dark scene that follows (that scene is `hard`, not rebate). Accept only
-        # when the band TERMINATES into non-rebate before wide_limit, so a
-        # uniform-color edge can't swallow the frame, and only if it trims deeper
-        # than the conservative result.
-        i = 0
-        while i < wide_limit and hard[i] and not rebate_wide[i]:
-            i += 1                       # skip the leading holder run
-        last_rebate = 0
-        gap = 0
-        while i < wide_limit:
-            if rebate_wide[i]:
-                last_rebate = i + 1
-                gap = 0
-            else:
-                gap += 1
-                if gap > gap_tol:
-                    break
-            i += 1
-        if last_rebate and last_rebate < wide_limit:
-            t_wide = min(last_rebate + crop_pad, wide_limit)
-            window = rebate_wide[last_rebate:last_rebate + rebate_term]
-            if (t_wide > t_all and len(window) and window.mean() <= 0.5
-                    and band_hue_dev(line_rgb, last_rebate)
-                        < cfg.CROP_REBATE_BAND_HUE_TOL):
-                return t_wide
-        return t_all
-
-    max_w = int(w * cfg.BORDER_MAX_FRAC)
-    max_h = int(h * cfg.BORDER_MAX_FRAC)
-
-    def edge(hard0, shadow, rebate, rebate_wide, line_rgb, limit, wide_limit):
-        return trim(hard0 | validated_shadow(shadow, limit), rebate,
-                    rebate_wide, line_rgb, limit, wide_limit)
-
-    col_rgb, row_rgb = F["col_rgb"], F["row_rgb"]
-    return (
-        edge(col_hard0, col_shadow, col_rebate, col_rebate_wide,
-             col_rgb, max_w, rebate_wide_w),
-        edge(row_hard0, row_shadow, row_rebate, row_rebate_wide,
-             row_rgb, max_h, rebate_wide_h),
-        edge(col_hard0[::-1], col_shadow[::-1], col_rebate[::-1],
-             col_rebate_wide[::-1], col_rgb[::-1], max_w, rebate_wide_w),
-        edge(row_hard0[::-1], row_shadow[::-1], row_rebate[::-1],
-             row_rebate_wide[::-1], row_rgb[::-1], max_h, rebate_wide_h),
-    )
-
-
-def _box_mean(arr, win):
-    """Mean of arr over win x win windows, evaluated at every pixel (border
-    replicated). arr float32 (H,W) or (H,W,C)."""
-    return cv2.boxFilter(arr, ddepth=-1, ksize=(win, win), normalize=True,
-                         borderType=cv2.BORDER_REPLICATE)
-
-
-def _grid_centers(h, w, border, win, stride):
-    """Window-center coordinates on a stride grid, windows fully inside the
-    border-trimmed area. Returns (ys, xs) index arrays (possibly empty)."""
-    l, t, r, b = border
-    half = win // 2
-    y0, y1 = t + half, h - b - half - 1
-    x0, x1 = l + half, w - r - half - 1
-    if y1 < y0 or x1 < x0:
-        return np.array([], dtype=int), np.array([], dtype=int)
-    ys = np.arange(y0, y1 + 1, stride)
-    xs = np.arange(x0, x1 + 1, stride)
-    return ys, xs
-
-
-def _rect_from_center(cx, cy, win):
-    half = win // 2
-    return [int(cx - half), int(cy - half), int(win), int(win)]
+    """ONE frame's content crop, as a roll of one (process_roll crops the whole
+    roll at once, with the roll guards — crop_nn.decide_roll). Returns (border,
+    extra): border = (left, top, right, bottom) px; extra = {"crop_nn": info} for
+    the session files (the model's margins / per-edge spread / sources). Raises
+    ValueError when no crop model applies (crop_model_for)."""
+    model, why = crop_model_for(cfg, bw)
+    if model is None:
+        raise ValueError(why)
+    border, info = model.predict(lin, dmin)
+    return tuple(int(v) for v in border), {"crop_nn": info}
 
 
 # ---------------------------------------------------------------------------
-# Film base detection (negative space)
+# Film base (the NN film base picks it: film_base_nn / _nn_film_base below)
 # ---------------------------------------------------------------------------
-
-def _largest_true_rectangle(mask):
-    """Largest axis-aligned all-True rectangle in a boolean 2D array.
-
-    Classic histogram/stack method, O(H*W): row by row, `heights[c]` counts
-    consecutive True cells ending at this row, then the maximal rectangle under
-    that histogram is found with a monotonic stack. Returns (x, y, w, h, area)
-    in mask coordinates; area 0 (and a degenerate rect) if the mask is all-False.
-    The per-row stack runs in Python, so callers pass a COARSE mask (see
-    find_film_base_candidate) to keep it cheap.
-    """
-    H, W = mask.shape
-    heights = np.zeros(W, dtype=np.int32)
-    best = (0, 0, 0, 0, 0)
-    for row in range(H):
-        heights = np.where(mask[row], heights + 1, 0)
-        hl = heights.tolist()
-        stack = []                       # indices of non-decreasing-height bars
-        c = 0
-        while c <= W:
-            cur = hl[c] if c < W else 0
-            if not stack or cur >= hl[stack[-1]]:
-                stack.append(c)
-                c += 1
-            else:
-                top = stack.pop()
-                ht = hl[top]
-                left = stack[-1] + 1 if stack else 0
-                area = ht * (c - left)
-                if area > best[4]:
-                    best = (left, row - ht + 1, c - left, ht, area)
-    return best
-
-
-def find_bw_film_base(lin, enc_f, win, cfg=DEFAULT_TUNING):
-    """Film-base candidate for a BLACK & WHITE negative.
-
-    Unlike a colour negative — whose orange rebate is a distinct, brightly
-    coloured strip found by uniform-orange rectangle search — a B&W scan carries
-    a single uniform base tint (typically a cool bluish grey from the film base +
-    scan illuminant) shared by the WHOLE frame, and the clear film base is simply
-    its point of MINIMUM density = MAXIMUM transmission = the BRIGHTEST region.
-    (The thin edge rebate is vignette-darkened and unreliable.) So Dmin is the
-    colour of the frame's brightest pixels — crucially its ACTUAL tint, so that
-    dividing the negative by it (with neutral wb) removes the cast and prints a
-    neutral grey. Returns the same dict shape as find_film_base_candidate.
-    """
-    h, w = lin.shape[:2]
-    luma = lin.mean(axis=2)
-    clipped = (enc_f >= CLIP_SRGB_THR).any(axis=2) if enc_f.max() > 0 else None
-    # exclude the holder-dark border (nothing on film is that dark) and any
-    # sensor-clipped pixels; the base lives among the brightest of the rest.
-    valid = luma >= cfg.HOLDER_LUMA_THR
-    if clipped is not None:
-        valid &= ~clipped
-    if int(valid.sum()) < 100:
-        return None
-    lv = luma[valid]
-    thr = float(np.percentile(lv, BW_BASE_PCT))
-    sel = valid & (luma >= thr)
-    if not sel.any():
-        return None
-    rgb = [float(v) for v in lin[sel].mean(axis=0)]
-    # a representative rect for the debug-UI marker + patch-exclusion: the
-    # brightest uniformity window (box-mean argmax over the valid area).
-    mean_luma = _box_mean(luma.astype(np.float32), win)
-    mean_luma = np.where(valid, mean_luma, -np.inf)
-    cy, cx = np.unravel_index(int(np.argmax(mean_luma)), mean_luma.shape)
-    return {
-        "rect": _rect_from_center(int(cx), int(cy), win),
-        "rgb_linear": rgb,
-        "score": thr,
-        "clipped_r": False,
-        # the base is a diffuse brightness percentile, not a solid rectangle, so
-        # it always "qualifies" as the roll-base source (brightness still decides
-        # the winner in choose_global_base).
-        "area_frac": 1.0,
-    }
-
-
-def find_film_base_candidate(lin, enc_f, win, cfg=DEFAULT_TUNING, bw=False):
-    """Find the LARGEST uniform-orange RECTANGLE = local film-base candidate.
-
-    For B&W film (bw=True) the orange-rectangle search does not apply — the base
-    is the brightest (least-dense) region of a uniformly-tinted scan — so this
-    delegates to find_bw_film_base.
-
-    lin: (H,W,3) float32 linear RGB; enc_f: (H,W,3) float32 stored-encoding
-    values in [0,1] (sRGB for JPEG, linear for TIFF — used for clipping
-    detection); win: uniformity-window px.
-
-    The search spans the FULL UNCROPPED frame — the film base is uniform ORANGE
-    ANYWHERE (the unexposed rebate / the divider strip between two frames in the
-    holder, both OUTSIDE the content crop), so it is deliberately NOT confined to
-    any crop/border. We build a per-pixel "base-like" mask (orange + bright +
-    locally uniform + not white-clipped — same guards that excluded the
-    dark/neutral holder and stray backlight before), keep only its pixels within
-    BASE_REL_DENSITY_TOL of the frame's BRIGHTEST base-like level (the base is
-    the MINIMUM density: a big uniform orange sky/wall is denser and must not
-    out-size a narrow rebate strip — roll 2410-2503-1, 2026-11-30), and take the
-    LARGEST inscribed rectangle of that. A truly UNEXPOSED region forms a big
-    solid rectangle; an incidental bright-orange scrap (the old fixed-window
-    search would happily pick it as the "lightest orange window") forms only a
-    tiny one, and can't set the brightness reference either (it is taken over
-    BASE_AREA_MIN_FRAC of the frame). `area_frac` (rect area / frame area) is
-    that confidence and is what choose_global_base weighs when picking the
-    roll-wide base.
-
-    Returns dict {rect:[x,y,w,h], rgb_linear:[r,g,b], score, clipped_r,
-    area_frac, excl_rect} or None. excl_rect = the largest rectangle of the
-    UNCUT base-like mask — the zone the neutral-patch search keeps out of.
-    """
-    if bw:
-        return find_bw_film_base(lin, enc_f, win, cfg)
-    h, w = lin.shape[:2]
-
-    mean_rgb = _box_mean(lin, win)                       # (H,W,3) local average
-    luma = lin.mean(axis=2)
-    mean_luma = _box_mean(luma, win)
-    mean_luma_sq = _box_mean(luma * luma, win)
-    var = np.maximum(mean_luma_sq - mean_luma ** 2, 0.0)
-    rel_std = np.sqrt(var) / np.maximum(mean_luma, 1e-9)
-    white_clipped = (enc_f >= CLIP_SRGB_THR).all(axis=2).astype(np.float32)
-    white_clip_frac = _box_mean(white_clipped, win)
-    any_clipped = (enc_f >= CLIP_SRGB_THR).any(axis=2).astype(np.float32)
-    any_clip_frac = _box_mean(any_clipped, win)
-
-    base_like = (
-        (white_clip_frac < cfg.CLIP_FRAC_MAX)
-        & (mean_luma >= cfg.BASE_MIN_LUMA)
-        & (rel_std <= cfg.BASE_UNIFORMITY_MAX)
-        & (mean_rgb[..., 0] >= cfg.BASE_MIN_RG_RATIO * mean_rgb[..., 1])  # orange
-        & (mean_rgb[..., 1] * cfg.BASE_GB_TOL >= mean_rgb[..., 2])
-    )
-    if not base_like.any():
-        return None
-
-    # The largest uniform orange region of the WHOLE mask: what the neutral-patch
-    # search keeps out of (excl_rect). Kept exactly as before the density cut
-    # below — the cut changes which pixels define the BASE, not that exclusion
-    # (the e2e check showed moving it shifted wb_high on frames without rebate).
-    excl = _largest_mask_rect(base_like, cfg)
-    if excl is None:
-        return None
-
-    # The base is the film's MINIMUM density = the BRIGHTEST base-like level, so
-    # keep only base-like pixels within BASE_REL_DENSITY_TOL of it. Otherwise a
-    # large uniform orange SCENE area (overcast sky / a grey wall: denser, i.e.
-    # darker) out-sizes a narrow, brighter rebate strip in the largest-rectangle
-    # search. The reference is the brightest level held by at least
-    # BASE_AREA_MIN_FRAC of the frame (the frame's qualification area), so a
-    # bright speck can't set it; with less base-like area than that, no cut.
-    levels = mean_luma[base_like]
-    k = int(round(cfg.BASE_AREA_MIN_FRAC * h * w))
-    found = excl
-    if 0 < k < levels.size:
-        ref = float(np.partition(levels, levels.size - k)[levels.size - k])
-        bright = base_like & (mean_luma >= ref * 10.0 ** (-cfg.BASE_REL_DENSITY_TOL))
-        if not np.array_equal(bright, base_like):
-            base_like = bright
-            found = _largest_mask_rect(base_like, cfg)
-            if found is None:
-                return None
-    (px, py, pw, ph), area_frac = found
-
-    # Sample the base color over the base-like pixels INSIDE the rectangle (the
-    # coarse cells were only >= SOLID_FRAC base, so a few stragglers are excluded).
-    region = lin[py:py + ph, px:px + pw]
-    rmask = base_like[py:py + ph, px:px + pw]
-    if rmask.any():
-        rgb = region[rmask].mean(axis=0)
-        mlum = float(luma[py:py + ph, px:px + pw][rmask].mean())
-    else:
-        rgb = region.reshape(-1, 3).mean(axis=0)
-        mlum = float(luma[py:py + ph, px:px + pw].mean())
-
-    return {
-        "rect": [px, py, pw, ph],
-        "rgb_linear": [float(v) for v in rgb],
-        "score": mlum,
-        "clipped_r": float(any_clip_frac[py:py + ph, px:px + pw].mean()) > cfg.CLIP_FRAC_MAX,
-        "area_frac": area_frac,
-        # the neutral-patch search's exclusion zone (see above); == rect unless
-        # the density cut moved the base off the largest uniform orange region
-        "excl_rect": list(excl[0]),
-    }
-
-
-def _largest_mask_rect(mask, cfg=DEFAULT_TUNING):
-    """Largest inscribed rectangle of a boolean mask, found on a COARSE grid (the
-    per-row stack is Python): a coarse cell counts when >= BASE_MASK_SOLID_FRAC of
-    its pixels are set; the cell size is a fraction of width, so this is
-    resolution-invariant. Returns ((x, y, w, h) full-res px, area as a frame-area
-    FRACTION) or None when no cell is solid."""
-    h, w = mask.shape
-    stride = max(int(round(w * cfg.BASE_SCAN_STRIDE_FRAC)), 1)
-    cw, ch = max(w // stride, 1), max(h // stride, 1)
-    coarse = cv2.resize(mask.astype(np.float32), (cw, ch),
-                        interpolation=cv2.INTER_AREA)
-    solid = coarse >= cfg.BASE_MASK_SOLID_FRAC
-    cx, cy, crw, crh, carea = _largest_true_rectangle(solid)
-    if carea == 0:
-        return None
-    # Map the coarse rectangle back to full-res pixels.
-    sx, sy = w / cw, h / ch
-    px = max(0, min(int(round(cx * sx)), w - 1))
-    py = max(0, min(int(round(cy * sy)), h - 1))
-    pw = min(max(int(round(crw * sx)), 1), w - px)
-    ph = min(max(int(round(crh * sy)), 1), h - py)
-    return (px, py, pw, ph), float(carea) / float(cw * ch)
-
-
-def choose_global_base(frames, cfg=DEFAULT_TUNING):
-    """Pick the roll-wide film base = the BRIGHTEST exposure-compensated base
-    among frames that have a sizable uniform base region.
-
-    Dmin is the film's MINIMUM density — the BRIGHTEST point on the negative
-    (truly unexposed base). So BRIGHTNESS decides, never area: a larger but
-    DARKER uniform region is more-exposed film, NOT the base, and forcing it onto
-    the roll as Dmin wrecks every frame's inversion (the cross-frame "one frame
-    goes dark blue when run with another" bug — a big dark region out-scored a
-    small bright true base). Area is only a CONFIDENCE GATE (BASE_AREA_MIN_FRAC)
-    so a tiny bright fleck can't win; if no frame clears it, all candidates are
-    considered. Picking off non-base bright scraps is prevented UPSTREAM by the
-    uniform-orange base_like mask (find_film_base_candidate), not here.
-
-    frames: per-frame dicts with "stem", "base" (or None), "exposure_factor".
-    Physical lightness = mean(rgb_linear)/factor (the same registered value under
-    more light = a darker physical patch). area_frac = the base rectangle's frame
-    fraction (see find_film_base_candidate).
-
-    Returns (winner_stem or None, winner_rgb, winner_factor).
-    """
-    cands = [fr for fr in frames if fr.get("base")]
-    if not cands:
-        return None, None, None
-
-    def phys(fr):
-        return float(np.mean(fr["base"]["rgb_linear"])) / fr["exposure_factor"]
-
-    qualifying = [fr for fr in cands
-                  if float(fr["base"].get("area_frac", 0.0)) >= cfg.BASE_AREA_MIN_FRAC]
-    winner = max(qualifying or cands, key=phys)
-    return winner["stem"], winner["base"]["rgb_linear"], winner["exposure_factor"]
-
 
 def dmin_for_frame(winner_rgb, winner_factor, frame_factor):
     """Transfer the global film base to a frame with a different DSLR
@@ -1284,253 +757,10 @@ def dmin_for_frame(winner_rgb, winner_factor, frame_factor):
     return [nm.clamp(c * scale, nm.DMIN_RANGE) for c in winner_rgb]
 
 
-# ---------------------------------------------------------------------------
-# Frame percentiles + neutral patches
-# ---------------------------------------------------------------------------
-
-def frame_percentiles(lin, enc_f, border, dmin, cfg=DEFAULT_TUNING):
-    """Per-channel (picked_min, picked_max) over EVERYTHING inside the
-    content crop — no per-pixel masks (user decision: the crop rectangle IS
-    the analysis area). Junk robustness comes from the percentiles
-    themselves (P_LOW=2.0). The only exclusion is sensor-clipped pixels on
-    legacy 8-bit inputs (a no-op for the float TIFF export)."""
-    l, t, r, b = border
-    h, w = lin.shape[:2]
-    region = lin[t:h - b, l:w - r]
-    clip_region = (enc_f[t:h - b, l:w - r] >= CLIP_SRGB_THR).any(axis=2)
-    mask = ~clip_region
-    if not mask.any():
-        mask = np.ones(region.shape[:2], dtype=bool)
-    vals = region[mask]
-    picked_min = [float(np.percentile(vals[:, c], cfg.P_LOW)) for c in range(3)]
-    picked_max = [float(np.percentile(vals[:, c], cfg.P_HIGH)) for c in range(3)]
-    return picked_min, picked_max
-
-
-def find_neutral_patch(preview, lin, enc_f, border, win, band_pct, kind,
-                       dmin, d_max, base_rect=None, cfg=DEFAULT_TUNING):
-    """Find a low-chroma window on the inverted preview; return its rect and
-    its NEGATIVE-space mean RGB (what darktable's picker would sample).
-
-    The window grid lives entirely inside the content-crop border, so no
-    pixel-level holder handling is needed here. preview: (H,W,3) render made
-    with the TASTE-PRIOR wb — approximately the final rendition, so plain
-    chroma means "looks gray in the print". (An uncorrected/bootstrap render
-    plus gray-world normalization failed badly on half-lit frames: the
-    global mean is dominated by one half and truly gray objects measure as
-    the most chromatic windows.)
-    lin: negative linear RGB; band_pct: luma percentile band on the preview;
-    kind: "shadows"|"highlights".
-    """
-    h, w = lin.shape[:2]
-    stride = max(win // cfg.PATCH_STRIDE_DIV, 1)
-    l, t, r, b = border
-
-    p_luma = preview.mean(axis=2).astype(np.float32)
-    mean_pl = _box_mean(p_luma, win)
-    mean_pl_sq = _box_mean(p_luma * p_luma, win)
-    # luma floor: in near-black windows std/mean is pure grain noise
-    rel_std = (np.sqrt(np.maximum(mean_pl_sq - mean_pl ** 2, 0.0))
-               / np.maximum(mean_pl, cfg.PATCH_LUMA_FLOOR))
-
-    mean_prgb = _box_mean(preview.astype(np.float32), win)
-    # denominator floor: chroma ratios explode in near-black windows
-    chroma = ((mean_prgb.max(axis=2) - mean_prgb.min(axis=2))
-              / (mean_prgb.mean(axis=2) + cfg.PATCH_CHROMA_FLOOR))
-
-    mean_neg = _box_mean(lin, win)
-    clipped = (enc_f >= CLIP_SRGB_THR).any(axis=2).astype(np.float32)
-    clip_frac = _box_mean(clipped, win)
-
-    # luma band thresholds from the crop area
-    region_luma = p_luma[t:h - b, l:w - r]
-    lo = float(np.percentile(region_luma, band_pct[0]))
-    hi = float(np.percentile(region_luma, band_pct[1]))
-
-    ys, xs = _grid_centers(h, w, border, win, stride)
-    if len(ys) == 0 or len(xs) == 0:
-        return None
-    grid = np.ix_(ys, xs)
-
-    ok = (
-        (mean_pl[grid] >= max(lo, cfg.SHADOW_MIN_LUMA))
-        & (mean_pl[grid] <= hi)
-        & (chroma[grid] <= cfg.PATCH_CHROMA_MAX)
-        & (rel_std[grid] <= cfg.PATCH_UNIFORMITY_MAX)
-    )
-    mn = mean_neg[grid]
-    # EVERY channel must be meaningfully denser than the film base: the wb
-    # formulas divide by per-channel log10(Dmin/picked), so one near-base
-    # channel explodes the ratios (e.g. thin blue layer in deep shadows)
-    density = np.min(
-        np.log10(np.maximum(np.asarray(dmin, dtype=np.float32), nm.THR)[None, None, :]
-                 / np.maximum(mn, nm.THR)),
-        axis=2,
-    )
-    ok &= density >= cfg.MIN_PATCH_DENSITY
-    if kind == "highlights":
-        ok &= clip_frac[grid] <= cfg.HIGHLIGHT_CLIP_FRAC_MAX
-
-    if base_rect is not None:
-        # exclude windows overlapping the film-base patch
-        bx, by, bw, bh = base_rect
-        half = win // 2
-        yy = ys[:, None] * np.ones_like(xs)[None, :]
-        xx = np.ones_like(ys)[:, None] * xs[None, :]
-        overlap = (
-            (xx + half >= bx) & (xx - half <= bx + bw)
-            & (yy + half >= by) & (yy - half <= by + bh)
-        )
-        ok &= ~overlap
-
-    if not ok.any():
-        return None
-
-    # best = least chromatic; tie-break by uniformity
-    cost = chroma[grid] + 0.1 * rel_std[grid]
-    cost = np.where(ok, cost, np.inf)
-    iy, ix = np.unravel_index(int(np.argmin(cost)), cost.shape)
-    cy, cx = int(ys[iy]), int(xs[ix])
-    return {
-        "rect": _rect_from_center(cx, cy, win),
-        "rgb_neg_linear": [float(v) for v in mean_neg[cy, cx]],
-        "chroma": float(chroma[cy, cx]),
-        "preview_luma": float(mean_pl[cy, cx]),
-        "used_fallback": False,
-    }
-
-
-# ---------------------------------------------------------------------------
-# Per-frame parameter assembly
-# ---------------------------------------------------------------------------
-
 def _normalize_wb(wb, kind):
     """Restore the darktable picker normalization: max(wb_low)=1 / min(wb_high)=1."""
     m = max(wb) if kind == "shadows" else min(wb)
     return [nm.clamp(v / max(m, nm.THR), nm.WB_RANGE) for v in wb]
-
-
-def desaturate_wb(wb, strength, kind):
-    """Pull a wb gain toward neutral (1,1,1) by `strength` (0=unchanged,
-    1=neutral), preserving hue, then restore the picker normalization. The
-    user neutralizes the cast more gently than a full gray-world correction."""
-    blended = [(1.0 - strength) * wb[c] + strength * 1.0 for c in range(3)]
-    return _normalize_wb(blended, kind)
-
-
-def estimate_region_wb(lin, border, preview, dmin, d_max, offset, band_pct,
-                       kind, wb_low=None, cfg=DEFAULT_TUNING):
-    """Robust region gray-world: mean NEGATIVE-space color over a print-luma
-    band -> neutralized wb via darktable's picker formula (no single-window
-    grey patch needed). preview defines the luma band on the (prior-wb)
-    rendition; lin supplies the negative colors the picker would sample.
-    kind: "shadows" -> wb_low, "highlights" -> wb_high. Returns a normalized
-    wb (not yet desaturated) or None when the band has too few samples."""
-    l, t, r, b = border
-    h, w = lin.shape[:2]
-    reg = lin[t:h - b, l:w - r].reshape(-1, 3)
-    if reg.shape[0] == 0:
-        return None
-    p_luma = preview[t:h - b, l:w - r].mean(axis=2).reshape(-1)
-    lo = float(np.percentile(p_luma, band_pct[0]))
-    hi = float(np.percentile(p_luma, band_pct[1]))
-    sel = (p_luma >= lo) & (p_luma <= hi)
-    if int(sel.sum()) < max(10, int(round(reg.shape[0] * cfg.WB_REGION_MIN_FRAC))):
-        return None
-    mean_neg = [float(v) for v in reg[sel].mean(axis=0)]
-    if kind == "shadows":
-        return nm.compute_wb_low(dmin, mean_neg, d_max)
-    return nm.compute_wb_high(dmin, mean_neg, d_max, offset, wb_low or [1.0, 1.0, 1.0])
-
-
-def make_params(dmin, d_max, offset, wb_low, wb_high, picked_min, picked_max,
-                gamma=None, cfg=DEFAULT_TUNING, bw=False):
-    """Final black/exposure with the chosen wb, then the full param dict.
-
-    gamma defaults to PRINT_GAMMA for final params; the patch-search preview
-    renders pass it explicitly (the value barely matters there - patch
-    selection is percentile/chroma based). bw=True stamps darktable's black-and-
-    white film stock (film_stock=0); the caller supplies a neutral wb."""
-    black = nm.compute_black(dmin, picked_max, d_max, wb_high, wb_low, offset)
-    exposure = nm.compute_exposure(dmin, picked_min, d_max, wb_high, wb_low,
-                                   offset, black)
-    return {
-        "film_stock": 0 if bw else 1,
-        "Dmin": list(dmin),
-        "wb_high": list(wb_high),
-        "wb_low": list(wb_low),
-        "D_max": d_max,
-        "offset": offset,
-        "black": black,
-        "gamma": cfg.PRINT_GAMMA if gamma is None else gamma,
-        "soft_clip": nm.SOFT_CLIP_DEFAULT,
-        "exposure": exposure,
-    }
-
-
-def tune_print_params(lin, params, border, dmin, hi_ceil=None,
-                      cfg=DEFAULT_TUNING):
-    """Push brightness to the clip boundary (the user's process): exposure pins
-    the high percentile (PRINT_HI_PCT) to the near-clip ceiling PRINT_HI_CEIL;
-    when exposure SATURATES at its range end and the highlight is still off the
-    ceiling, BLACK takes over to keep brightening (a less-negative black lifts
-    the whole curve on dense snow/sky once exposure can't go higher). A final
-    guard backs exposure off until the hard-clip fraction is within
-    PRINT_CLIP_BUDGET. This auto-preserves mood — bright scenes use the headroom
-    and go bright, dark scenes clip early and stay dark — with NO hard clipping
-    as the binding constraint (see the PRINT_* block).
-
-    Statistics run over EVERYTHING inside the content-crop border (no pixel
-    masks). darktable's auto formulas anchor the curve endpoints in PRE-gamma
-    space, which leaves full-range scans flat and dark; this closes the loop on
-    the actual rendered output instead. Works on a subsampled frame.
-
-    hi_ceil overrides PRINT_HI_CEIL (the pin target; used by the
-    calibrate_histogram_match ceiling sweep). The hard-clip guard is
-    unconditional regardless of hi_ceil.
-    Returns (tuned params, tuning info dict).
-    """
-    ceil = cfg.PRINT_HI_CEIL if hi_ceil is None else hi_ceil
-    l, t, r, b = border
-    h, w = lin.shape[:2]
-    s = max(1, int(round(w * PRINT_TUNE_SUBSAMPLE_FRAC)))
-    region = lin[t:h - b:s, l:w - r:s].astype(np.float64)
-    if region.size == 0:
-        return params, {"tuned": False}
-
-    p = dict(params)
-    gamma = p["gamma"]
-    ec = nm.EXPOSURE_RANGE
-    content = region.reshape(-1, 3)
-    info = {"tuned": True}
-    for it in range(cfg.PRINT_TUNE_ITERS):
-        # exposure pins the high percentile to the ceiling (both directions)
-        out = nm.render_negadoctor(content, p)
-        hi = float(np.percentile(out.mean(axis=1), cfg.PRINT_HI_PCT))
-        if hi > 1e-6:
-            p["exposure"] = nm.clamp(
-                p["exposure"] * (ceil / hi) ** (1.0 / gamma), ec)
-        # when exposure is SATURATED (maxed and still below ceiling, or bottomed
-        # and above it), black takes over to drive the highlight to the ceiling
-        out = nm.render_negadoctor(content, p)
-        hi = float(np.percentile(out.mean(axis=1), cfg.PRINT_HI_PCT))
-        info["hi"] = hi
-        sat_hi = p["exposure"] >= ec[1] - 1e-6
-        sat_lo = p["exposure"] <= ec[0] + 1e-6
-        if (sat_hi and hi < ceil) or (sat_lo and hi > ceil):
-            delta_pre = (ceil ** (1.0 / gamma)
-                         - max(hi, 1e-6) ** (1.0 / gamma))
-            p["black"] = nm.clamp(p["black"] + delta_pre / max(p["exposure"], 1e-6),
-                                  nm.BLACK_RANGE)
-    # final hard-clip guard: back exposure off until clipping is within budget
-    for _ in range(6):
-        out = nm.render_negadoctor(content, p)
-        clip = float(np.mean((out >= 0.999).any(axis=1)))
-        info["clip"] = clip
-        if clip <= cfg.PRINT_CLIP_BUDGET:
-            break
-        p["exposure"] = nm.clamp(p["exposure"] * 0.97, ec)
-    return p, info
 
 
 # ---------------------------------------------------------------------------
@@ -1921,38 +1151,25 @@ def load_frame(path, vignette=None):
     return finish(enc_f, lin)
 
 
-def _base_search_frame(fr, cfg, bw):
-    """(re-)run the film-base search on an already-decoded stage-A frame under
-    the given colour/B&W mode, storing fr["base"]/fr["base_win"]. Reuses the
-    cached decode (_get_loaded), so the B&W retry never re-reads the TIFF."""
-    if fr["error"]:
-        return
-    enc_f, lin = _get_loaded(fr)
-    w = lin.shape[1]
-    win = max(int(round(w * cfg.BASE_WIN_FRAC)), 3)
-    fr["base_win"] = win
-    fr["base"] = find_film_base_candidate(lin, enc_f, win, cfg, bw=bw)
-
-
 def process_roll_prefix(image_paths, exif_by_stem, progress=None,
                         cfg=DEFAULT_TUNING, _prog=None, bw_mode="auto"):
     """The trial-INVARIANT prefix of process_roll: stage 0 (roll-wide vignette)
-    + stage A (per-frame film-base candidates, exif, dims, decoded buffers) +
-    the GLOBAL film base. None of it depends on the wb / picker / patch / print
-    constants, so a calibration fitting ONLY those can compute this ONCE and feed
-    it back via `process_roll(prep=...)` instead of recomputing it (and
-    reprinting the vignette / global-base lines) on every trial. It DOES depend
-    on the vignette (`VIG_*` / `BORDER_*`) and film-base (`BASE_*`) constants, so
-    a fit that touches those must rebuild it per trial.
+    + stage A (per-frame exif, dims, decoded buffers, the brightest pixels) + the
+    film type + the GLOBAL film base (the NN film base, FILM_BASE_NN_MODEL). None
+    of it depends on the wb / picker / patch / print constants, so a calibration
+    fitting ONLY those can compute this ONCE and feed it back via
+    `process_roll(prep=...)` instead of recomputing it (and reprinting the
+    vignette / global-base lines) on every trial. It DOES depend on the vignette
+    (`VIG_*` / `BORDER_*`) constants and the film-base model, so a fit that
+    touches those must rebuild it per trial.
 
-    bw_mode ("auto"/"on"/"off", see the BW_MODES block): with "on" the film-base
-    search goes straight to the grey B&W base; with "auto" it searches the orange
-    base first and, only if NO frame yields one, RE-searches for a grey base and
-    marks the roll B&W (reusing the cached decodes); "off" never falls back. The
-    resolved decision is returned as `bw`.
+    bw_mode ("auto"/"on"/"off", see the BW_MODES block): "auto" detects the film
+    type from the frames' bright pixels (film_base_nn.film_type: orange on
+    colour film, grey on B&W; colour when it can't tell); "on" / "off" force it.
+    The resolved decision is returned as `bw`.
 
-    Returns a dict consumed by process_roll; `winner_stem` is None when no frame
-    yielded a film-base candidate."""
+    Returns a dict consumed by process_roll; `winner_stem` is None when there is
+    no film base (no model, or the model failed: `base_nn["error"]`)."""
     n = len(image_paths)
     paths = list(image_paths)
     workers = _proc_workers(n)
@@ -1981,17 +1198,21 @@ def process_roll_prefix(image_paths, exif_by_stem, progress=None,
               f"strength={vig['strength']:.3f} radius={vig['radius']:.3f} "
               f"steepness={vig['steepness']:.3f}")
 
-    # the preset's film_base stage may name an NN model (specs/10): it then picks
-    # the roll's base colour from every frame's pixels (colour film only)
-    nn_base_wanted = bool(cfg.FILM_BASE_NN_MODEL) and bw_mode != "on"
-    if nn_base_wanted:
+    # the preset's film_base stage names the NN model (specs/10) that picks the
+    # roll's base colour from every frame's pixels — colour or black & white. The
+    # same per-frame pixels decide the film type in "auto" mode
+    # (film_base_nn.film_type), so they are taken whenever either needs them.
+    # Without a model there is no film base (the roll fails in process_roll
+    # unless the user set one — the analytical search was removed 2026-12-04).
+    nn_base_wanted = bool(cfg.FILM_BASE_NN_MODEL)
+    want_pixels = nn_base_wanted or bw_mode == "auto"
+    if want_pixels:
         import film_base_nn as _fbn
 
-    # ---- Stage A: per-frame film-base candidates (frame-parallel) ----
+    # ---- Stage A: per-frame decode + the NN film base's input (frame-parallel) ----
     def stage_a(path):
         stem = Path(path).stem
-        fr = {"stem": stem, "path": str(path), "error": None, "base": None,
-              "vignette": vig}
+        fr = {"stem": stem, "path": str(path), "error": None, "vignette": vig}
         t0 = time.perf_counter()
         try:
             enc_f, lin = _get_loaded(fr)
@@ -2017,26 +1238,12 @@ def process_roll_prefix(image_paths, exif_by_stem, progress=None,
                 "focal_mm": exif.get("focal_mm"),
             }
             fr["exposure_factor"] = factor
-            # Film base is searched on the FULL UNCROPPED frame (no border): it
-            # is the lightest uniform orange patch anywhere — typically the
-            # unexposed rebate / the divider strip between two frames, which sit
-            # OUTSIDE the eventual content crop. The content crop (fr["border"])
-            # is computed later, in stage B1.
-            #
-            # The uniformity window is sized by BASE_WIN_FRAC ALONE — NOT floored
-            # by the neutral-patch MIN_WIN_FRAC. A window wider than the base
-            # strip straddles its edges into the scene, so a thin lifeless strip
-            # reads as textured and is missed (the bug behind "it picked dark
-            # trees instead of my black divider strip"): the window must be able
-            # to fit INSIDE a thin strip. The 3px floor only keeps the box filter
-            # valid; it never binds at real export widths.
-            win = max(int(round(w * cfg.BASE_WIN_FRAC)), 3)
-            fr["base_win"] = win
-            fr["base"] = find_film_base_candidate(lin, enc_f, win, cfg,
-                                                  bw=bw_active)
-            if nn_base_wanted:
-                # the NN film base's input (specs/10): this frame's brightest
-                # pixels at a canonical resolution, exposure-normalized
+            if want_pixels:
+                # the NN film base's + the film-type detection's input (specs/10):
+                # this frame's brightest pixels at a canonical resolution,
+                # exposure-normalized — on the FULL UNCROPPED frame: the base is
+                # typically the unexposed rebate / the divider strip between two
+                # frames, OUTSIDE the content crop (stage B1)
                 fr["_fbn"] = _fbn.frame_pixels(lin, factor)
             # picker percentiles need the frame's Dmin (content masking) and
             # are computed in stage B1 once the global base is known
@@ -2056,91 +1263,86 @@ def process_roll_prefix(image_paths, exif_by_stem, progress=None,
               f"clamped at 1.0 and the film base's R channel is clipped. "
               f"Reload auto_negadoctor.lua in darktable so exports use "
               f"32-bit float TIFF.")
-    winner_stem, winner_rgb, winner_factor = choose_global_base(good, cfg)
+    winner_stem = winner_rgb = winner_factor = winner_rect = None
 
-    # AUTO B&W detection: a colour negative ALWAYS has an orange base, so if the
-    # orange search found NONE on any frame, the roll is black & white — re-run
-    # the base search for a NEUTRAL grey base (on the cached decodes) and mark the
-    # roll B&W. "off" keeps the old behaviour (errors with no base).
-    if winner_stem is None and bw_mode == "auto" and good:
-        print("No orange film base on any frame — treating the roll as "
-              "black & white (grey base search).")
-        _map_frames(lambda fr: _base_search_frame(fr, cfg, True), good,
-                    _proc_workers(len(good)))
-        winner_stem, winner_rgb, winner_factor = choose_global_base(good, cfg)
-        if winner_stem is not None:
+    # AUTO film type: the roll's bright pixels are orange on colour film (its mask
+    # tints everything) and grey on B&W (film_base_nn.film_type — no model
+    # involved). When the detection cannot run (too few pixels) the roll counts
+    # as colour. "on" / "off" force the type.
+    cells, film_type = None, None
+    if bw_mode == "auto" and good:
+        fps = [f["_fbn"] for f in good if f.get("_fbn") is not None]
+        try:
+            cells = _fbn.roll_cells(fps)
+            is_bw, film_type = _fbn.film_type(cells)
+        except Exception as e:          # e.g. too few pixels: colour, below
+            is_bw, film_type = None, {"error": str(e)}
+        if is_bw is None:
+            # too few pixels to tell: colour (the NN base reports its own failure
+            # on so few pixels)
+            is_bw = False
+            film_type["fallback"] = "colour assumed"
+        film_type["bw"] = bool(is_bw)
+        print(f"Film type: {'black & white' if is_bw else 'colour'} ({film_type})")
+        if is_bw:
             bw_active = True
 
-    winner_rect = (next(f["base"]["rect"] for f in good if f["stem"] == winner_stem)
-                   if winner_stem is not None else None)
     base_nn = None
     if nn_base_wanted:
-        base_nn = _nn_film_base(cfg, good, winner_stem, winner_rgb, winner_factor,
-                                bw_active)
+        base_nn = _nn_film_base(cfg, good, bw_active, cells)
         if "rgb_norm" in base_nn:
             winner_stem = base_nn["winner_stem"]
             winner_rgb = list(base_nn["winner_rgb"])
             winner_factor = base_nn["winner_factor"]
             winner_rect = base_nn.get("rect")
-        for f in frames:
-            f.pop("_fbn", None)
+    for f in frames:
+        f.pop("_fbn", None)
     if winner_stem is not None:
-        how = ("B&W grey" if bw_active else
-               f"NN model {base_nn['model']}" if base_nn and "rgb_norm" in base_nn
-               else "colour orange")
+        how = f"NN model {base_nn['model']}" + (", B&W" if bw_active else "")
         print(f"Global film base ({how}): "
               f"{winner_stem} rect={winner_rect} "
               f"rgb={['%.4f' % v for v in winner_rgb]} factor={winner_factor:.5g}")
     return {"vig": vig, "vig_info": vig_info, "frames": frames,
             "winner_stem": winner_stem, "winner_rgb": winner_rgb,
             "winner_factor": winner_factor, "winner_rect": winner_rect,
-            "bw": bw_active, "base_nn": base_nn}
+            "bw": bw_active, "base_nn": base_nn, "film_type": film_type}
 
 
-def _nn_film_base(cfg, frames, an_stem, an_rgb, an_factor, bw):
+def _nn_film_base(cfg, frames, bw, cells=None):
     """The NN film base (specs/10) for the prefix: the model's roll-wide base +
-    provenance, with the analytical winner it replaces kept beside it. Returns a
-    dict with `error` / `skipped` (the analytical base is then kept) or with
-    rgb_norm / winner_stem / winner_rgb / winner_factor / rect."""
+    provenance. Runs on colour AND black & white rolls (bw: see
+    film_base_nn.predict_cells). `cells` = the roll_cells() of exactly these
+    frames' pixels when the film-type detection already built them. Returns a
+    dict with `error` (the roll then fails) or with rgb_norm / winner_stem /
+    winner_rgb / winner_factor / rect."""
     import film_base_nn as _fbn
     name = cfg.FILM_BASE_NN_MODEL
-    analytical = ({"stem": an_stem, "winner_rgb": [float(v) for v in an_rgb],
-                   "winner_factor": an_factor,
-                   "rgb_norm": [float(v) / an_factor for v in an_rgb]}
-                  if an_stem is not None else None)
-    if bw or an_stem is None:
-        # B&W (or no colour base anywhere -> the B&W fallback): the model is
-        # trained on orange bases
-        return {"model": name, "skipped": "B&W roll", "analytical": analytical}
     use = [f for f in frames if f.get("_fbn") is not None]
     if not use:
-        return {"model": name, "error": "no frame pixels", "analytical": analytical}
+        return {"model": name, "error": "no frame pixels"}
     try:
         model = _fbn.get_model(name)
         res = model.predict_roll([f["_fbn"] for f in use], [f["stem"] for f in use],
-                                 [f["exposure_factor"] for f in use])
-    except Exception as e:      # a broken model must not stop the analysis
-        print(f"WARNING: NN film base model {name!r} failed ({e}); keeping the "
-              "analytical film base")
-        return {"model": name, "error": str(e), "analytical": analytical}
+                                 [f["exposure_factor"] for f in use], bw=bw,
+                                 cells=cells)
+    except Exception as e:      # reported: process_roll fails the roll with it
+        print(f"WARNING: NN film base model {name!r} failed ({e}); the roll has "
+              "no film base")
+        return {"model": name, "error": str(e)}
     # a rect on the winner frame holding the predicted colour (display, and the
     # rect a later GT session re-measures as 'the approved base')
     win = use[res["winner_index"]]
     fp = win["_fbn"]
     mask = _fbn.base_mask(fp, res["rgb_norm"])
     rect = None
-    found = _largest_mask_rect(mask, cfg) if mask.any() else None
+    found = _fbn.largest_mask_rect(mask) if mask.any() else None
     if found is not None:
         (cx, cy, cw_, chh), _a = found
         sx, sy = win["width"] / fp["canon"][1], win["height"] / fp["canon"][0]
         rect = [int(round(cx * sx)), int(round(cy * sy)),
                 max(int(round(cw_ * sx)), 1), max(int(round(chh * sy)), 1)]
-    out = dict(res, rect=rect, analytical=analytical)
+    out = dict(res, rect=rect, bw=bool(bw))
     out.pop("winner_index", None)
-    if analytical:
-        out["delta_vs_analytical_d"] = round(max(
-            abs(math.log10(a / b)) for a, b in zip(res["rgb_norm"],
-                                                   analytical["rgb_norm"])), 4)
     return out
 
 
@@ -2166,63 +1368,78 @@ def _valid_base_override(base_override):
     return out
 
 
+def inversion_model_for(cfg, bw):
+    """(the direct NN model that inverts this roll, None) or (None, why not):
+    the preset's INVERSION_NN_MODEL — on a black & white roll only when the
+    model carries a B&W prior (`prior_bw`, fitted on B&W ground truth). The
+    analytical inversion was removed 2026-12-05, so there is nothing else.
+    Raises when the named model can't load."""
+    if not cfg.INVERSION_NN_MODEL:
+        return None, ("the preset's inversion stage names no direct NN model "
+                      "(INVERSION_NN_MODEL) — the analytical inversion was removed "
+                      "2026-12-05")
+    import nn_direct as _nd
+    model = _nd.get_model(cfg.INVERSION_NN_MODEL)
+    if bw and model.prior_bw is None:
+        return None, (f"black & white roll: direct NN model {model.name} has no "
+                      "B&W prior (prior_bw, fitted on B&W ground truth — calibration "
+                      "method bw_prior) — choose a preset whose inversion model has one")
+    return model, None
+
+
 def process_roll(image_paths, exif_by_stem, progress=None,
                  cfg=DEFAULT_TUNING, prep=None,
-                 on_frame_done=None, bw_mode="auto", model=None,
-                 base_override=None):
-    """Run the full analysis. Returns list of per-frame result dicts.
+                 on_frame_done=None, bw_mode="auto",
+                 base_override=None, inversion=True):
+    """Run the full analysis. Returns (per-frame result dicts, roll dict) — roll
+    is None when the whole roll failed (every frame then carries the error).
 
     base_override: OPTIONAL user-chosen roll-wide film base (the debug UI's
     Adjust → "Set global film base from this frame"): {"winner_rgb": [r,g,b]
     (vignette-corrected negative-linear base colour), "winner_factor": the
     source frame's exposure factor, "source_stem"?, "rect"?}. When given it
-    REPLACES the auto winner (`choose_global_base`) for everything downstream —
-    every frame's Dmin (exposure-transferred), the content crop, the picker
-    percentiles, wb, black/exposure, the print tune and the NN correction — so
-    the whole roll is analyzed against it. The film-base SEARCH still runs (the
-    per-frame local candidates + the auto winner are kept as `roll["auto_base"]`
-    for display / reverting). None (default) = byte-identical to before.
+    REPLACES the NN film base for everything downstream — every frame's Dmin
+    (exposure-transferred), the content crop, the inversion — so the whole roll
+    is analyzed against it. The NN film base still runs when the preset names one
+    (its winner is kept as `roll["auto_base"]` for display / reverting); without
+    a model the override is the roll's only film base. None (default) = the NN
+    film base.
 
-    model: OPTIONAL trained NN inversion model (an nn_model.NNModel, or a model
-    name / folder — loaded lazily, needs the `nn` dependency group). When given,
-    each frame's analytical params are CORRECTED per frame by the model right
-    after the print tune (specs/07_nn_inversion.md): fr["params"] becomes the
-    corrected set, fr["params_analytical"] keeps the analytical one and fr["nn"]
-    records the corrections. Pass `cfg` = the model's base preset (the analytical
-    result it was trained to correct). None (default) = the analytical pipeline,
-    byte-identical to before. Skipped (analytical kept) on a B&W roll — the model
-    is trained on colour negatives.
+    inversion: False stops after the crop + each frame's Dmin (B&W: + its
+    neutralizing wb and the roll's film stock) — no params, no direct model
+    needed, nothing streamed. The direct trainer's dataset uses it to read B&W
+    rolls whatever model the base preset names.
 
     bw_mode ("auto"/"on"/"off", see the BW_MODES block): selects colour vs black-
-    and-white handling. Resolved in the prefix (auto = orange base else grey); for
-    a B&W roll the wb is forced NEUTRAL, the crop wide-rebate hue path is off, and
-    the params carry film_stock=0. `roll["bw"]` records the decision.
+    and-white handling. Resolved in the prefix (auto = the bright pixels' colour);
+    a B&W roll is cropped by a MONO crop model, each frame is neutralized from its
+    own pixels, the roll's film stock is decided (nm.bw_film_stock) and the direct
+    model inverts it with its B&W prior. `roll["bw"]` records the decision.
 
     on_frame_done(fr, roll): optional, fired (on the caller's thread) as each
     frame's params finalize in stage B2 — for streaming the result to a
     progressive UI. `roll` is complete by then.
 
-    cfg: the Tuning object supplying every fittable constant (DEFAULT_TUNING =
-    the module globals → byte-identical to before). The calibration runner passes
-    a per-trial cfg so independent trials can run in parallel threads.
+    cfg: the Tuning object (the preset: vignette constants + the NN models of the
+    film_base / crop / inversion stages). The calibration runner passes a
+    per-trial cfg so independent trials can run in parallel threads.
 
     prep: a precomputed `process_roll_prefix(...)` result. When given, stage 0
-    (vignette) + stage A (film base) are NOT recomputed — only stage B1/B2 run,
+    (vignette) + stage A (decode, film base) are NOT recomputed — only stage B1/B2 run,
     on shallow copies of the prefix frames (so the shared prefix is not mutated;
     the heavy decoded buffers are shared by reference and stay resident for the
-    next trial). The calibration runner passes it to avoid re-estimating the
-    trial-invariant prefix on every inversion trial."""
+    next call)."""
     n = len(image_paths)
     workers = _proc_workers(n)
 
     # Stage 0 (vignette) + stage A (film base) + the global film base form the
-    # trial-INVARIANT prefix (see process_roll_prefix). A fresh run builds it
-    # inline; a calibration that fits only wb/picker/print constants computes it
-    # ONCE and feeds it back via `prep=`.
+    # roll-INVARIANT prefix (see process_roll_prefix). A fresh run builds it
+    # inline; a caller analysing the same roll several times computes it ONCE and
+    # feeds it back via `prep=`.
     reuse = prep is not None
     # progress total = the weighted phases actually run (cost-weighted so the bar
-    # is ~uniform in time); on reuse only B1+B2 run.
-    total_w = (_PROG_W_B1 + _PROG_W_B2) if reuse else _PROG_W_TOTAL
+    # is ~uniform in time); on reuse only the crop + B1 + B2 run.
+    total_w = (_PROG_W_CROP + _PROG_W_B1 + _PROG_W_B2) if reuse else _PROG_W_TOTAL
     prog = _Progress(progress, total_w * n)
     if not reuse:
         prep = process_roll_prefix(image_paths, exif_by_stem, cfg=cfg, _prog=prog,
@@ -2248,133 +1465,101 @@ def process_roll(image_paths, exif_by_stem, progress=None,
         src = override.get("source_stem")
         winner_rgb, winner_factor = override["winner_rgb"], override["winner_factor"]
         winner_stem = src or winner_stem or "(override)"
-        winner_rect = override.get("rect") or next(
-            (fr["base"]["rect"] for fr in frames
-             if fr["stem"] == src and fr.get("base")), None)
+        winner_rect = override.get("rect")
         print(f"Global film base OVERRIDDEN by the user: source={src} "
               f"rgb={['%.4f' % v for v in winner_rgb]} factor={winner_factor:.5g} "
               f"(auto winner was {auto_base['stem']})")
 
+    # the NN models this roll uses (crop / direct inversion): loaded up front. A
+    # roll without a film base, a crop model or an inversion model that applies
+    # fails, and so does one whose named model can't load (the analytical film
+    # base / crop were removed 2026-12-04, the analytical inversion 2026-12-05).
+    fail = None
     if winner_stem is None:
+        bn = prep.get("base_nn") or {}
+        fail = (f"NN film base {bn.get('model')!r} failed: {bn['error']}"
+                if bn.get("error") else
+                "the preset's film_base stage names no film-base model "
+                "(FILM_BASE_NN_MODEL) and no film base was set by hand")
+    crop_model = direct = None
+    if fail is None:
+        try:
+            crop_model, why = crop_model_for(cfg, bw)
+            if crop_model is None:
+                fail = why
+            elif inversion:
+                direct, why = inversion_model_for(cfg, bw)
+                if direct is None:
+                    fail = why
+        except Exception as e:
+            fail = f"NN model can't load: {e}"
+    if fail is not None:
         for fr in frames:
             if not fr["error"]:
-                fr["error"] = "no film-base candidate found on any frame of the roll"
+                fr["error"] = fail
         for fr in frames:
             fr.pop("_loaded", None)
-            fr.pop("_crop_cache", None)
         return frames, None
 
-    # a crop precomputed by attach_crop_cache is reused only under the same key
-    crop_key = (crop_cache_key(cfg, winner_rgb, winner_factor, bw)
-                if any(fr.get("_crop_cache") for fr in frames) else None)
+    # ---- Stage B1a: the NN content crop (frame-parallel inputs, then per roll) ----
+    def stage_crop(fr):
+        if fr["error"]:
+            return fr
+        t0 = time.perf_counter()
+        try:
+            _enc, lin = _get_loaded(fr)
+            dmin = dmin_for_frame(winner_rgb, winner_factor, fr["exposure_factor"])
+            fr["_dmin_base"] = dmin
+            # Crop detection runs on VIGNETTE-CORRECTED data (`lin`), consistent
+            # with the film base it references (sampled on corrected data too).
+            fr["_crop_item"] = crop_model.prepare(lin, dmin)
+        except Exception as e:
+            fr["error"] = str(e)
+        fr["time_crop"] = time.perf_counter() - t0
+        return fr
 
-    # ---- Stage B1: per-frame patches + wb (frame-parallel) ----
+    frames = _map_frames(stage_crop, frames, workers,
+                         on_done=lambda: prog.tick(_PROG_W_CROP))
+    # the NN crop of the whole roll: margins, the wide-rebate check and the roll
+    # guards (crop_nn.decide_roll — serial and cheap)
+    pend = [fr for fr in frames if not fr["error"] and "_crop_item" in fr]
+    if pend:
+        for fr, (border, info) in zip(pend, crop_model.decide_roll(
+                [fr["_crop_item"] for fr in pend])):
+            fr.pop("_crop_item", None)
+            fr["crop_nn"] = info
+            if border is None:
+                fr["error"] = f"NN crop: {info.get('error')}"
+            else:
+                fr["border"] = tuple(int(v) for v in border)
+
+    # ---- Stage B1b: per-frame Dmin (+ the B&W neutralization) ----
     def stage_b1(fr):
         if fr["error"]:
             return fr
         t0 = time.perf_counter()
         try:
-            enc_f, lin = _get_loaded(fr)
-            dmin = dmin_for_frame(winner_rgb, winner_factor, fr["exposure_factor"])
-            # the content crop replaces the stage-A dark-border trim as THE
-            # analysis area for everything from here on. Crop detection runs on
-            # VIGNETTE-CORRECTED data (`lin`), CONSISTENT with the film base it
-            # references (the base is sampled on corrected data too). On rolls
-            # with strong vignette (e.g. 55% corner falloff) the UNcorrected edge
-            # rebate is darkened far below the bright central base, so the rebate
-            # detectors mistook it for image and left a per-frame rebate strip
-            # uncropped (user-reported on foggy/heavily-vignetted frames). With
-            # correction the edge rebate is restored to its true base brightness
-            # and is detected. (Was uncorrected historically — that trimmed
-            # 1-3px less on some edges; re-tune CROP_PAD_FRAC if needed.)
-            # (content_crop = the analytical crop, or the NN crop when the
-            # preset's crop stage names a model — specs/08_nn_crop.md)
-            cached = fr.get("_crop_cache")
-            if (cached and cached["key"] == crop_key
-                    and tuple(cached["shape"]) == lin.shape[:2]):
-                fr["border"] = tuple(cached["border"])
-                crop_extra = copy.deepcopy(cached["extra"])
-            else:
-                fr["border"], crop_extra = content_crop(lin, dmin, cfg, bw=bw)
-            fr.update(crop_extra)
-            fr["picked_min"], fr["picked_max"] = frame_percentiles(
-                lin, enc_f, fr["border"], dmin, cfg)
-            # D_max is FIXED at darktable's default (the user never picks it);
-            # see DMAX_DEFAULT. picked_min/picked_max are still used for the
-            # black/exposure pickers and the wb bootstrap.
-            d_max = cfg.DMAX_DEFAULT
-            offset = cfg.OFFSET_DEFAULT
-            fr["dmin"], fr["d_max"], fr["offset"] = dmin, d_max, offset
-            neutral = [1.0, 1.0, 1.0]
-
+            dmin = fr.pop("_dmin_base")
+            # the content crop (stage B1a) is THE analysis area from here on.
+            # B&W: each frame is neutralized from its OWN pixels (its scan tint
+            # varies frame to frame — nm.bw_neutral_fit): the per-channel offsets
+            # go into this frame's Dmin, the slopes into its wb (normalized like
+            # darktable's pickers). The film stock is decided per roll after B1
+            # (nm.bw_film_stock). From here on `dmin` is the Dmin written.
+            fr["film_stock"] = 1
             if bw:
-                # B&W: a monochrome negative has NO colour cast to correct, and
-                # darktable hides the wb wheels for film_stock=0 — so force neutral
-                # wb and skip the (colour-only) region/patch searches entirely.
-                fr["highlight_patch"] = None
-                fr["wb_high_boot"] = list(neutral)
-                fr["wb_low"] = list(neutral)
-                fr["wb_high"] = list(neutral)
-                fr["time_b"] = time.perf_counter() - t0
-                return fr
-
-            win = max(int(lin.shape[1] * cfg.PATCH_WIN_FRAC),
-                      int(round(lin.shape[1] * cfg.MIN_WIN_FRAC)))
-            # the neutral-patch search keeps out of the frame's largest uniform
-            # orange region (excl_rect; B&W / old dicts: the base rect itself)
-            base_rect = ((fr["base"].get("excl_rect") or fr["base"]["rect"])
-                         if fr["base"] else None)
-
-            # percentile bootstrap, kept as the wb_high fallback of last resort
-            wb_high_boot = nm.compute_wb_high(dmin, fr["picked_min"], d_max,
-                                              offset, neutral)
-            fr["wb_high_boot"] = wb_high_boot
-
-            # ONE preview rendered with the prior-wb: close to the final
-            # rendition, so the print-luma bands fall on real shadows /
-            # highlights (and "low chroma" means "gray in the print" for the
-            # still-used highlight patch). The prior-wb auto black/exposure
-            # preview is verified non-clipping on the reference roll, so the
-            # bands aren't skewed by blown highlights. See estimate_region_wb.
-            params_prior = make_params(dmin, d_max, offset,
-                                       list(cfg.WB_LOW_PRIOR),
-                                       list(cfg.WB_HIGH_PRIOR),
-                                       fr["picked_min"], fr["picked_max"],
-                                       cfg=cfg)
-            preview = nm.render_negadoctor(lin, params_prior)
-
-            # wb_low: region gray-world over the shadow band, gently neutralized
-            # (the single-window shadow search collapsed to a near-constant
-            # over-warm value; the user's pick is a milder cast correction)
-            wb_low_raw = estimate_region_wb(lin, fr["border"], preview, dmin,
-                                            d_max, offset, cfg.WB_LOW_BAND_PCT,
-                                            "shadows", cfg=cfg)
-            wb_low = (desaturate_wb(wb_low_raw, cfg.WB_LOW_DESAT, "shadows")
-                      if wb_low_raw else None)
-
-            # wb_high: prefer the reliable light-neutral PATCH; fall back to the
-            # bright-region cast estimate when no clean patch exists (e.g.
-            # tungsten frames that have no neutral highlight window)
-            highlight = find_neutral_patch(preview, lin, enc_f, fr["border"], win,
-                                           cfg.HIGHLIGHT_BAND_PCT, "highlights",
-                                           dmin, d_max, base_rect, cfg=cfg)
-            if highlight:
-                wb_high = nm.compute_wb_high(dmin, highlight["rgb_neg_linear"],
-                                             d_max, offset, wb_low or neutral)
-            else:
-                wb_high_raw = estimate_region_wb(lin, fr["border"], preview,
-                                                 dmin, d_max, offset,
-                                                 cfg.WB_HIGH_BAND_PCT, "highlights",
-                                                 wb_low or neutral, cfg=cfg)
-                wb_high = (desaturate_wb(wb_high_raw, cfg.WB_HIGH_DESAT,
-                                         "highlights")
-                           if wb_high_raw else None)
-
-            # wb_low is region-based (no shadow patch): only the highlight
-            # patch survives, as the wb_high source.
-            fr["highlight_patch"] = highlight
-            fr["wb_low"] = wb_low
-            fr["wb_high"] = wb_high
+                _enc_f, lin = _get_loaded(fr)
+                h_, w_ = lin.shape[:2]
+                l_, t_, r_, b_ = (int(v) for v in fr["border"])
+                st = max(1, int(round(w_ * BW_FIT_STRIDE_FRAC)))
+                a_fit, k_fit = nm.bw_neutral_fit(
+                    lin[t_:h_ - b_:st, l_:w_ - r_:st].reshape(-1, 3), dmin)
+                dmin, bw_low, bw_high = nm.bw_neutralize(dmin, a_fit, k_fit)
+                fr["wb_low"] = _normalize_wb(list(bw_low), "shadows")
+                fr["wb_high"] = _normalize_wb(list(bw_high), "highlights")
+                fr["bw_neutral"] = {"offset_d": [round(float(v), 5) for v in a_fit],
+                                    "slope": [round(float(v), 5) for v in k_fit]}
+            fr["dmin"] = dmin
         except Exception as e:
             fr["error"] = str(e)
         fr["time_b"] = time.perf_counter() - t0
@@ -2382,133 +1567,27 @@ def process_roll(image_paths, exif_by_stem, progress=None,
 
     frames = _map_frames(stage_b1, frames, workers,
                          on_done=lambda: prog.tick(_PROG_W_B1))
+    for fr in frames:
+        fr.pop("_dmin_base", None)
 
-    # ---- Roll-median fallback for frames without usable patches ----
-    lows = [fr["wb_low"] for fr in frames if not fr["error"] and fr.get("wb_low")]
-    highs = [fr["wb_high"] for fr in frames if not fr["error"] and fr.get("wb_high")]
-    median_low = ([statistics.median(v[c] for v in lows) for c in range(3)]
-                  if lows else [1.0, 1.0, 1.0])
-    median_high = ([statistics.median(v[c] for v in highs) for c in range(3)]
-                   if highs else None)   # None -> per-frame bootstrap fallback
+    # ---- B&W: the roll's film stock (every frame neutral enough for darktable's
+    # one-Dmin B&W stock, or the colour stock for all) ----
+    if bw:
+        okf = [fr for fr in frames if not fr["error"]]
+        if okf:
+            stock, dmins = nm.bw_film_stock([fr["dmin"] for fr in okf])
+            for fr, d in zip(okf, dmins):
+                fr["film_stock"], fr["dmin"] = stock, d
 
-    # Optional NN correction: load the model + the ROLL context it reads (median
-    # density summary over the roll's frames — known after B1, before any frame
-    # finalizes, so B2 can still stream frames one by one).
-    nn_roll_ctx = None
-    if model is not None and not bw:
-        import nn_model as _nn
-        if not isinstance(model, _nn.NNModel):
-            model = _nn.NNModel.load(model)
-
-        def _summary(fr):
-            if fr["error"]:
-                return None
-            try:
-                return _nn.density_summary(_get_loaded(fr)[1], fr["border"],
-                                           fr["dmin"])
-            except Exception:
-                return None
-        sums = [s for s in _map_frames(_summary, frames, workers) if s is not None]
-        nn_roll_ctx = _nn.roll_context(sums)
-
-    # Optional DIRECT NN inversion (the preset's inversion stage names a model,
-    # specs/09_nn_inversion_direct.md): its params REPLACE the analytical ones in
-    # B2. It reads only the negative inside the crop + Dmin (+ the roll context),
-    # so it needs the roll's density summaries — known here, before any frame
-    # finalizes. The analytical inversion still runs (comparison + fallback).
-    direct, direct_ctx, direct_err = None, None, None
-    if cfg.INVERSION_NN_MODEL and not bw:
-        try:
-            import nn_direct as _nd
-            direct = _nd.get_model(cfg.INVERSION_NN_MODEL)
-
-            def _dsum(fr):
-                if fr["error"]:
-                    return None
-                try:
-                    return _nd.density_summary(_get_loaded(fr)[1], fr["border"],
-                                               fr["dmin"])
-                except Exception:
-                    return None
-            direct_ctx = _nd.roll_context(
-                [s for s in _map_frames(_dsum, frames, workers) if s is not None])
-        except Exception as e:         # keep the analytical inversion
-            direct, direct_err = None, str(e)
-
-    # per-frame wb fallback + print tune (the print tune renders the frame
-    # several times — heavy and independent, so it runs frame-parallel)
-    def stage_b2(fr):
-        if fr["error"]:
-            return fr
-        fr["fallback_wb_low"] = fr.get("wb_low") is None
-        fr["fallback_wb_high"] = fr.get("wb_high") is None
-        if fr["fallback_wb_low"]:
-            fr["wb_low"] = list(median_low)
-        if fr["fallback_wb_high"]:
-            # roll median of frames with a found white patch; if no frame has
-            # one, the per-frame percentile bootstrap beats neutral 1.0
-            fr["wb_high"] = list(median_high or fr.get("wb_high_boot")
-                                 or [1.0, 1.0, 1.0])
-        # restore the picker normalization (region/median results may drift it)
-        fr["wb_low"] = _normalize_wb(fr["wb_low"], "shadows")
-        fr["wb_high"] = _normalize_wb(fr["wb_high"], "highlights")
-        fr["params"] = make_params(fr["dmin"], fr["d_max"], fr["offset"],
-                                   fr["wb_low"], fr["wb_high"],
-                                   fr["picked_min"], fr["picked_max"], cfg=cfg,
-                                   bw=bw)
-        try:
-            _enc_f, lin = _get_loaded(fr)
-            fr["params"], fr["print_tuning"] = tune_print_params(
-                lin, fr["params"], fr["border"], fr["dmin"], cfg=cfg)
-        except Exception as e:
-            fr["print_tuning"] = {"tuned": False, "error": str(e)}
-        if cfg.INVERSION_NN_MODEL:
-            if bw:
-                fr["inversion_nn"] = {"model": cfg.INVERSION_NN_MODEL,
-                                      "skipped": "B&W roll (the model is colour-only)"}
-            elif direct is None:
-                fr["inversion_nn"] = {"model": cfg.INVERSION_NN_MODEL,
-                                      "error": direct_err or "model not loaded"}
-            else:
-                try:
-                    ef = fr.get("exposure_factor") or 0.0
-                    ratio = (ef / winner_factor) if (winner_factor and ef > 0) else 1.0
-                    p, info = direct.predict_frame(_get_loaded(fr)[1], fr["border"],
-                                                   fr["dmin"], direct_ctx, ratio)
-                    fr["params_analytical"] = fr["params"]
-                    fr["params"] = p
-                    fr["inversion_nn"] = info
-                except Exception as e:      # never lose the frame over the NN
-                    fr["inversion_nn"] = {"model": direct.name, "error": str(e)}
-        if model is not None:
-            if bw:
-                fr["nn"] = {"skipped": "B&W roll (the model is trained on colour)"}
-            else:
-                import nn_model as _nn
-                try:
-                    corrected, info = model.predict_frame(
-                        _get_loaded(fr)[1], fr["border"], fr["params"],
-                        _nn.frame_meta(fr, roll), nn_roll_ctx)
-                    fr.setdefault("params_analytical", fr["params"])
-                    fr["params"] = corrected
-                    fr["nn"] = info
-                except Exception as e:      # never lose the frame over the NN
-                    fr["nn"] = {"error": str(e)}
-        fr["params_hex"] = nm.encode_negadoctor_params(fr["params"])
-        return fr
-
-    # roll is complete before B2 (it carries no B2 output), so build it now —
-    # stream each finalized frame to on_frame_done with the full roll context.
     roll = {
         "winner_stem": winner_stem,
         "winner_rect": winner_rect,
         "winner_rgb": list(winner_rgb),
         "winner_factor": winner_factor,
-        "median_wb_low": median_low,
-        "median_wb_high": median_high,
         "vignette": vig,
         "vignette_info": vig_info,
         "bw": bw,
+        "film_type": prep.get("film_type"),
     }
     if prep.get("base_nn"):
         roll["base_nn"] = prep["base_nn"]
@@ -2517,18 +1596,63 @@ def process_roll(image_paths, exif_by_stem, progress=None,
                                  "winner_rgb": list(winner_rgb),
                                  "winner_factor": winner_factor}
         roll["auto_base"] = auto_base
-    stream =((lambda fr: on_frame_done(fr, roll)) if on_frame_done else None)
-    # tick progress for B2 too (so the bar tracks the frames that finalize +
-    # stream out here), and stream each finalized frame.
+
+    if not inversion:
+        for fr in frames:
+            fr.pop("_loaded", None)
+        return frames, roll
+
+    # ---- The DIRECT NN inversion (specs/09_nn_inversion_direct.md): the preset's
+    # inversion model sets every param from the negative inside the crop + Dmin
+    # (+ the roll context: the roll's density summaries — known here, before any
+    # frame finalizes, so B2 can still stream frames one by one). A B&W roll runs
+    # the model's B&W mode (its B&W prior; the frame's neutralizing wb).
+    import nn_direct as _nd
+
+    def _dsum(fr):
+        if fr["error"]:
+            return None
+        try:
+            return _nd.density_summary(_get_loaded(fr)[1], fr["border"], fr["dmin"])
+        except Exception:
+            return None
+    direct_ctx = _nd.roll_context(
+        [s for s in _map_frames(_dsum, frames, workers) if s is not None])
+
+    def stage_b2(fr):
+        if fr["error"]:
+            return fr
+        try:
+            ef = fr.get("exposure_factor") or 0.0
+            ratio = (ef / winner_factor) if (winner_factor and ef > 0) else 1.0
+            p, info = direct.predict_frame(
+                _get_loaded(fr)[1], fr["border"], fr["dmin"], direct_ctx,
+                ratio, bw=bw, film_stock=fr.get("film_stock", 1),
+                bw_wb=(fr["wb_low"], fr["wb_high"]) if bw else None)
+            # what the debug UI needs to re-run the model on a corrected crop /
+            # film base: the preset's model ref + the roll context
+            info.update(model_ref=cfg.INVERSION_NN_MODEL,
+                        roll_ctx=[float(v) for v in direct_ctx],
+                        exposure_ratio=float(ratio))
+            fr["params"] = p
+            fr["inversion_nn"] = info
+        except Exception as e:
+            fr["error"] = f"direct NN inversion: {e}"
+            return fr
+        fr["params_hex"] = nm.encode_negadoctor_params(fr["params"])
+        return fr
+
+    # roll is complete before B2 (it carries no B2 output) — stream each finalized
+    # frame to on_frame_done with the full roll context, and tick progress for B2
+    # too (so the bar tracks the frames that finalize + stream out here).
+    stream = ((lambda fr: on_frame_done(fr, roll)) if on_frame_done else None)
     frames = _map_frames(stage_b2, frames, workers,
                          on_done=lambda: prog.tick(_PROG_W_B2),
                          on_result=stream)
 
     # release the per-frame decode cache (large float buffers, not serializable)
-    # and the precomputed-crop entry (calibration-internal)
     for fr in frames:
         fr.pop("_loaded", None)
-        fr.pop("_crop_cache", None)
 
     return frames, roll
 
@@ -2562,8 +1686,8 @@ def write_results(frames, roll, output_dir):
                 continue
             p = fr["params"]
             f.write(f"OK|{fr['stem']}|params={fr['params_hex']}\n")
-            fb = int(fr["fallback_wb_low"]) + 2 * int(fr["fallback_wb_high"])
-            base_rect = fr["base"]["rect"] if fr["base"] else [-1, -1, 0, 0]
+            base_rect = ((roll.get("winner_rect") if roll else None)
+                         or [-1, -1, 0, 0])
             f.write(
                 f"DETAIL|{fr['stem']}"
                 f"|Dmin={fmt3(p['Dmin'])}|D_max={p['D_max']:.4f}"
@@ -2571,8 +1695,7 @@ def write_results(frames, roll, output_dir):
                 f"|wb_low={fmt3(p['wb_low'])}|wb_high={fmt3(p['wb_high'])}"
                 f"|black={p['black']:.4f}|exposure={p['exposure']:.4f}"
                 f"|base_winner={roll['winner_stem'] if roll else '?'}"
-                f"|base_rect={','.join(str(v) for v in base_rect)}"
-                f"|fallback_wb={fb}\n"
+                f"|base_rect={','.join(str(v) for v in base_rect)}\n"
             )
     print(f"\nResults written to: {path}")
     return path
@@ -2613,32 +1736,29 @@ def frame_session_dict(fr, roll, wall_time_s=None):
         "stem": fr["stem"],
         "negative_path": fr["path"],
         "bw": bool(roll and roll.get("bw")),
+        "film_type": roll.get("film_type") if roll else None,
+        "bw_neutral": fr.get("bw_neutral"),
         "width": fr["width"],
         "height": fr["height"],
         "exif": fr["exif"],
         "border": list(fr["border"]),
         "film_base": {
-            "local": fr["base"],
             "applied_dmin": fr["params"]["Dmin"],
             "is_global_winner": is_winner,
             "global_winner_stem": roll["winner_stem"] if roll else None,
             "global_rect_on_winner": roll["winner_rect"] if roll else None,
         },
-        "patches": {
-            "highlights": dict(fr["highlight_patch"],
-                               used_fallback=fr["fallback_wb_high"])
-                          if fr.get("highlight_patch") else
-                          {"used_fallback": True},
-        },
-        "picked_min": fr["picked_min"],
-        "picked_max": fr["picked_max"],
-        "wb_high_boot": fr.get("wb_high_boot"),
+        # no detected patches: the highlight patch is a manual debug-UI tool
+        # (the analytical neutral-patch search went with the analytical
+        # inversion, 2026-12-05)
+        "patches": {},
         "source_16bit_tiff": fr.get("source_16bit_tiff", False),
         "vignette": (roll or {}).get("vignette"),
         "vignette_info": (roll or {}).get("vignette_info"),
         "params": fr["params"],
         "params_hex": fr["params_hex"],
-        "processing_time_s": round(fr.get("time_a", 0) + fr.get("time_b", 0), 2),
+        "processing_time_s": round(fr.get("time_a", 0) + fr.get("time_crop", 0)
+                                   + fr.get("time_b", 0), 2),
     }
     if wall_time_s is not None:
         data["run_wall_time_s"] = round(float(wall_time_s), 2)
@@ -2648,27 +1768,17 @@ def frame_session_dict(fr, roll, wall_time_s=None):
     if roll and roll.get("base_override"):
         data["film_base"]["base_override"] = dict(roll["base_override"])
         data["film_base"]["auto_base"] = dict(roll.get("auto_base") or {})
-    # NN film base provenance (specs/10): the model, its colour + the analytical
-    # winner it replaced (or why it was not used)
+    # NN film base provenance (specs/10): the model + its colour (or why it failed)
     if roll and roll.get("base_nn"):
         data["film_base"]["nn"] = roll["base_nn"]
-    # NN inversion provenance (specs/07): the model's corrections + the analytical
-    # params they were applied to (params above = the corrected, applied set)
-    if fr.get("nn") is not None:
-        data["nn"] = fr["nn"]
-    # Direct NN inversion provenance (specs/09): the model whose params replaced
-    # the analytical inversion (params above = the applied set)
+    # Direct NN inversion provenance (specs/09): the model that set the params
+    # above + what re-running it on a corrected crop / film base needs
     if fr.get("inversion_nn") is not None:
         data["inversion_nn"] = fr["inversion_nn"]
-    if fr.get("params_analytical") is not None and (
-            fr.get("nn") is not None or fr.get("inversion_nn") is not None):
-        data["params_analytical"] = fr["params_analytical"]
-    # NN crop provenance (specs/08): the model's margins / spread + the analytical
-    # crop it replaced (border above = the applied, NN crop)
+    # NN crop provenance (specs/08): the model's margins / spread / per-edge
+    # sources (border above = the applied crop)
     if fr.get("crop_nn") is not None:
         data["crop_nn"] = fr["crop_nn"]
-        if fr.get("border_analytical") is not None:
-            data["border_analytical"] = list(fr["border_analytical"])
     # calibration review payloads (live vs fitted), if the caller attached
     # them — the debug UI's R toggle swaps between them.
     if fr.get("review") is not None:
@@ -2746,6 +1856,71 @@ def write_session_dicts(session_dicts, output_dir, constants=None, preset=None):
     print(f"Debug sessions re-written to: {out_dir}")
 
 
+def bw_neutral_params(params, lin, border):
+    """`params` of a black & white frame made to print it neutral grey from its
+    own pixels (nm.bw_neutral_fit over `border` of `lin`, against the Dmin
+    darktable divides by): per-channel Dmin + wb in darktable's normalization,
+    film_stock 1 (exact for any tint; a roll can still take the B&W stock via
+    nm.bw_film_stock). Every other param — the tone — is kept. -> (params, a, k)."""
+    d0 = nm.effective_dmin(params)
+    h, w = lin.shape[:2]
+    l, t, r, b = (int(v) for v in border)
+    st = max(1, int(round(w * BW_FIT_STRIDE_FRAC)))
+    a, k = nm.bw_neutral_fit(lin[t:h - b:st, l:w - r:st].reshape(-1, 3), d0)
+    d, wl, wh = nm.bw_neutralize(d0, a, k)
+    out = dict(params)
+    out["Dmin"] = list(d) + list(params["Dmin"][3:])
+    out["wb_low"] = _normalize_wb(wl, "shadows") + list(params["wb_low"][3:])
+    out["wb_high"] = _normalize_wb(wh, "highlights") + list(params["wb_high"][3:])
+    out["film_stock"] = 1
+    return out, a, k
+
+
+def neutralize_bw_frames(images):
+    """Bring black & white session frames stored BEFORE the per-frame
+    neutralization (2026-12-03; no "bw_neutral" record) up to it, IN MEMORY: their
+    params carry the roll-wide Dmin + neutral wb, which printed each frame's own
+    scan tint (sepia on some frames of roll 2306-07-1). Each such frame gets its
+    per-channel Dmin + wb from its own pixels (nm.bw_neutral_fit over its stored
+    crop, against the Dmin darktable divided by) and the roll its film stock —
+    the analysis' rule. The Dmin LEVEL and every other param (the user's tone
+    edits) stay. Frames whose negative can't be loaded are left as stored.
+    `images` = session dicts with live `negative_path`s. Returns the number of
+    frames changed."""
+    todo = [im for im in images
+            if im.get("bw") and im.get("params") and im.get("bw_neutral") is None
+            and im.get("border") and im.get("negative_path")
+            and Path(im["negative_path"]).exists()]
+    if not todo:
+        return 0
+
+    def one(im):
+        try:
+            lin = load_frame(im["negative_path"], im.get("vignette"))[1]
+        except Exception:
+            return None
+        p, a, k = bw_neutral_params(im["params"], lin, im["border"])
+        return im, p, a, k
+
+    res = [x for x in _map_frames(one, todo, _proc_workers(len(todo))) if x]
+    if not res:
+        return 0
+    stock, dmins = nm.bw_film_stock([x[1]["Dmin"][:3] for x in res])
+    for (im, p, a, k), d in zip(res, dmins):
+        p["Dmin"] = list(d) + list(p["Dmin"][3:])
+        p["film_stock"] = stock
+        im["params"] = p
+        if "params_hex" in im:
+            im["params_hex"] = nm.encode_negadoctor_params(p)
+        fb = im.get("film_base")
+        if isinstance(fb, dict) and "applied_dmin" in fb:
+            fb["applied_dmin"] = list(d)
+        im["bw_neutral"] = {"offset_d": [round(float(v), 5) for v in a],
+                            "slope": [round(float(v), 5) for v in k],
+                            "migrated": True}
+    return len(res)
+
+
 def load_debug_nega_dir(directory):
     """Load all {stem}_debug_nega.json from a directory.
 
@@ -2785,13 +1960,8 @@ def main():
     # --preset NAME|PATH (or --preset=...) overrides $NEGA_PRESET / the default.
     # Its value is consumed here so it isn't mistaken for an image path.
     # --bw-mode auto|on|off (or --bw-mode=...): colour vs black-and-white film.
-    # Default "auto" — the pipeline detects B&W (no orange base -> grey base).
-    # --model NAME (or $NEGA_MODEL): run the analysis + a trained NN inversion
-    # model's per-frame corrections (specs/07_nn_inversion.md; needs the `nn`
-    # dependency group). The analysis then runs on the model's BASE preset unless
-    # --preset overrides it; the debug UI starts on its "nn: NAME" entry.
+    # Default "auto" — the pipeline detects B&W (grey bright pixels, not orange).
     preset = None
-    model = os.environ.get("NEGA_MODEL") or None
     bw_mode = "auto"
     args, skip = [], False
     argv1 = sys.argv[1:]
@@ -2809,23 +1979,22 @@ def main():
             skip = True
         elif a.startswith("--bw-mode="):
             bw_mode = a.split("=", 1)[1]
-        elif a == "--model":
-            model = argv1[i + 1] if i + 1 < len(argv1) else None
-            skip = True
-        elif a.startswith("--model="):
-            model = a.split("=", 1)[1]
+        elif a in ("--model",) or a.startswith("--model="):
+            print("Error: --model (spec-07 NN inversion models) was removed "
+                  "2026-12-05 — choose a preset with --preset")
+            sys.exit(1)
         else:
             args.append(a)
     if bw_mode not in BW_MODES:
         print(f"Error: bad --bw-mode {bw_mode!r} (expected one of {BW_MODES})")
         sys.exit(1)
     # Nothing chosen on the command line or in the environment -> the darktable
-    # default, presets/active.txt (precedence: --preset/--model > $NEGA_PRESET/
-    # $NEGA_MODEL > active.txt > the bundled "default").
+    # default, presets/active.txt (precedence: --preset > $NEGA_PRESET >
+    # active.txt > the bundled "default").
     source = ""
-    if preset is None and model is None and not os.environ.get("NEGA_PRESET"):
+    if preset is None and not os.environ.get("NEGA_PRESET"):
         try:
-            preset, model, entry = read_active_preset()
+            preset, entry = read_active_preset()
         except (OSError, ValueError) as e:
             print(f"Error: bad {ACTIVE_PRESET_FILE}: {e}")
             sys.exit(1)
@@ -2833,44 +2002,6 @@ def main():
             source = f" (from {ACTIVE_PRESET_FILE})"
             print(f"Active preset: {entry}{source}")
     global DEFAULT_TUNING
-    if model:
-        import importlib.util
-        if importlib.util.find_spec("torch") is None:
-            print(f"Error: NN model {model!r}{source} needs PyTorch, which is not "
-                  f"installed - run `uv sync --group nn` in the repo root (a "
-                  f"plain `uv sync` removes it again)")
-            sys.exit(1)
-    if model and not preset:
-        # The model corrects its BASE preset's analytical result: it runs on its
-        # own frozen copy of that preset (nn_spec.base_source), so the parent
-        # preset's later edits/deletion don't matter — except for a legacy model
-        # trained before copies were taken, which still needs the parent.
-        import nn_spec
-        try:
-            st = nn_spec.base_status(model)
-        except FileNotFoundError as e:
-            print(f"Error: bad model {model!r}{source}: {e}")
-            sys.exit(1)
-        parent = st["parent"]
-        if not st["usable"]:
-            print(f"Error: NN model {model!r}{source} has no frozen copy of its "
-                  f"base preset and that preset, {parent!r}, is missing "
-                  f"({nn_spec.preset_file(parent)}) - the model corrects THAT "
-                  f"preset's analytical result. Restore the preset, retrain the "
-                  f"model, or choose another entry.")
-            sys.exit(1)
-        if st.get("rebased"):
-            rb = st["rebased"]
-            print(f"Note: NN model {model!r} was trained on base preset "
-                  f"{st.get('trained_on')!r} and REBASED {rb.get('date', '')} onto "
-                  f"{parent!r} ({', '.join(f'{k}: {v}' for k, v in (rb.get('changed_stages') or {}).items())})"
-                  f" - its corrections were learned on the original base.")
-        elif st["frozen"] and st["parent_state"] != "same":
-            print(f"Note: NN model {model!r} runs on its own copy of base preset "
-                  f"{parent!r} as of training (presets/{parent}.json "
-                  f"{'was edited' if st['parent_state'] == 'changed' else 'was deleted'}"
-                  f" since) - retrain the model to build on the current values.")
-        preset = nn_spec.base_source(model)
     if preset:
         try:
             DEFAULT_TUNING = _tuning.load(preset)
@@ -2879,9 +2010,20 @@ def main():
         except (OSError, ValueError) as e:
             print(f"Error: bad preset {preset!r}{source}: {e}")
             sys.exit(1)
+    gone = [f for f in ("FILM_BASE_NN_MODEL", "CROP_NN_MODEL", "INVERSION_NN_MODEL")
+            if not (getattr(DEFAULT_TUNING, f)
+                    or (f == "CROP_NN_MODEL" and DEFAULT_TUNING.CROP_NN_MODEL_BW))]
+    if gone:
+        # the analytical film base / crop (2026-12-04) and inversion (2026-12-05)
+        # were removed: a preset without these models can't analyse a roll
+        print(f"Error: the preset{source} names no {' / '.join(gone)} - the film "
+              f"base, the crop and the inversion need NN models since the "
+              f"analytical ones were removed (2026-12-04 / 2026-12-05). Choose a "
+              f"preset that has them ({ACTIVE_PRESET_FILE}).")
+        sys.exit(1)
     if DEFAULT_TUNING.FILM_BASE_NN_MODEL:
         # the preset's film_base stage is an NN model (specs/10): fail fast when
-        # it is gone or stale rather than silently using the analytical base
+        # it is gone or stale
         import film_base_nn
         try:
             bm = film_base_nn.get_model(DEFAULT_TUNING.FILM_BASE_NN_MODEL)
@@ -2892,7 +2034,7 @@ def main():
             sys.exit(1)
     if DEFAULT_TUNING.CROP_NN_MODEL:
         # the preset's crop stage uses a trained crop model: fail fast when it is
-        # gone or stale rather than silently falling back to the analytical crop
+        # gone or stale
         import crop_nn
         try:
             cm = crop_nn.get_model(DEFAULT_TUNING.CROP_NN_MODEL)
@@ -2901,12 +2043,28 @@ def main():
             print(f"Error: the preset's crop stage uses NN crop model "
                   f"{DEFAULT_TUNING.CROP_NN_MODEL!r}, which can't be loaded: {e}")
             sys.exit(1)
+    if DEFAULT_TUNING.CROP_NN_MODEL_BW:
+        # the crop model for black & white rolls: same rule, and it must be mono
+        import crop_nn
+        try:
+            cm = crop_nn.get_model(DEFAULT_TUNING.CROP_NN_MODEL_BW)
+            if not cm.mono:
+                raise ValueError("not a mono model (crop_nn mono=1) — a colour "
+                                 "crop model can't crop B&W rolls")
+            print(f"Content crop (B&W rolls): NN model {cm.name} ({cm.path})")
+        except (OSError, ValueError) as e:
+            print(f"Error: the preset's crop stage uses B&W crop model "
+                  f"{DEFAULT_TUNING.CROP_NN_MODEL_BW!r}, which can't be used: {e}")
+            sys.exit(1)
     if DEFAULT_TUNING.INVERSION_NN_MODEL:
         # the preset's inversion stage is a direct NN model (specs/09): same rule
+        # (a B&W roll also needs its B&W prior — process_roll says so per roll)
         import nn_direct
         try:
             im = nn_direct.get_model(DEFAULT_TUNING.INVERSION_NN_MODEL)
-            print(f"Inversion: direct NN model {im.name} ({im.path})")
+            print(f"Inversion: direct NN model {im.name} ({im.path})"
+                  + ("" if im.prior_bw is not None else
+                     " — no B&W prior: black & white rolls will fail"))
         except (OSError, ValueError, KeyError) as e:
             print(f"Error: the preset's inversion stage uses direct NN model "
                   f"{DEFAULT_TUNING.INVERSION_NN_MODEL!r}, which can't be loaded: {e}")
@@ -2935,10 +2093,7 @@ def main():
     if debug_ui:
         debug_ui_script = Path(__file__).parent / "debug_ui.py"
         ui_cmd = [sys.executable, str(debug_ui_script), str(output_dir), "--run"]
-        if model:
-            import nn_spec
-            ui_cmd += ["--preset", nn_spec.model_label(model)]
-        elif preset:
+        if preset:
             ui_cmd += ["--preset", preset]
         if bw_mode != "auto":
             ui_cmd += ["--bw-mode", bw_mode]
@@ -2971,7 +2126,7 @@ def main():
 
     wall_t0 = time.perf_counter()
     frames, roll = process_roll(image_paths, exif_by_stem, progress,
-                                cfg=DEFAULT_TUNING, bw_mode=bw_mode, model=model)
+                                cfg=DEFAULT_TUNING, bw_mode=bw_mode)
     wall_time = time.perf_counter() - wall_t0
 
     ok = sum(1 for f in frames if not f["error"])

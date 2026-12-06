@@ -1,0 +1,42 @@
+{
+  "_meta": {
+    "stage": "inversion",
+    "session": "2026-12-05_233232_inversion_nn_direct_07",
+    "created": "2026-12-05T23:28:19",
+    "rolls": [
+      "2209-3",
+      "2306-07-1",
+      "2308-10-1",
+      "2506-1",
+      "2510-11-1",
+      "2511-12-1",
+      "2512-2601-1"
+    ],
+    "objective": 0.040047931065985636,
+    "fitted": [
+      "INVERSION_NN_MODEL"
+    ],
+    "kind": "inversion_nn_direct",
+    "comment": "Diagnosis of retrain chain 05Dec2026b's lost inversion step: same training WITHOUT the new rolls 2305-1 / 1905-1 (= the 05Dec rolls) \u2014 does it reproduce session 2026-12-05_024536_inversion_nn_direct_04's held-out scores?",
+    "base_preset": "chain_05Dec2026b_4_crop_bw",
+    "upstream": {
+      "vignette": {
+        "name": "vignette_05Dec2026",
+        "digest": "3eb0b45ab56fafad"
+      },
+      "film_base": {
+        "name": "nn_base_05Dec2026",
+        "digest": "925baf8f30194b40"
+      },
+      "crop": {
+        "name": "nn_crop_bw_05Dec2026b",
+        "digest": "c7f60c94ef9c2b78"
+      }
+    },
+    "model_dir": "model",
+    "model_field": "INVERSION_NN_MODEL"
+  },
+  "nn": {
+    "INVERSION_NN_MODEL": "2026-12-05_233232_inversion_nn_direct_07"
+  }
+}

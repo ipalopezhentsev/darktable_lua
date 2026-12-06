@@ -1,0 +1,94 @@
+{
+  "_meta": {
+    "stage": "inversion",
+    "session": "2026-12-05_025352_inversion_nn_direct_05",
+    "created": "2026-12-05T02:47:24",
+    "rolls": [
+      "2209-3",
+      "2306-07-1",
+      "2308-10-1",
+      "2506-1",
+      "2510-11-1",
+      "2511-12-1",
+      "2512-2601-1"
+    ],
+    "objective": 0.040975029318055946,
+    "fitted": [
+      "INVERSION_NN_MODEL"
+    ],
+    "kind": "inversion_nn_direct",
+    "comment": "DIAGNOSTIC (2026-12-05): the direct inversion retrain on the OLD upstream (the active preset: default vignette, nn_base_01Dec2026, nn_crop_01Dec2026_bw_mono04Dec) with today's code + ground truth, to compare roll by roll with the chain's retrain on the new upstream (session 2026-12-05_024536_inversion_nn_direct_04) \u2014 did the re-fitted vignette / new film base / new crop hurt the inversion, or did the verdict fail on stale recorded baselines (2510-11-1's ground truth was re-saved on 2026-12-01 23:24, after nn_direct_01Dec2026 was trained)? Also the B&W prior held out on the old upstream. Not for adoption.",
+    "base_preset": "default_nn_base_nn_crop_bw_mono04Dec_and_nn_direct_inversion",
+    "upstream": {
+      "vignette": {
+        "name": "default",
+        "digest": "ee8547d9d4a0a126"
+      },
+      "film_base": {
+        "name": "nn_base_01Dec2026",
+        "digest": "4201f7dfc691e62e"
+      },
+      "crop": {
+        "name": "nn_crop_01Dec2026_bw_mono04Dec",
+        "digest": "0b80d4508df7d09b"
+      }
+    },
+    "model_dir": "model",
+    "model_field": "INVERSION_NN_MODEL"
+  },
+  "neutral_patch": {
+    "MIN_PATCH_DENSITY": 0.05,
+    "PATCH_CHROMA_FLOOR": 0.02,
+    "PATCH_CHROMA_MAX": 0.35,
+    "PATCH_LUMA_FLOOR": 0.02,
+    "PATCH_STRIDE_DIV": 2,
+    "PATCH_UNIFORMITY_MAX": 0.575,
+    "PATCH_WIN_FRAC": 0.049375,
+    "HIGHLIGHT_CLIP_FRAC_MAX": 0.02,
+    "SHADOW_MIN_LUMA": 0.005,
+    "MIN_WIN_FRAC": 0.016
+  },
+  "levels": {
+    "P_LOW": 1.73046875,
+    "P_HIGH": 99.54453125000002,
+    "DMAX_DEFAULT": 1.9131874999999998,
+    "OFFSET_DEFAULT": 0.01914062500000001,
+    "HIGHLIGHT_BAND_PCT": [
+      71.875,
+      98.5
+    ]
+  },
+  "white_balance": {
+    "WB_LOW_DESAT": 0.0,
+    "WB_HIGH_DESAT": 0.0,
+    "WB_LOW_BAND_PCT": [
+      8.4375,
+      20.1171875
+    ],
+    "WB_HIGH_BAND_PCT": [
+      70.0,
+      95.0
+    ],
+    "WB_LOW_PRIOR": [
+      1.0921874999999999,
+      0.73828125,
+      0.68046875
+    ],
+    "WB_HIGH_PRIOR": [
+      1.81171875,
+      1.36953125,
+      1.0640625
+    ],
+    "WB_REGION_MIN_FRAC": 0.0001
+  },
+  "print": {
+    "PRINT_GAMMA": 4.501953125,
+    "PRINT_HI_CEIL": 0.9648046875,
+    "PRINT_HI_PCT": 99.91933593750001,
+    "PRINT_CLIP_BUDGET": 0.003,
+    "PRINT_TUNE_ITERS": 11
+  },
+  "nn": {
+    "INVERSION_NN_MODEL": "2026-12-05_025352_inversion_nn_direct_05"
+  }
+}

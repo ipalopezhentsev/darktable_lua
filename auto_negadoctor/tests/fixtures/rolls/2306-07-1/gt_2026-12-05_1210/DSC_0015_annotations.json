@@ -1,0 +1,30 @@
+{
+  "stem": "DSC_0015",
+  "patch_corrections": {},
+  "print_overrides": {
+    "black": {
+      "applied": 0.16704882096926132,
+      "corrected": 0.1985
+    },
+    "gamma": {
+      "applied": 4.77,
+      "corrected": 5.83
+    }
+  },
+  "wb_overrides": {},
+  "patch_notes": {},
+  "crop_correction": {
+    "auto_border": [
+      0.05905905905905906,
+      0.061377245508982034,
+      0.06906906906906907,
+      0.06736526946107785
+    ],
+    "corrected": [
+      0.05805805805805806,
+      0.05913173652694611,
+      0.8743743743743744,
+      0.875
+    ]
+  }
+}

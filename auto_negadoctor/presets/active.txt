@@ -3,12 +3,12 @@
 #
 # Write ONE entry (the first line that isn't blank or a # comment counts),
 # exactly as the debug UI's preset dropdown shows it:
-#   default                              -> presets/default.json
-#   default_better_crop_and_inversion    -> presets/default_better_crop_and_inversion.json
-#   nn: 29Nov2026                        -> the NN model folder presets/29Nov2026/
-#                                           (runs on that model's own base preset)
+#   default            -> presets/default.json
+#   chain_05Dec2026b   -> presets/chain_05Dec2026b.json
+# (The "nn: NAME" entries of spec 07's NN models were removed 2026-12-05: such
+# an entry now stops the run with a message.)
 #
-# A --preset / --model argument or the NEGA_PRESET / NEGA_MODEL environment
-# variables override this file. Calibration and the tests never read it.
+# A --preset argument or the NEGA_PRESET environment variable overrides this
+# file. Calibration and the tests never read it.
 
-default_nn_base_nn_crop_and_nn_direct_inversion
+chain_05Dec2026b

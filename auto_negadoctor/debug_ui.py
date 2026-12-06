@@ -2,9 +2,9 @@
 Debug UI for auto-negadoctor patch annotation.
 
 Shows each frame ALREADY INVERTED (the Python-rendered negadoctor preview)
-with the patches the algorithm chose: the local film-base candidate, the
-roll-wide global film base (highlighted on the winning frame), and the
-shadows / highlights neutral patches behind wb_low / wb_high. The user marks
+with the roll-wide film base (highlighted on the frame it comes from — the roll
+opens there, ★ marks it in the strip, G jumps back) and the highlights neutral
+patch behind wb_high. The user marks
 wrong patches by placing the correct position; corrections + notes go into
 {stem}_annotations.json and debug_report.txt for algorithm tuning.
 
@@ -58,6 +58,12 @@ import nega_model as nm
 # The shadows WHEEL (WB_NAMES below) is the manual wb_low control.
 PATCHES = ("film_base", "highlights")
 PATCH_KEYS = {"1": "film_base", "3": "highlights"}
+# side of a film-base box placed by hand (frac of width): small enough to fit
+# inside a thin rebate / divider strip (the removed analytical search's window)
+FILM_BASE_PICK_WIN_FRAC = 0.016
+# side of a highlights (light-neutral) box placed by hand (frac of width; the
+# removed analytical neutral-patch search's window)
+HIGHLIGHT_PICK_WIN_FRAC = 0.04
 PATCH_COLORS = {"film_base": "#ff9900", "highlights": "#ffffff"}
 PATCH_SHORT = {"film_base": "base", "highlights": "high"}
 
@@ -68,7 +74,7 @@ PATCH_SHORT = {"film_base": "base", "highlights": "high"}
 # FILM-properties params, but they're exposed here in the same adjustable/
 # annotatable table as the print params: offset is the only lever for the shadows
 # cast (offset_c = wb_high*offset*wb_low; its sign also drives the shadows wheel —
-# see ColorWheel.invert / OFFSET_DEFAULT in tuning.py), and D_max divides every
+# see ColorWheel.invert), and D_max divides every
 # downstream picker, so the user wants to hand-tune AND annotate both.
 PRINT_PARAMS = ("D_max", "offset", "black", "gamma", "soft_clip", "exposure")
 PRINT_KEYS = {"0": "D_max", "9": "offset", "4": "black", "5": "gamma",
@@ -419,7 +425,7 @@ class NegadoctorDebugUI(DebugUIBase):
     # while even the first inversion runs. start_preset comes from argv.
     run_mode = False
     start_preset = None
-    # colour vs black-and-white film: "auto" (detect — no orange base => B&W),
+    # colour vs black-and-white film: "auto" (detect — grey bright pixels => B&W),
     # "on" (force B&W), "off" (force colour). From argv (--bw-mode); the Film-type
     # menu re-runs the analysis when the user overrides it.
     bw_mode = "auto"
@@ -474,6 +480,12 @@ class NegadoctorDebugUI(DebugUIBase):
             return [], {}
         self._relocate_negatives(images, session_dir)
         self._repair_missing_exif(images)
+        # a B&W session stored before the per-frame neutralization printed each
+        # frame's own scan tint (sepia on some) — neutralize it in memory
+        n = auto_negadoctor.neutralize_bw_frames(images)
+        if n:
+            print(f"Black & white: neutralized {n} stored frame(s) from their own "
+                  "pixels (per-frame Dmin + wb; your tone edits kept)")
         return images, constants
 
     def _repair_missing_exif(self, images):
@@ -653,6 +665,11 @@ class NegadoctorDebugUI(DebugUIBase):
         if first:
             self._clear_canvas_message()
             self._load_image_by_idx(0)
+        elif (not self._user_moved and i != self.current_idx
+              and session_dict.get("stem") == self._film_base_stem()):
+            # the roll opens on its film-base frame: show it once it streams in
+            # (unless you already moved on)
+            self._load_image_by_idx(i)
 
     def _render_thumb_from_lin(self, lin, params):
         """Cheap thumbnail PIL from an already-decoded linear negative: downscale
@@ -723,31 +740,11 @@ class NegadoctorDebugUI(DebugUIBase):
 
     def _cfg_for_preset(self, preset_name):
         """The Tuning cfg for a preset label. None / "(as exported)" -> the
-        live DEFAULT_TUNING (the un-switched export base). An NN model label
-        ("nn: NAME") -> the model's BASE preset (the analytical result the model
-        corrects)."""
+        live DEFAULT_TUNING (the un-switched export base)."""
         import auto_negadoctor as an
-        import nn_spec
-        model = nn_spec.label_to_model(preset_name)
-        if model:   # the model's frozen base copy (legacy: the parent by name)
-            base = nn_spec.base_source(model)
-            return an._tuning.load(base) if base else an.DEFAULT_TUNING
         if preset_name and preset_name != self._PRESET_AS_EXPORTED:
             return an._tuning.load(preset_name)
         return an.DEFAULT_TUNING
-
-    def _nn_model_for(self, preset_name):
-        """The loaded NN model for an "nn: NAME" label (cached per session; torch
-        is imported only here), else None."""
-        import nn_spec
-        name = nn_spec.label_to_model(preset_name)
-        if not name:
-            return None
-        cache = self.__dict__.setdefault("_nn_models", {})
-        if name not in cache:
-            import nn_model
-            cache[name] = nn_model.NNModel.load(name)
-        return cache[name]
 
     def _find_exif_params(self, image_paths=None):
         """Locate exif_params.txt for a (re)analysis. It lives next to the source
@@ -787,7 +784,6 @@ class NegadoctorDebugUI(DebugUIBase):
         return an.process_roll(image_paths, exif, progress_cb, cfg=cfg,
                                on_frame_done=on_frame_done,
                                bw_mode=getattr(self, "bw_mode", "auto"),
-                               model=self._nn_model_for(preset_name),
                                base_override=base_override)
 
     def _saved_base_override_on_disk(self):
@@ -923,8 +919,15 @@ class NegadoctorDebugUI(DebugUIBase):
     def _detected_rect(self, img_dict, patch):
         """Detected [x,y,w,h] of a patch on this frame, or None."""
         if patch == "film_base":
-            local = (img_dict.get("film_base") or {}).get("local")
-            return list(local["rect"]) if local else None
+            fb = img_dict.get("film_base") or {}
+            local = fb.get("local")
+            if local:
+                return list(local["rect"])
+            # the NN film base searches no per-frame candidates: on the frame
+            # the roll's base came from, show where (its rect)
+            if fb.get("is_global_winner") and fb.get("global_rect_on_winner"):
+                return list(fb["global_rect_on_winner"])
+            return None
         p = (img_dict.get("patches") or {}).get(patch)
         if p and "rect" in p:
             return list(p["rect"])
@@ -940,8 +943,8 @@ class NegadoctorDebugUI(DebugUIBase):
         det = self._detected_rect(img_dict, patch)
         if det:
             return det[2]
-        frac = self.constants.get(
-            "BASE_WIN_FRAC" if patch == "film_base" else "PATCH_WIN_FRAC", 0.04)
+        frac = (FILM_BASE_PICK_WIN_FRAC if patch == "film_base"
+                else HIGHLIGHT_PICK_WIN_FRAC)
         return max(int(img_dict["width"] * frac), 16)
 
     # ------------------------------------------------------------------
@@ -1022,7 +1025,7 @@ class NegadoctorDebugUI(DebugUIBase):
         return Image.fromarray(nm.render_negadoctor_srgb8(lin, params))
 
     def _load_display_pil(self, img_dict):
-        """Live analytical inversion from the source negative — there is no
+        """Live inversion from the source negative — there is no
         baked {stem}_inverted.jpg to fall back to."""
         lin = self._neg_lin(img_dict)
         params = img_dict.get("params")
@@ -1060,6 +1063,7 @@ class NegadoctorDebugUI(DebugUIBase):
         """Navigating away from frame `idx`: re-render its sidebar thumbnail so
         it reflects the user's corrections (the plain auto thumbnail otherwise
         keeps showing the un-corrected inversion)."""
+        self._user_moved = True
         self._bake_corrected_thumb(idx)
 
     def _bake_corrected_thumb(self, idx):
@@ -1126,15 +1130,21 @@ class NegadoctorDebugUI(DebugUIBase):
 
     def _corrected_params(self, img_dict):
         """Negadoctor params recomputed from the user's corrections, or None
-        when there are none. A corrected film base re-derives Dmin/D_max and
-        re-evaluates wb against them; a corrected highlight patch re-derives
-        wb_high; the wheel overrides set wb_low/wb_high directly.
-        black/exposure keep their applied (auto-tuned) values.
+        when there are none. A corrected crop / film base re-runs the frame's
+        direct NN inversion on them (`_nn_repredict`; a frame of an older session
+        without one keeps its params); a corrected highlight patch re-derives
+        wb_high; the wheel overrides set wb_low/wb_high directly; print overrides
+        replace their values.
         """
         ann = self.annotations[img_dict["stem"]]
         corr = ann["patch_corrections"]
         overrides = ann["print_overrides"]
-        wb_overrides = ann["wb_overrides"]
+        # a black & white frame has no colour controls: its wb + Dmin chroma are
+        # the analysis' per-frame neutralization; wb overrides (e.g. rebuilt from
+        # an older applied XMP) are ignored, and a film-base pick moves only the
+        # Dmin LEVEL (_bw_level) — a raw rect colour would re-tint it
+        bw = self._is_bw(img_dict)
+        wb_overrides = {} if bw else ann["wb_overrides"]
         crop = ann.get("crop_correction")
         p = img_dict.get("params")
         # roll-wide film-base PREVIEW: this frame's Dmin transferred from the
@@ -1145,49 +1155,40 @@ class NegadoctorDebugUI(DebugUIBase):
                 and gbase_dmin is None) or not p:
             return None
         out = {k: (list(v) if isinstance(v, list) else v) for k, v in p.items()}
-        dmin, d_max = list(p["Dmin"]), p["D_max"]
+        dmin = list(p["Dmin"])
         if gbase_dmin is not None:   # global-base PREVIEW (analysis is stale)
-            dmin = list(gbase_dmin)
+            dmin = (self._bw_level(p["Dmin"], gbase_dmin) if bw
+                    else list(gbase_dmin))
             out["Dmin"] = dmin
         if "film_base" in corr:   # a per-frame rect correction WINS over global
             rgb = self._neg_rgb_at(img_dict, corr["film_base"])
             if rgb:
-                dmin = [nm.clamp(v, nm.DMIN_RANGE) for v in rgb]
+                dmin = [nm.clamp(v, nm.DMIN_RANGE) for v in
+                        (self._bw_level(p["Dmin"], rgb) if bw else rgb)]
                 out["Dmin"] = dmin
         # film_base_changed: Dmin actually moved off the analyzed one (global
-        # preview and/or a per-frame film-base rect), so the detected highlight
-        # wb is re-derived against the new Dmin below (wb_low is region-based,
-        # kept as applied). Compared by VALUE: after a re-analysis against the
-        # override, the source frame's own film-base rect reproduces the analyzed
-        # Dmin exactly — re-deriving wb then would only clobber the analysis
-        # (normalized wb, NN corrections) with the cruder single-patch formula.
+        # preview and/or a per-frame film-base rect), so the direct NN re-runs on
+        # it and a hand-placed highlight patch is re-derived against it.
+        # Compared by VALUE: after a re-analysis against the override, the source
+        # frame's own film-base rect reproduces the analyzed Dmin exactly.
         film_base_changed = not self._same_rgb(dmin, p["Dmin"])
 
-        # User crop: recompute the picker percentiles inside the true
-        # content rect (the whole point: a missed holder remnant outside it
-        # poisons picked_min/D_max/exposure)
-        picked_min = img_dict.get("picked_min")
-        picked_max = img_dict.get("picked_max")
         crop_border = None
-        crop_lin = None
+        # a frame the direct NN inverted re-runs THAT model on a corrected crop /
+        # film base (a frame of an older session without one keeps its params)
+        nn_inv = self._nn_inversion_of(img_dict)
         if crop:
-            crop_lin = self._neg_lin(img_dict)
-            if crop_lin is not None:
-                import auto_negadoctor as anp
-                x, y, cw, ch = [int(v) for v in crop]
-                W, H = img_dict["width"], img_dict["height"]
-                crop_border = (max(x, 0), max(y, 0),
-                               max(W - x - cw, 0), max(H - y - ch, 0))
-                lin32 = np.asarray(crop_lin, dtype=np.float32)
-                try:
-                    picked_min, picked_max = anp.frame_percentiles(
-                        lin32, np.zeros_like(lin32), crop_border, dmin)
-                except Exception:
-                    pass
-        # D_max stays FIXED at darktable's default (anp.DMAX_DEFAULT, carried in
-        # params); it is NOT re-derived from crop/film-base picks (the old
-        # compute_dmax recompute produced the fabricated ~0.7). picked_min/max
-        # below still drive the black/exposure pickers.
+            x, y, cw, ch = [int(v) for v in crop]
+            W, H = img_dict["width"], img_dict["height"]
+            crop_border = (max(x, 0), max(y, 0),
+                           max(W - x - cw, 0), max(H - y - ch, 0))
+
+        if nn_inv is not None and (crop_border is not None or film_base_changed):
+            p_nn = self._nn_repredict(img_dict, nn_inv, out, dmin, crop_border)
+            if p_nn is not None:
+                for k in ("wb_low", "wb_high", "D_max", "offset", "black", "gamma",
+                          "soft_clip", "exposure"):
+                    out[k] = p_nn[k]
 
         def patch_rgb(patch):
             if patch in corr:
@@ -1200,37 +1201,17 @@ class NegadoctorDebugUI(DebugUIBase):
         hi_rgb = patch_rgb("highlights")
         if hi_rgb:
             try:
-                out["wb_high"] = nm.compute_wb_high(dmin, hi_rgb, d_max,
+                out["wb_high"] = nm.compute_wb_high(dmin, hi_rgb, out["D_max"],
                                                     out["offset"], out["wb_low"])
             except (ValueError, ZeroDivisionError, OverflowError):
                 pass
 
         # Wheel overrides set the abstract wb directly and WIN over any
-        # patch-derived value. WB-only: black/exposure keep their tuned values
-        # (unless a crop is also present, where the block below re-derives them
-        # from whatever wb is in `out`, including these overrides).
+        # patch-derived value. WB-only: black/exposure keep their values.
         if "shadows" in wb_overrides:
             out["wb_low"] = [float(v) for v in wb_overrides["shadows"]]
         if "highlights" in wb_overrides:
             out["wb_high"] = [float(v) for v in wb_overrides["highlights"]]
-
-        if crop_border is not None and picked_min and picked_max:
-            # full production chain inside the user's crop: black/exposure
-            # formulas, then the print auto-tune scoped to the crop
-            import auto_negadoctor as anp
-            try:
-                out["black"] = nm.compute_black(dmin, picked_max, d_max,
-                                                out["wb_high"], out["wb_low"],
-                                                out["offset"])
-                out["exposure"] = nm.compute_exposure(dmin, picked_min, d_max,
-                                                      out["wb_high"],
-                                                      out["wb_low"],
-                                                      out["offset"], out["black"])
-                out, _info = anp.tune_print_params(
-                    np.asarray(crop_lin, dtype=np.float32), out, crop_border,
-                    dmin)
-            except Exception:
-                pass
 
         for name, val in overrides.items():
             out[name] = nm.clamp(float(val), self._print_range(name))
@@ -1397,7 +1378,7 @@ class NegadoctorDebugUI(DebugUIBase):
         params = None if self.compare_default else self._corrected_params(img_dict)
         corrected = params is not None
         if params is None:
-            # No corrections: render the analytical params live so the
+            # No corrections: render the analysis params live so the
             # preview is ALWAYS a fresh algorithmic inversion.
             params = img_dict.get("params")
         lin = self._neg_lin(img_dict) if params else None
@@ -1406,7 +1387,7 @@ class NegadoctorDebugUI(DebugUIBase):
             # leave the current display untouched, no baked-file fallback.
             return
         # the badge ("RE-RENDERED FROM CORRECTIONS") is only meaningful when the
-        # render came from user corrections, not the plain analytical preview.
+        # render came from user corrections, not the plain analysis preview.
         self._live_rendered = corrected
         self._set_display_image(self._invert_pil(lin, params))
 
@@ -1436,8 +1417,8 @@ class NegadoctorDebugUI(DebugUIBase):
                          if getattr(self, "images", None) else None)
         self._current_preset_label = (self.start_preset or loaded_preset
                                       or self._PRESET_AS_EXPORTED)
-        # Per-preset analytical-result cache (label -> deep copy of the img_dict
-        # list it produced). The analytical result is a pure function of (preset
+        # Per-preset analysis-result cache (label -> deep copy of the img_dict
+        # list it produced). The analysis result is a pure function of (preset
         # file + source negatives), both fixed for the session, so switching
         # A->B->A need only RE-RUN process_roll once per distinct preset. User
         # annotations are applied on top at render time (_corrected_params), not
@@ -1494,8 +1475,8 @@ class NegadoctorDebugUI(DebugUIBase):
         self.show_histogram = True
         self._hist_data = None
         self.show_clipping = False     # on-image red/blue clip overlay (L)
-        self.show_local_base = False   # per-frame LOCAL film-base box (off by
-                                       # default — the global winner box stays on)
+        self._user_moved = False       # the user left the opening frame (so a
+                                       # streamed-in film-base frame won't steal focus)
         self._clip_stats = None        # {"hi": pct, "lo": pct, "total": n}
         self._display_base_pil = None
         self._amask_cache_stem = None
@@ -1637,14 +1618,13 @@ class NegadoctorDebugUI(DebugUIBase):
     # in the lower-left panel) — rendered with the same coloured symbols via
     # the base add_legend helper, in a small popup.
     _LEGEND_ENTRIES = [
-        ("□", PATCH_COLORS["film_base"], "Local film base"),
-        ("◈", "#ffd700", "GLOBAL film base (winner)"),
+        ("□", PATCH_COLORS["film_base"], "Film-base box (selected, key 1)"),
+        ("◈", "#ffd700", "GLOBAL film base (its frame: ★ in the strip, G)"),
         ("□", PATCH_COLORS["highlights"], "Highlights patch (wb_high)"),
         ("┊", "#00ff88", "Corrected position"),
         ("▒", "#ff6060", "Rejected outside crop (M)"),
         ("□", "#44ee44", "User crop (true content)"),
-        ("┊", "#999999", "Auto crop (crop selected; NN or analytical)"),
-        ("┊", "#c080ff", "Analytical crop under an NN crop (crop selected)"),
+        ("┊", "#999999", "Auto crop (crop selected)"),
         ("■", "#ff3030", "Clipped highlights (L)"),
         ("■", "#4080ff", "Clipped shadows (L)"),
     ]
@@ -1666,6 +1646,7 @@ class NegadoctorDebugUI(DebugUIBase):
         "  Drag a crop edge      adjust that edge (any mode)\n\n"
         "KEYS\n"
         "  Space / B   next / previous image\n"
+        "  G           go to the film-base frame (★ in the strip)\n"
         "  1 / 3       film base / highlights patch\n"
         "              (film base sel'd: drag a RECTANGLE around the true\n"
         "               unexposed strip; scroll grows/shrinks, C clears)\n"
@@ -1679,9 +1660,11 @@ class NegadoctorDebugUI(DebugUIBase):
         "              (scroll grows/shrinks, C clears)\n"
         "  ] / [       brighter / darker (raises/lowers paper black,\n"
         "              then re-solves exposure to hold the highlights)\n"
-        "  Ctrl+C / Ctrl+V  copy this frame's params (print + wb wheels),\n"
-        "              paste them onto another frame (annotated values\n"
-        "              are copied where present, else the auto ones)\n"
+        "  Ctrl+C / Ctrl+V  copy this frame's look (print params + wb wheels),\n"
+        "              paste it onto another frame (annotated values\n"
+        "              are copied where present, else the auto ones).\n"
+        "              NO CROP, NO FILM BASE: the target frame keeps its\n"
+        "              own crop and film base\n"
         "  C           clear the selected correction\n"
         "  S / Z       snapshot current settings / restore to snapshot\n"
         "  D           compare snapshot render with the current one\n"
@@ -1742,9 +1725,6 @@ class NegadoctorDebugUI(DebugUIBase):
                 self.menu_radio(rev_menu, rev_labels.get(src, src), self._mv_review,
                                 src, command=lambda s=src: self._set_review_source(s))
         view.addSeparator()
-        self._mv_local_base = Var(self.show_local_base)
-        self.menu_check(view, "Local film-base box", self._mv_local_base,
-                        self._toggle_local_base)
         self._mv_histogram = Var(self.show_histogram)
         self.menu_check(view, "RGB histogram", self._mv_histogram,
                         self._toggle_histogram, "T")
@@ -1780,8 +1760,8 @@ class NegadoctorDebugUI(DebugUIBase):
             lambda: self._reanalyze_for_base(explicit=True))
         adj.addSeparator()
         # Film type override (colour vs black & white). Only meaningful when the
-        # UI runs the analysis itself (run mode) — a change re-runs it. Auto = "no
-        # orange film base found => black & white".
+        # UI runs the analysis itself (run mode) — a change re-runs it. Auto = the
+        # roll's bright pixels are grey => black & white (film_base_nn.film_type).
         if self.run_mode:
             self._bw_mode_var = Var(getattr(self, "bw_mode", "auto"))
             film = self.menu_cascade(adj, "Film type  (re-analyzes)")
@@ -1790,8 +1770,10 @@ class NegadoctorDebugUI(DebugUIBase):
                 self.menu_radio(film, text, self._bw_mode_var, mode,
                                 command=lambda m=mode: self._set_bw_mode(m))
             adj.addSeparator()
-        cmd(adj, "Copy params from this frame", self._copy_params, "Ctrl+C")
-        cmd(adj, "Paste params onto this frame", self._paste_params, "Ctrl+V")
+        cmd(adj, "Copy look from this frame (print + wb — no crop)",
+            self._copy_params, "Ctrl+C")
+        cmd(adj, "Paste look onto this frame (keeps its crop)",
+            self._paste_params, "Ctrl+V")
         adj.addSeparator()
         cmd(adj, "Snapshot current settings", self._take_snapshot, "S")
         cmd(adj, "Restore to snapshot", self._restore_snapshot, "Z")
@@ -1849,10 +1831,11 @@ class NegadoctorDebugUI(DebugUIBase):
         self.mask_btn = btn(MASK_BTN_LABELS[0], self._cycle_mask_view,
                             tip="Cycle the analysis-crop view: normal / rejected "
                                 "area tinted / rejected area hidden (M)")
-        self.local_base_btn = btn("Local base", self._toggle_local_base,
-                                  tip="Show or hide this frame's LOCAL film-base "
-                                      "box; the global winner box always shows")
-        self._update_local_base_btn()
+        self.film_base_btn = btn("★ Film base", self._go_to_film_base,
+                                 tip="Go to the frame the roll's film base comes "
+                                     "from and select its box (G). The roll opens "
+                                     "on that frame; ★ marks it in the strip.")
+        self._update_film_base_btn()
         self.hist_btn = btn("Histogram ✓", self._toggle_histogram,
                             tip="Show or hide the RGB histogram panel (T)")
         self.clip_btn = btn("Clip", self._toggle_clipping,
@@ -2147,6 +2130,7 @@ class NegadoctorDebugUI(DebugUIBase):
             self.add_image(data, render_thumb=False)
         self._review_current_roll = roll_id
         self.roll_var.set(roll_id)
+        self._update_title()                   # the title names the roll
         # Re-seat the review state for the new frames (mirror init_selection_state's
         # review branch): start on FITTED, snapshot each frame's live_default, drop
         # the per-preset cache (it held the previous roll), reset the preset label.
@@ -2171,8 +2155,8 @@ class NegadoctorDebugUI(DebugUIBase):
         self._amask_cache = None
         self._clear_canvas_message()
         self._reenable_roll_combos()
-        if self.images:
-            self._load_image_by_idx(0)        # render frame 0 (fast, uncontested)
+        if self.images:                       # open on the film-base frame
+            self._load_image_by_idx(self.initial_image_index())
         self.load_thumbnails_batched()        # then fill thumbs in the background
         self._update_review_btn()
         self.canvas.focus_set()
@@ -2185,70 +2169,24 @@ class NegadoctorDebugUI(DebugUIBase):
 
     def _preset_names(self):
         """The dropdown's entries in order: each tuning preset (presets/*.json,
-        sorted) directly followed by the adopted NN inversion models built on it
-        ("nn: <name>", presets/<name>/ folders) — choosing one re-runs the
-        analysis on that base preset + the model's per-frame corrections
-        (specs/07_nn_inversion.md). Models whose base preset is gone come last."""
+        sorted)."""
         return self._preset_catalog()[0]
 
     def _preset_catalog(self):
         """(ordered labels, {label: (shown text, tooltip, selectable)}) for the
         preset dropdown. The labels stay the identifiers everything matches on
-        (active.txt, the session's baked preset, the preset cache); only the
-        SHOWN text says more. An NN model is corrections ON TOP of its base
-        preset's analytical result, so its entry sits under that (parent) preset
-        and names it; it runs on its own frozen copy of it, so the entry only
-        notes when the parent changed / was deleted since training. A legacy
-        model without a copy is greyed out when its parent is gone. The parent's
-        tooltip names the models built on it."""
+        (active.txt, the session's baked preset, the preset cache); the tooltip
+        lists the stage preset each pipeline stage uses + upstream warnings."""
         import auto_negadoctor as an
         try:
             names = sorted(p.stem for p in Path(an._tuning.PRESETS_DIR).glob("*.json"))
         except Exception:
             names = []
         info = {}
-        try:
-            import nn_spec
-            models = nn_spec.list_models()
-        except Exception:
-            return names, info
-        children, orphans, legacy = {}, [], set()
-        for m in models:
-            label = nn_spec.model_label(m)
-            try:
-                meta = nn_spec.model_meta(m)
-                st = nn_spec.base_status(m)
-            except Exception as e:
-                info[label] = (f"{label}  (unreadable)",
-                               f"presets/{m}/model.json can't be read: {e}", False)
-                orphans.append(label)
-                continue
-            info[label] = self._nn_preset_entry(label, m, meta, st)
-            if not st["frozen"]:
-                legacy.add(label)
-            if st["parent"] in names:
-                children.setdefault(st["parent"], []).append(label)
-            else:
-                orphans.append(label)
-        ordered = []
         for n in names:
-            ordered.append(n)
-            kids = children.get(n, [])
-            ordered += kids
             tip = [f"Tuning preset presets/{n}.json"] + self._preset_stage_lines(n)
             info[n] = (n, "\n".join(tip), True)
-            if kids:
-                tip.append(f"Base preset of NN model(s): {', '.join(kids)}")
-                if set(kids) - legacy:
-                    tip.append("Each model runs on its own frozen copy of this preset "
-                               "taken at training, so editing it doesn't change "
-                               "them — retrain them to build on new values.")
-                if set(kids) & legacy:
-                    tip.append(f"{', '.join(sorted(set(kids) & legacy))}: no frozen "
-                               "copy (older model) — it DOES depend on this file; "
-                               "keep it unchanged, or retrain the model.")
-                info[n] = (n, "\n".join(tip), True)
-        return ordered + orphans, info
+        return names, info
 
     @staticmethod
     def _preset_stage_lines(name):
@@ -2261,65 +2199,6 @@ class NegadoctorDebugUI(DebugUIBase):
             return [f"(can't read: {e})"]
         out = [f"  {s}: {st['ref'] or 'inline values'}" for s, st in inf["stages"].items()]
         return out + [f"⚠ {w}" for w in inf["warnings"]]
-
-    @staticmethod
-    def _nn_preset_entry(label, name, meta, st):
-        """(shown text, tooltip, selectable) of one NN model's dropdown entry
-        (`st` = nn_spec.base_status)."""
-        import nn_spec
-        parent, state = st["parent"] or "?", st["parent_state"]
-        if not st["usable"]:
-            text = f"{label}  (base {parent} MISSING)"
-        elif st["frozen"] and state != "same":
-            text = f"{label}  (base: {parent} as of training)"
-        else:
-            text = f"{label}  (base: {parent})"
-        rolls = meta.get("trained_on_rolls") or []
-        v = meta.get("verdict")
-        lines = [f"NN model presets/{name}/",
-                 f"Base preset: {parent} — the analysis runs on it, then the model "
-                 "corrects each frame."]
-        rb = st.get("rebased")
-        if rb:
-            lines.append(
-                f"REBASED {rb.get('date', '')}: trained on "
-                f"{st.get('trained_on') or '?'}, it now runs on presets/{name}/"
-                f"{nn_spec.BASE_SNAPSHOT} = {parent} ("
-                + ", ".join(f"{k}: {v}" for k, v in
-                            (rb.get("changed_stages") or {}).items())
-                + "). Its corrections were learned on the original base's "
-                "results; retrain (calibration kind inversion_nn) on the new base "
-                f"to fit them to it. The trained copy is kept as presets/{name}/"
-                f"{rb.get('trained_base_copy', '?')}.")
-            lines += ["Its base, by stage:"] + NegadoctorDebugUI._preset_stage_lines(
-                str(nn_spec.resolve_model_dir(name) / nn_spec.BASE_SNAPSHOT))
-        elif st["frozen"]:
-            lines.append(f"It runs on its OWN frozen copy of that preset "
-                         f"(presets/{name}/{nn_spec.BASE_SNAPSHOT}, taken at "
-                         f"training), so editing or deleting presets/{parent}.json "
-                         "doesn't affect it.")
-            if state == "changed":
-                lines.append(f"presets/{parent}.json has been edited since — this "
-                             "model keeps the values it was trained on. Retrain it "
-                             "(calibration kind inversion_nn) to build on the new ones.")
-            elif state == "missing":
-                lines.append(f"presets/{parent}.json has been deleted — this model "
-                             "still works on its copy.")
-        elif st["usable"]:
-            lines.append(f"No frozen copy (older model): it runs on presets/"
-                         f"{parent}.json AS IT IS NOW — keep that preset unchanged, "
-                         "or retrain the model.")
-        else:
-            lines.append(f"✖ No frozen copy (older model) and presets/{parent}.json "
-                         "is MISSING — this model can't run. Restore the preset or "
-                         "retrain the model.")
-        lines += [f"Trained on {len(rolls)} roll(s): {', '.join(rolls) or '?'} "
-                  f"({meta.get('n_frames', '?')} frames), "
-                  f"{str(meta.get('created') or '?')[:10]}",
-                  (f"Held-out verdict: {'ADOPT' if v.get('adopt') else 'DON’T ADOPT'} "
-                   f"(better on {v.get('wins')}/{v.get('folds')} unseen rolls)")
-                  if v else "No held-out verdict (trained without cross-validation)"]
-        return text, "\n".join(lines), st["usable"]
 
     def _defocus_preset_combo(self):
         """Move focus off the preset combo (back to the canvas) and clear its
@@ -2458,8 +2337,6 @@ class NegadoctorDebugUI(DebugUIBase):
         constants = None
         if named:
             try:
-                # an "nn: NAME" label bakes its BASE preset's constants (the
-                # params themselves are the model-corrected ones in self.images)
                 constants = an.frame_constants(self._cfg_for_preset(label))
             except Exception as e:   # preset deleted/unreadable since baking
                 print(f"WARN: preset '{label}' unreadable; baking saved "
@@ -2595,9 +2472,10 @@ class NegadoctorDebugUI(DebugUIBase):
 
     def _preset_to_run(self, label):
         """The preset process_roll actually runs for a dropdown label. A named
-        preset / "nn: NAME" runs as itself. "(as exported)" re-runs the preset the
-        export was baked with (a migrated GT folder's own preset, an NN label…)
-        when it still loads, else DEFAULT_TUNING."""
+        preset runs as itself. "(as exported)" re-runs the preset the export was
+        baked with (a migrated GT folder's own preset) when it still loads, else
+        DEFAULT_TUNING (e.g. an old session baked under a spec-07 "nn: NAME"
+        label, gone since 2026-12-05)."""
         if label != self._PRESET_AS_EXPORTED:
             return label
         name = getattr(self, "_exported_preset_name", None)
@@ -2726,6 +2604,13 @@ class NegadoctorDebugUI(DebugUIBase):
         wrap.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Ignored)
         parent.layout().addWidget(wrap, 1)
         self._wheel_wrap = wrap
+        # a black & white roll has no colour controls: its wb is set from each
+        # frame's own neutral axis (auto_negadoctor "Black & white film")
+        self._bw_footer_note = label(
+            "Black & white roll — no colour controls: each frame is neutralized "
+            "from its own pixels.", fg="#a0a0a0", font=("", 8), wrap=True)
+        self._bw_footer_note.setVisible(False)
+        parent.layout().addWidget(self._bw_footer_note)
         wl.addWidget(label("Shadows / Highlights wheels  "
                            "(drag = set · Ctrl-drag = fine · ● gold = auto wb · "
                            "R/G/B sliders = exact darktable wb values)",
@@ -2826,6 +2711,7 @@ class NegadoctorDebugUI(DebugUIBase):
     # darktable's display units (percent / plain gamma / EV). FINE/COARSE: drag
     # the handle = coarse (the wide range over a short track), scroll the slider
     # = fine step, Shift+scroll = coarse step (the PRINT_STEP fine/big pair).
+    # Scrolling over the selected row itself (the param name) steps it too.
 
     PRINT_SLIDER_RENDER_DELAY_MS = 80
     PRINT_SLIDER_SETTLE_DELAY_MS = 200
@@ -2985,6 +2871,15 @@ class NegadoctorDebugUI(DebugUIBase):
             self._inline_slider_sync = False
         return "break"
 
+    def _on_item_row_wheel(self, iid, event):
+        """ItemTable.on_row_wheel: a wheel over the selected print-param row (its
+        name/value cells) steps it like the slider. Other rows scroll."""
+        name = getattr(self, "_inline_slider_name", None)
+        if not name or iid != f"print_{name}" or iid != self.selected_row_iid():
+            return False
+        self._on_inline_slider_wheel(event)
+        return True
+
     def _schedule_print_settle(self):
         if self._print_settle_job is not None:
             try:
@@ -3003,13 +2898,37 @@ class NegadoctorDebugUI(DebugUIBase):
         self._populate_items_list()        # also repositions the inline slider
         self._update_info_from_selection()
 
-    def _populate_items_list(self):
-        # rows are deleted/reinserted; realign the slider only if one is already
+    def on_item_rows_rebuilt(self):
+        # rows were deleted/reinserted; realign the slider only if one is already
         # shown (don't newly show/hide here — this runs inside the scroll/edit
-        # handlers, and touching the tree mid-handler re-enters its events).
-        super()._populate_items_list()
+        # handlers, and touching the tree mid-handler re-enters its events). The
+        # base then restores the table's scroll position (same frame).
         if getattr(self, "_inline_slider_name", None) in PRINT_PARAMS:
             self._reposition_inline_slider()
+
+    def item_tree_extra_height(self):
+        # room for the inline print-param slider row (an expanded row, see
+        # open_row_gap) is reserved whether it is open or not: expanding a row
+        # then never needs a scrollbar, and the wheels below don't resize each
+        # time a print row is selected
+        self._ensure_inline_slider()
+        return (super().item_tree_extra_height()
+                + self._inline_slider_frame.sizeHint().height())
+
+    def item_footer_height(self):
+        """A black & white roll hides the colour wheels: the footer only holds
+        its one note, so the item table gets the rest of the panel."""
+        note = getattr(self, "_bw_footer_note", None)
+        host = getattr(self, "item_footer_host", None)
+        if note is None or host is None or note.isHidden():
+            return None
+        lay = host.layout()
+        m = lay.contentsMargins()
+        w = max(host.width() - m.left() - m.right(), 80)
+        h = note.heightForWidth(w)
+        if h <= 0:
+            h = note.sizeHint().height()
+        return h + m.top() + m.bottom() + 2 * lay.spacing() + 6
 
     def bind_feature_keys(self):
         for key, patch in PATCH_KEYS.items():
@@ -3043,8 +2962,9 @@ class NegadoctorDebugUI(DebugUIBase):
         self.bind_key("<T>", lambda e: self._toggle_histogram())
         self.bind_key("<l>", lambda e: self._toggle_clipping())
         self.bind_key("<L>", lambda e: self._toggle_clipping())
-        # NOTE: B is reserved by the base class for previous-image navigation;
-        # the local film-base box is toggled via the View menu / toolbar only.
+        # G: back to the film-base frame (B is the base class's previous image)
+        self.bind_key("<g>", lambda e: self._go_to_film_base())
+        self.bind_key("<G>", lambda e: self._go_to_film_base())
         # P (display colour management) is bound by the base class.
         # ] brighter / [ darker: black + exposure in unison (see _brighten)
         self.bind_key("<bracketright>", lambda e: self._brighten(False))
@@ -3129,11 +3049,14 @@ class NegadoctorDebugUI(DebugUIBase):
                      f"exp {self._fmt_print('exposure', p.get('exposure'))}")
         inv = img_dict.get("inversion_nn")
         if inv:
-            # direct NN inversion (specs/09): the params above are the model's
+            # direct NN inversion (specs/09): the params above are the model's.
+            # `params_analytical` / a skipped model only in sessions saved before
+            # the analytical inversion was deleted (2026-12-05).
             pa = img_dict.get("params_analytical") or {}
             if inv.get("error") or inv.get("skipped"):
-                d.append(f"inversion: analytical (direct NN {inv.get('model', '?')} "
-                         f"NOT used: {inv.get('error') or inv.get('skipped')})")
+                d.append(f"inversion: analytical, older session (direct NN "
+                         f"{inv.get('model', '?')} NOT used: "
+                         f"{inv.get('error') or inv.get('skipped')})")
             else:
                 d.append(f"inversion: direct NN model {inv.get('model', '?')}")
                 if pa:
@@ -3251,7 +3174,8 @@ class NegadoctorDebugUI(DebugUIBase):
         local = (img_dict.get("film_base") or {}).get("local")
         if local and local.get("rgb_linear"):
             return list(local["rgb_linear"])
-        return None
+        det = self._detected_rect(img_dict, "film_base")   # the NN base's rect
+        return self._neg_rgb_at(img_dict, det) if det else None
 
     @staticmethod
     def _same_rgb(a, b, rel=1e-6):
@@ -3397,7 +3321,7 @@ class NegadoctorDebugUI(DebugUIBase):
     def _set_global_base_from_current(self, reanalyze=True):
         """Adopt the CURRENT frame's film base as the roll-wide global base:
         every frame's Dmin is transferred from it (exposure-factor scaled), the
-        same operation choose_global_base/dmin_for_frame do automatically — then
+        same transfer dmin_for_frame does for the NN film base — then
         the whole roll is re-analyzed against it (`reanalyze`=False: preview
         only, for tests)."""
         img_dict = self.images[self.current_idx]
@@ -3472,9 +3396,10 @@ class NegadoctorDebugUI(DebugUIBase):
         self.params_clipboard = {"source_stem": img_dict["stem"],
                                  "print": prints, "wb": wb}
         self._set_info_text(
-            f"Copied params from {img_dict['stem']} "
-            f"({len(prints)} print + {len(wb)} wb). Go to another frame and "
-            "paste (Ctrl+V / Adjust → Paste params).")
+            f"Copied the look of {img_dict['stem']}: "
+            f"{len(prints)} print + {len(wb)} wb params. NOT copied: crop, "
+            "film base. Go to another frame and paste (Ctrl+V / Adjust → "
+            "Paste look) — it keeps its own crop.")
 
     def _paste_params(self):
         """Apply the clipboard's params onto the current frame as print/wb
@@ -3483,8 +3408,8 @@ class NegadoctorDebugUI(DebugUIBase):
         X compares with the algorithm default."""
         clip = getattr(self, "params_clipboard", None)
         if not clip:
-            self._set_info_text("No params copied yet — select a frame and use "
-                                "Copy params (Ctrl+C / Adjust menu) first.")
+            self._set_info_text("Nothing copied yet — select a frame and use "
+                                "Copy look (Ctrl+C / Adjust menu) first.")
             return
         img_dict = self.images[self.current_idx]
         stem = img_dict["stem"]
@@ -3511,9 +3436,10 @@ class NegadoctorDebugUI(DebugUIBase):
         self._schedule_live_render(delay_ms=10)
         src = clip.get("source_stem", "?")
         self._set_info_text(
-            f"Pasted params from {src} onto {stem} "
-            f"({n_print} print + {n_wb} wb). C clears a selected one, "
-            "X compares with the algorithm default.")
+            f"Pasted the look of {src} onto {stem}: {n_print} print + {n_wb} wb "
+            "params. Crop and film base NOT touched — this frame keeps its "
+            "own. C clears a selected param, X compares with the algorithm "
+            "default.")
 
     # ------------------------------------------------------------------
     # Color-wheel shadows/highlights
@@ -3529,11 +3455,75 @@ class NegadoctorDebugUI(DebugUIBase):
         applied = (img_dict.get("params") or {}).get(WB_NAME_PARAM[name])
         return list(applied) if applied else [1.0, 1.0, 1.0]
 
+    @staticmethod
+    def _nn_inversion_of(img_dict):
+        """The direct-NN record of a frame the model inverted (its model ref +
+        the roll context, saved by the analysis since 2026-12-04), or None — a
+        frame of an older session then keeps its params on a crop / film-base
+        correction."""
+        inv = img_dict.get("inversion_nn") or {}
+        if (inv.get("model_ref") and inv.get("roll_ctx") is not None
+                and not inv.get("skipped") and not inv.get("error")):
+            return inv
+        return None
+
+    def _nn_repredict(self, img_dict, inv, out, dmin, crop_border):
+        """The frame's direct-NN params for a corrected crop and/or Dmin (the
+        model the analysis used, with the roll context it saved), or None."""
+        lin = self._neg_lin(img_dict)
+        if lin is None:
+            return None
+        import nn_direct as nd
+        bw = self._is_bw(img_dict)
+        border = (crop_border if crop_border is not None
+                  else tuple(int(v) for v in img_dict["border"]))
+        try:
+            model = nd.get_model(inv["model_ref"])
+            p, _info = model.predict_frame(
+                np.asarray(lin, dtype=np.float32), border,
+                [float(v) for v in dmin[:3]], np.asarray(inv["roll_ctx"], float),
+                float(inv.get("exposure_ratio", 1.0)), bw=bw,
+                film_stock=int(out.get("film_stock", 1)),
+                bw_wb=(out["wb_low"], out["wb_high"]) if bw else None)
+            return p
+        except Exception:
+            return None
+
+    @staticmethod
+    def _bw_level(analyzed, picked):
+        """A black & white frame's Dmin moved to the LEVEL of `picked` (geometric
+        mean) while keeping the analyzed per-channel neutralization (and a grey
+        B&W-stock Dmin grey)."""
+        a = np.log10(np.maximum(np.asarray(analyzed[:3], np.float64), nm.THR))
+        b = np.log10(np.maximum(np.asarray(picked[:3], np.float64), nm.THR))
+        return [float(v) for v in 10.0 ** (a + (b.mean() - a.mean()))]
+
+    @staticmethod
+    def _is_bw(img_dict):
+        """A frame of a black & white roll (the analysis decided; session "bw")."""
+        return bool((img_dict or {}).get("bw"))
+
+    def _histogram_mono(self):
+        """B&W frame: one luma curve + a luma pipette (debug_ui_base hook)."""
+        if not self.images or not (0 <= self.current_idx < len(self.images)):
+            return False
+        return self._is_bw(self.images[self.current_idx])
+
     def _sync_wheels(self):
-        """Position both wheel markers + readouts for the current frame."""
+        """Position both wheel markers + readouts for the current frame (and
+        hide the wheels on a black & white frame)."""
         if not getattr(self, "wheels", None):
             return
         img_dict = self.images[self.current_idx]
+        bw = self._is_bw(img_dict)
+        wrap = getattr(self, "_wheel_wrap", None)
+        if wrap is not None and wrap.isHidden() != bw:   # isHidden: works pre-show
+            wrap.setHidden(bw)
+            self._bw_footer_note.setHidden(not bw)
+            # B&W: the table takes the wheels' space (item_footer_height)
+            self._refit_item_table()
+        if bw:
+            return
         params = img_dict.get("params") or {}
         # wb_low only acts via offset_c = wb_high*offset*wb_low, so a POSITIVE
         # offset inverts the shadows wheel's image cast — flip the wheel mapping
@@ -3660,11 +3650,11 @@ class NegadoctorDebugUI(DebugUIBase):
     @staticmethod
     def _nn_crop_active(img_dict):
         """True when this frame's auto crop came from an NN crop model
-        (specs/08_nn_crop.md): the session carries the analytical crop it
-        replaced and the model's info without an error / skip."""
+        (specs/08_nn_crop.md): the session carries the model's info without an
+        error / skip."""
         info = img_dict.get("crop_nn") or {}
-        return bool(img_dict.get("border_analytical")) and not (
-            info.get("error") or info.get("skipped") or info.get("fallback"))
+        return bool(info.get("model")) and not (info.get("error")
+                                                or info.get("skipped"))
 
     def _crop_rect(self, img_dict):
         return self.annotations[img_dict["stem"]].get("crop_correction")
@@ -3726,7 +3716,7 @@ class NegadoctorDebugUI(DebugUIBase):
     CLIP_HI_COLOR = (255, 0, 0)        # highlight clip -> red
     CLIP_LO_COLOR = (40, 90, 255)      # shadow clip   -> blue
     CLIP_METER_FULL_PCT = 2.0          # bar = full at this % clipped
-    CLIP_BUDGET_PCT = 0.3              # threshold tick (= PRINT_CLIP_BUDGET)
+    CLIP_BUDGET_PCT = 0.3              # threshold tick (= auto_negadoctor.CLIP_BUDGET)
 
     def _decorate(self, pil):
         """Apply the current mask view + clip overlay to a base image."""
@@ -4207,21 +4197,112 @@ class NegadoctorDebugUI(DebugUIBase):
                              fg="#ff6666" if on else "white")
         self._set_menu_var("_mv_clipping", on)
 
-    def _toggle_local_base(self):
-        """Show/hide the per-frame LOCAL film-base box (off by default; View
-        menu / toolbar). The roll-wide GLOBAL winner box is unaffected — it
-        always shows."""
-        self.show_local_base = not self.show_local_base
-        self._update_local_base_btn()
-        self._redraw_markers()
+    # ------------------------------------------------------------------
+    # The film-base frame: the roll's ONE film base comes from one frame (the
+    # NN film base's winner, or the frame the user set it from). The roll opens
+    # on it, ★ marks it in the strip, and G / the toolbar's ★ button jump back.
+    # ------------------------------------------------------------------
 
-    def _update_local_base_btn(self):
-        if not hasattr(self, "local_base_btn"):
+    def _film_base_stem(self):
+        """Stem of the frame the roll's film base comes from: the user's override
+        source, else the analysis's global winner; None when unknown."""
+        ovr = getattr(self, "global_base_override", None)
+        if ovr and ovr.get("source_stem"):
+            return ovr["source_stem"]
+        for d in getattr(self, "images", None) or []:
+            stem = (d.get("film_base") or {}).get("global_winner_stem")
+            if stem:
+                return stem
+        return None
+
+    def _film_base_idx(self):
+        stem = self._film_base_stem()
+        return next((i for i, d in enumerate(self.images) if d["stem"] == stem),
+                    None)
+
+    # --- window title: names the roll being edited ---------------------------
+
+    def _window_base_title(self):
+        roll = self._roll_title()
+        return f"{roll} — {self.WINDOW_TITLE}" if roll else self.WINDOW_TITLE
+
+    def _roll_title(self):
+        """The roll this window edits, for the title: the review's current roll;
+        a ground-truth session (fixtures/rolls/<roll>/<session>/) as
+        "<roll> · <session>"; else the roll folder the raws sit in
+        (add_gt_roll.guess_roll_id over source_paths.txt). None = unknown."""
+        if getattr(self, "review_mode", False):
+            return getattr(self, "_review_current_roll", None)
+        sd = getattr(self, "session_dir", None)
+        if not sd:
+            return None
+        cached = getattr(self, "_roll_title_cache", None)
+        if cached is not None and cached[0] == sd:
+            return cached[1]
+        title = None
+        try:
+            here = Path(sd).resolve()
+            rolls = (Path(__file__).resolve().parent
+                     / "tests" / "fixtures" / "rolls")
+            rel = here.relative_to(rolls).parts
+            if len(rel) >= 2:
+                title = f"{rel[0]} · {rel[1]}"
+            elif rel:
+                title = rel[0]
+        except (ValueError, OSError):
+            pass
+        if title is None:
+            try:
+                tests = str(Path(__file__).resolve().parent / "tests")
+                if tests not in sys.path:
+                    sys.path.insert(0, tests)
+                import add_gt_roll as agr
+                title = agr.guess_roll_id(sd)
+            except Exception:   # noqa: BLE001 — a title must never break the UI
+                title = None
+        self._roll_title_cache = (sd, title)
+        return title
+
+    def initial_image_index(self):
+        i = self._film_base_idx()
+        return 0 if i is None else i
+
+    def thumb_row_text(self, img_dict):
+        return (f"★ {img_dict['stem']}  film base"
+                if img_dict["stem"] == self._film_base_stem() else img_dict["stem"])
+
+    def thumb_row_mark(self, img_dict):
+        return "#ffd700" if img_dict["stem"] == self._film_base_stem() else None
+
+    def extend_navigate_menu(self, nav):
+        nav.addSeparator()
+        self.menu_command(nav, "Film-base frame", self._go_to_film_base, "G")
+
+    def _go_to_film_base(self):
+        """Jump to the film-base frame and select its film-base box."""
+        i = self._film_base_idx()
+        if i is None:
+            self._set_info_text("No film-base frame: the roll has no film base yet.")
             return
-        on = self.show_local_base
-        widget_config(self.local_base_btn, text="Local base ✓" if on else "Local base",
-                                   fg=PATCH_COLORS["film_base"] if on else "#aaaaaa")
-        self._set_menu_var("_mv_local_base", on)
+        if i != self.current_idx:
+            self._on_thumb_row_click(i)
+        self._select_patch("film_base")
+
+    def _update_film_base_btn(self):
+        """The toolbar's ★ button: names the film-base frame, gold while you are
+        elsewhere (one click back), dim on it. Keeps the strip's ★ in step."""
+        self.refresh_thumb_captions()
+        if not hasattr(self, "film_base_btn"):
+            return
+        stem = self._film_base_stem()
+        here = bool(self.images) and self.images[self.current_idx]["stem"] == stem
+        if stem is None:
+            text, fg = "★ Film base", "#888888"
+        elif here:
+            text, fg = f"★ Film base: {stem} (this frame)", "#bfa340"
+        else:
+            text, fg = f"★ Film base: {stem}  ▸", "#ffd700"
+        widget_config(self.film_base_btn, text=text, fg=fg)
 
     # ------------------------------------------------------------------
     # Drawing
@@ -4252,10 +4333,9 @@ class NegadoctorDebugUI(DebugUIBase):
         for patch in PATCHES:
             det = self._detected_rect(img_dict, patch)
             sel = (self.selected_patch == patch)
-            # The per-frame LOCAL film base is hidden by default (toggle via View
-            # → "Local film base" / key B); still show it while it's selected so
-            # editing the patch is never blind. The GLOBAL winner box is separate.
-            if patch == "film_base" and not self.show_local_base and not sel:
+            # The film-base patch box shows while it's selected (editing is never
+            # blind); the roll's GLOBAL base box below always shows on its frame.
+            if patch == "film_base" and not sel:
                 continue
             color = "#ffff00" if sel else PATCH_COLORS[patch]
             if det:
@@ -4280,18 +4360,13 @@ class NegadoctorDebugUI(DebugUIBase):
             self._draw_rect(self._auto_content_rect(img_dict), "#999999",
                             "patches", width=1, dash=(4, 4),
                             label="auto (NN)" if nn_crop else "auto")
-            if nn_crop:
-                # the analytical crop the NN replaced, for comparison
-                self._draw_rect(self._auto_content_rect(
-                    img_dict, img_dict["border_analytical"]), "#c080ff",
-                    "patches", width=1, dash=(2, 4), label="analytical")
 
-        # Global film base marker (gold box on the winning frame's local base).
+        # Global film base marker (gold box where the roll's base came from).
         # The cross-frame text badges all moved to the status bar (see
         # _update_canvas_status) so they no longer sit on top of the image.
-        # (global_rect_on_winner = the rect the global base came from: the auto
-        # winner's local base, or a forced override's source rect, which may be
-        # the user's corrected film-base patch.)
+        # (global_rect_on_winner = the rect the global base came from: the NN
+        # base's rect on its winner frame, or a forced override's source rect,
+        # which may be the user's corrected film-base patch.)
         r = None
         if fb.get("is_global_winner"):
             r = fb.get("global_rect_on_winner") or (fb.get("local") or {}).get("rect")
@@ -4314,6 +4389,7 @@ class NegadoctorDebugUI(DebugUIBase):
         used to be drawn on top of the image."""
         if not hasattr(self, "canvas_status"):
             return
+        self._update_film_base_btn()
         img_dict = self.images[self.current_idx]
         ann = self.annotations[img_dict["stem"]]
         fb = img_dict.get("film_base") or {}
@@ -4399,6 +4475,9 @@ class NegadoctorDebugUI(DebugUIBase):
         return best
 
     def _select_patch(self, patch):
+        if (patch in WB_NAMES or patch == "highlights") and self.images \
+                and self._is_bw(self.images[self.current_idx]):
+            return                 # B&W: no colour controls to select (keys 2/3)
         self.selected_patch = patch
         self._update_info_from_selection()
         self._redraw_markers()
@@ -4550,7 +4629,8 @@ class NegadoctorDebugUI(DebugUIBase):
     def _brighten_content_pixels(self, img_dict, lin):
         """Subsampled (N,3) float64 content pixels for the clip solve — the
         user's crop rect when present (the authoritative content area), else the
-        auto border trim. Same stride as auto_negadoctor.tune_print_params."""
+        auto border trim. Stride = auto_negadoctor.PRINT_TUNE_SUBSAMPLE_FRAC (the
+        clip-check stride the trainers score with)."""
         import auto_negadoctor as anp
         h, w = lin.shape[:2]
         crop = self.annotations[img_dict["stem"]].get("crop_correction")
@@ -4574,10 +4654,10 @@ class NegadoctorDebugUI(DebugUIBase):
     @staticmethod
     def _high_pct(params, content):
         """The rendered highlight level: P99.9 of the per-pixel mean over the
-        content (same statistic auto_negadoctor.tune_print_params pins)."""
+        content (auto_negadoctor.HIGHLIGHT_PCT)."""
         import auto_negadoctor as anp
         out = nm.render_negadoctor(content, params)
-        return float(np.percentile(out.mean(axis=1), anp.PRINT_HI_PCT))
+        return float(np.percentile(out.mean(axis=1), anp.HIGHLIGHT_PCT))
 
     def _exposure_for_high_pct(self, params, content, target):
         """Exposure (in nm.EXPOSURE_RANGE) whose rendered high percentile equals
@@ -4653,8 +4733,8 @@ class NegadoctorDebugUI(DebugUIBase):
             f"{self._fmt_print('black', new_black)},  print exposure "
             f"{self._fmt_print('exposure', cur_exp)} → "
             f"{self._fmt_print('exposure', new_exp)}\n"
-            f"  highlights held at P{anp.PRINT_HI_PCT:g}≈{target:.3f}, hard-clip "
-            f"{clip * 100:.2f}% (budget {anp.PRINT_CLIP_BUDGET * 100:.1f}%).  "
+            f"  highlights held at P{anp.HIGHLIGHT_PCT:g}≈{target:.3f}, hard-clip "
+            f"{clip * 100:.2f}% (budget {anp.CLIP_BUDGET * 100:.1f}%).  "
             f"Press ] / [ again to go further; select blk/pexp + C to clear.")
 
     # --- crop edge dragging (modal tool via the press/drag/release hooks) ---
@@ -4914,20 +4994,19 @@ class NegadoctorDebugUI(DebugUIBase):
             info = img_dict.get("crop_nn") or {}
             if self._nn_crop_active(img_dict):
                 spread = info.get("spread_p10_p90") or []
-                lines.append(
-                    f"  auto = NN crop model {info.get('model')} (analytical: "
-                    f"{self._fmt_rect(self._auto_content_rect(img_dict, img_dict['border_analytical']), img_dict)})")
+                lines.append(f"  auto = NN crop model {info.get('model')}")
                 if spread:
                     lines.append("  NN uncertainty (p10-p90 width, frac) L/T/R/B: "
                                  + " / ".join(f"{v:.3f}" for v in spread))
-                kept = [n for n, src in zip("LTRB", info.get("source") or [])
-                        if str(src).startswith("analytical")]
-                if kept:
-                    lines.append(f"  wide-rebate guard kept the analytical edge(s): "
-                                 f"{', '.join(kept)}")
+                special = [f"{n}: {src}" for n, src in
+                           zip("LTRB", info.get("source") or []) if src != "nn"]
+                if special:
+                    lines.append("  edges: " + "; ".join(special))
+                if info.get("fallback"):
+                    lines.append(f"  {info['fallback']}")
             elif info:
                 lines.append(f"  NN crop model {info.get('model')} NOT used: "
-                             f"{info.get('error') or info.get('skipped') or info.get('fallback')}")
+                             f"{info.get('error') or info.get('skipped')}")
             if crop:
                 lines.append(f"  CORRECTED: {self._fmt_rect(crop, img_dict)}")
                 lines.append("  Re-render recomputes percentiles, D_max, "
@@ -5037,11 +5116,20 @@ class NegadoctorDebugUI(DebugUIBase):
         tree.tag_configure("det",      foreground="#cccccc")
         tree.tag_configure("corr",     foreground="#00ddcc")
         tree.tag_configure("fallback", foreground="#ff8888")
+        # the mouse wheel over the SELECTED print-param row steps it like the
+        # slider below it (fine; Shift = coarse) — not only over the slider
+        tree.on_row_wheel = self._on_item_row_wheel
 
     def item_panel_header_text(self):
-        ann = self.annotations[self.images[self.current_idx]["stem"]]
+        img = self.images[self.current_idx]
+        ann = self.annotations[img["stem"]]
         crop = ", crop✓" if ann.get("crop_correction") else ""
         snap = ", snap✓" if self._snapshot_for_current() else ""
+        if self._is_bw(img):       # B&W: only the film base + print + crop
+            base = "1" if "film_base" in ann["patch_corrections"] else "0"
+            return (f"B&W · {base}/1 base, "
+                    f"{len(ann['print_overrides'])}/{len(PRINT_PARAMS)} print"
+                    f"{crop}{snap}")
         return (f"{len(ann['patch_corrections'])}/2 patches, "
                 f"{len(ann['wb_overrides'])}/2 wb, "
                 f"{len(ann['print_overrides'])}/{len(PRINT_PARAMS)} print{crop}{snap}")
@@ -5053,7 +5141,10 @@ class NegadoctorDebugUI(DebugUIBase):
         params = img_dict.get("params") or {}
 
         rows = []
+        bw = self._is_bw(img_dict)
         for k, patch in enumerate(PATCHES):
+            if bw and patch == "highlights":
+                continue                   # the neutral wb patch: colour only
             det = self._detected_rect(img_dict, patch)
             corr = ann["patch_corrections"].get(patch)
             has_note = bool(ann["patch_notes"].get(patch))
@@ -5072,7 +5163,11 @@ class NegadoctorDebugUI(DebugUIBase):
             else:
                 det_str = self._fmt_pos(det, img_dict)
                 corr_str = self._fmt_pos(corr, img_dict) if corr else ""
-            tag = "corr" if corr else ("fallback" if fallback or not det else "det")
+            # the highlights box is a hand-placed tool (nothing detects one since
+            # the analytical inversion went, 2026-12-05): none is normal
+            tag = "corr" if corr else (
+                "fallback" if fallback or (not det and patch == "film_base")
+                else "det")
             rows.append({
                 "iid": f"patch_{patch}",
                 "values": (PATCH_SHORT[patch], det_str, "!" if fallback else "",
@@ -5105,7 +5200,7 @@ class NegadoctorDebugUI(DebugUIBase):
                          "corr": override if override is not None else -1,
                          "nt": 1 if has_note else 0},
             })
-        for k, name in enumerate(WB_NAMES):
+        for k, name in enumerate(() if bw else WB_NAMES):
             applied = params.get(WB_NAME_PARAM[name])
             override = ann["wb_overrides"].get(WB_NAME_OVR[name])
             has_note = bool(ann["patch_notes"].get(name))
@@ -5190,7 +5285,6 @@ class NegadoctorDebugUI(DebugUIBase):
         overridden_by_param = {p: 0 for p in PRINT_PARAMS}
         wb_override_count = {n: 0 for n in WB_NAMES}
         crop_count = 0
-        fallback_count = 0
         images_with_corrections = 0
 
         for img_dict in self.images:
@@ -5219,8 +5313,7 @@ class NegadoctorDebugUI(DebugUIBase):
                              f"  paper grade(gamma)={self._fmt_print('gamma', p['gamma'])}"
                              f"  paper gloss={self._fmt_print('soft_clip', p['soft_clip'])}"
                              f"  print exposure={self._fmt_print('exposure', p['exposure'])}")
-            if patches.get("highlights", {}).get("used_fallback"):
-                fallback_count += 1
+            if patches.get("highlights", {}).get("used_fallback"):   # older sessions
                 lines.append("  NOTE: highlights wb fell back to roll median")
 
             crop = ann.get("crop_correction")
@@ -5326,7 +5419,6 @@ class NegadoctorDebugUI(DebugUIBase):
         for name in WB_NAMES:
             lines.append(f"    {WB_NAME_OVR[name]:<10} {wb_override_count[name]}")
         lines.append(f"  Crop corrections: {crop_count}")
-        lines.append(f"  wb fallbacks (patch missing): {fallback_count}")
         lines.append(f"  Images with corrections: {images_with_corrections} / "
                      f"{len(self.images)}")
         lines.append("")

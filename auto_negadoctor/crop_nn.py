@@ -1,7 +1,8 @@
 """NN crop stage — the torch-FREE runtime (specs/08_nn_crop.md).
 
-A trained model replaces the analytical content crop (`detect_content_crop`) with
-a per-edge prediction learned from the hand-drawn crops. For each of the four
+A trained model finds the content crop (the analytical crop it replaced was
+removed 2026-12-04) with a per-edge prediction learned from the hand-drawn
+crops. For each of the four
 frame edges it reads a 1-D PROFILE — statistics of every scan line, from the frame
 edge inward — and a small dilated 1-D CNN turns it into a probability
 distribution over where the content starts. The crop margin is a QUANTILE of that
@@ -20,7 +21,8 @@ of the short side whatever the export width, and margins come back as fractions.
 
 Where models live: a model is a FOLDER (model.json + weights.npz). Adopted ones sit
 beside the crop stage presets, presets/stages/crop/<name>/, and a crop stage preset
-selects one with its `CROP_NN_MODEL` constant (tuning.py; "" = analytical crop).
+selects one with its `CROP_NN_MODEL` constant (tuning.py; "" = no crop model:
+such a roll fails).
 """
 
 import json
@@ -60,6 +62,15 @@ _I_HUE03 = len(DMAX_T) + len(DMINP_T) + len(LREL_T) + 2
 _I_DMAX01 = 5
 _I_LREL12 = len(DMAX_T) + len(DMINP_T) + 2
 
+# MONO models (model.json "mono": true; trainer knob `mono`) read every frame in
+# GREY: the profiles are taken on the frame's channel mean against the base's
+# channel mean (edge_profiles(..., mono=True)), identically at training and at
+# run time. The hue rows are then constant and max-channel = min-channel density,
+# so a colour frame looks exactly like a black & white one does — the network
+# crops from density / leak / holder / shadow alone, and B&W rolls are in its
+# input distribution. (A colour model reads a B&W roll's grey base hue as
+# "rebate everywhere", and its max/min-channel density cues shift with colour.)
+
 STAGE_DIR = Path(__file__).resolve().parent / "presets" / "stages" / "crop"
 CALIB_DIR = Path(__file__).resolve().parent / "tests" / "calibrations"
 META_FILE = "model.json"
@@ -87,9 +98,10 @@ TRAIN_DEFAULTS = {
     "jitter_views": 2,
     "wide_guard": 1,
     "wide_guard_min_p": 0.05,
+    "mono": 0,                  # 1 = reads frames in grey (B&W-capable model)
     "seed": 0,
     "device": "auto",
-    "model": "",                # evaluate: the model to score ("" = analytical)
+    "model": "",                # evaluate: the model to score ("" = the baseline)
 }
 METHOD_KEYS = {
     "train": [k for k in TRAIN_DEFAULTS if k != "model"],
@@ -117,20 +129,23 @@ METHOD_DOCS = {
     "train": (
         "TRAIN the crop network on your hand-drawn crops. Tick 'cross-validate' "
         "for the honest test: one model per roll, trained WITHOUT that roll and "
-        "scored on it against the base preset's analytical crop → the ADOPT / "
-        "DON'T verdict. Tick 'cv final fit' to also train the model you can adopt "
+        "scored on it against the base preset's own crop (its model, or no "
+        "crop where it names none) → the ADOPT / DON'T verdict (a mono "
+        "model: on the B&W rolls). Tick 'cv final fit' to also train the model you "
+        "can adopt "
         "(on ALL rolls), written to the session's model/ folder. Without "
         "cross-validation the scores are in-sample and flattering."),
     "evaluate": (
         "SCORE an existing crop model without training ('model' = a name under "
         "presets/stages/crop/, a model folder, or a calibration session). Main "
         "use: a NEW roll the model never saw. Leave 'model' empty to score the "
-        "base preset's analytical crop alone (the baseline). Needs no torch."),
+        "base preset's own crop alone (the baseline). Needs no torch."),
 }
 
 KNOB_DOCS = {
     "base_preset": "Preset whose vignette + film base the profiles are measured "
-                   "on, and whose analytical crop is the baseline. Empty = "
+                   "on, and whose own crop (its model, or no crop) is "
+                   "the baseline. Empty = "
                    "'default' (or $NEGA_PRESET) — NOT presets/active.txt.",
     "epochs": "Passes over the training edges. More fits the training rolls "
               "better but can memorize them — judge by the cross-validated score.",
@@ -151,21 +166,27 @@ KNOB_DOCS = {
     "jitter_views": "Extra copies of every training frame with the film base "
                     "perturbed ±0.03 D per channel — the crop line doesn't move "
                     "when the base estimate is slightly off. 0 = off.",
-    "wide_guard": "1 = when the analytical crop's WIDE-rebate tier trims an edge "
-                  "deeper than the network (a deliberately scanned half-frame "
-                  "rebate — one example in 150 frames, too rare to learn), keep "
-                  "the analytical margin there IF the network supports it (see "
-                  "wide_guard_min_p). 0 = network only.",
-    "wide_guard_min_p": "The wide-rebate guard only takes the analytical margin "
-                        "when the network gives at least this much probability to "
-                        "the content starting at or past that line. A real wide "
-                        "rebate leaves a mode there (0.53 on the held-out "
-                        "example); the analytical tier's false alarm on smooth "
-                        "base-like scene gets ~0.0001.",
+    "wide_guard": "1 = the model's own WIDE-rebate check (crop_nn.wide_rebate): "
+                  "a deliberately scanned half-frame rebate — one example in 150 "
+                  "frames, too rare to learn — is found as a solid base-coloured "
+                  "band past the holder, and its end becomes the crop line IF the "
+                  "network supports it (see wide_guard_min_p). Colour models only. "
+                  "0 = network only.",
+    "wide_guard_min_p": "The wide-rebate check only moves the line to the band's "
+                        "end when the network gives at least this much "
+                        "probability to the content starting at or past it. A "
+                        "real wide rebate leaves a mode there (0.53 on the "
+                        "held-out example).",
+    "mono": "1 = a MONO model: it reads every frame in grey (the channel mean, "
+            "against the film base's channel mean), in training and at run "
+            "time, so it crops from density / leak / holder / shadow alone. "
+            "Such a model also crops BLACK & WHITE rolls (B&W rolls then join "
+            "its training data); a colour model (0) reads a B&W roll's grey "
+            "base as 'rebate everywhere', so B&W runs never use it.",
     "seed": "Random seed (initialization, batches).",
     "device": "auto (GPU if available) / cuda / cpu. Inference is always numpy.",
     "model": "evaluate: the model to score — a name under presets/stages/crop/, "
-             "a model folder, or a calibration session. Empty = the analytical "
+             "a model folder, or a calibration session. Empty = the baseline "
              "crop alone.",
 }
 
@@ -184,8 +205,9 @@ TOLERANCE_DOCS = {
 TOGGLE_DOCS = {
     "cross_validate": "Leave-one-roll-out: train one model per roll WITHOUT that "
                       "roll and score it there — the honest unseen-roll numbers "
-                      "and the ADOPT / DON'T verdict (better than the analytical "
-                      "crop on ≥¾ of the rolls and in total). Needs ≥2 rolls.",
+                      "and the ADOPT / DON'T verdict (better than the baseline "
+                      "crop on ≥¾ of the rolls and in total; a mono model: on the "
+                      "B&W rolls). Needs ≥2 rolls.",
     "cv_final_fit": "After the folds, also train the final model on ALL rolls and "
                     "write it to the session's model/ folder (Results → Adopt as "
                     "stage preset… installs it). Off = verdict only.",
@@ -261,12 +283,18 @@ def edge_depths(hc, wc):
     return (dl, dt, dl, dt)
 
 
-def edge_profiles(lin, dmin):
+def edge_profiles(lin, dmin, mono=False):
     """The four edge profiles of a frame: `lin` = the vignette-corrected linear
     buffer (any resolution), `dmin` = the frame's film base. Returns
     (profiles, (hc, wc)) — profiles[e] is (N_PROFILE, L_e) float32, bin 0 at the
-    frame edge — and the canonical frame size the bins index."""
+    frame edge — and the canonical frame size the bins index. mono=True: on the
+    frame's channel mean against the base's channel mean (a MONO model's input;
+    the area resample is linear, so greying after it is the same as before)."""
     can = canonical(lin)
+    if mono:
+        can = np.repeat(can.mean(axis=2, keepdims=True), 3, axis=2)
+        dmin = np.full(3, float(np.mean(np.asarray(dmin, np.float64)[:3])),
+                       np.float32)
     hc, wc = can.shape[:2]
     dens, lrel, hue, base_hue = _pixel_maps(can, dmin)
     col_ref = float(np.median(lrel.mean(axis=0)[wc // 4: 3 * wc // 4]))
@@ -281,7 +309,7 @@ def edge_profiles(lin, dmin):
         cen = _line_feats(dd[:, a:b], ll[:, a:b], hh[:, a:b])
         ref = col_ref if e in (0, 2) else row_ref
         shadow = full[_I_LREL_MEAN] - ref                     # holder-shadow cue
-        # band statistics from the edge to each depth (the analytical crop's
+        # band statistics from the edge to each depth (the old analytical crop's
         # wide-rebate guard in learnable form: is everything up to here base?)
         cs = np.cumsum(rgb.sum(axis=1, dtype=np.float64), axis=0)
         chroma = cs / np.maximum(cs.sum(axis=1, keepdims=True), _THR)
@@ -409,6 +437,7 @@ class CropModel:
         self.path = Path(path) if path else None
         self.arch = meta["arch"]
         self.members = int(meta["members"])
+        self.mono = bool(meta.get("mono", False))
         self.mu = np.asarray(weights["mu"], dtype=np.float32)[:, None]
         self.sd = np.asarray(weights["sd"], dtype=np.float32)[:, None]
 
@@ -445,79 +474,163 @@ class CropModel:
             out.append(np.mean(ps, axis=0))
         return out
 
-    def decide(self, dists, canon, dims_hw, analytical=None, wide_floor=None,
-               quantile=None):
-        border, info = decide(dists, canon, dims_hw, analytical, wide_floor,
-                              self.quantile if quantile is None else quantile,
-                              float(self.meta.get("wide_guard_min_p", 0.05)))
-        info["model"] = self.name
+    def prepare(self, lin, dmin):
+        """A frame's crop inputs (frame-parallel): its edge profiles, their
+        distributions, the canonical size and the frame's (h, w) — an item of
+        decide_roll."""
+        profiles, canon = edge_profiles(lin, dmin, mono=self.mono)
+        return {"dists": self.distributions(profiles), "profiles": profiles,
+                "canon": canon, "dims_hw": tuple(lin.shape[:2])}
+
+    def decide_roll(self, items, quantile=None):
+        """The crops of a ROLL's frames from their prepare() items (see the
+        module-level decide_roll). -> [(border or None, info)]."""
+        out = decide_roll(items, self.quantile if quantile is None else quantile,
+                          float(self.meta.get("wide_guard_min_p", 0.05)),
+                          use_wide=bool(self.meta.get("wide_guard", True))
+                          and not self.mono)
+        for _b, info in out:
+            info["model"] = self.name
+        return out
+
+    def predict(self, lin, dmin, quantile=None):
+        """The crop of ONE frame (a roll of one: no roll guards) -> (border,
+        info); raises on a degenerate prediction."""
+        border, info = self.decide_roll([self.prepare(lin, dmin)], quantile)[0]
+        if border is None:
+            raise ValueError(info.get("error", "no NN crop"))
         return border, info
 
-    def predict(self, lin, dmin, analytical=None, wide_floor=None, quantile=None):
-        """The crop of one frame: (left, top, right, bottom) px margins in `lin`'s
-        resolution, plus an info dict for the session files (see decide())."""
-        profiles, canon = edge_profiles(lin, dmin)
-        if not self.meta.get("wide_guard", True):
-            wide_floor = None
-        return self.decide(self.distributions(profiles), canon, lin.shape[:2],
-                           analytical, wide_floor, quantile)
+
+# --- the crop model's own guards (no analytical crop involved) ---------------------
+#
+# WIDE REBATE (a deliberately scanned half-frame of film base — 1 example in 150
+# frames, too rare to learn): a small dedicated check on the edge profile itself.
+# From the edge: skip the holder (lines mostly darker than the holder level), allow
+# its shadow (<= WIDE_PENUMBRA_FRAC), then a run of SOLID base-coloured lines (the
+# profile's hue-gated rebate fraction >= WIDE_LINE_FRAC) that ENDS between
+# WIDE_MIN_FRAC and WIDE_MAX_FRAC with the band's mean colour on the base's
+# (WIDE_BAND_HUE_TOL). Colour only (a mono profile carries no hue). On the colour GT
+# it fires exactly on 2511-12-1 DSC_0002 (left 0.470 = the user's crop), nowhere
+# else; a looser line fraction (0.6) already adds a false alarm. The values came
+# from the removed analytical crop's CROP_REBATE_WIDE_LINE_FRAC / _BAND_HUE_TOL /
+# _WIDE_FRAC.
+WIDE_LINE_FRAC = 0.8
+WIDE_BAND_HUE_TOL = 0.0094
+WIDE_MIN_FRAC = 0.08          # deeper than any ordinary holder trim
+WIDE_MAX_FRAC = 0.55
+WIDE_PENUMBRA_FRAC = 0.04     # the holder's shadow before the rebate starts
+WIDE_PAD_FRAC = 0.005         # inward pad past the band (the old analytical crop's)
+WIDE_SUPPORT_TOL = 0.01       # NN support counted from 1% before the band's end
+_I_REBATE = len(DMAX_T) + len(DMINP_T) + len(LREL_T) + len(HUE_T)
+_I_BAND_HUE = 2 * N_LINE + 1
+
+# ROLL GUARD: the same holder frames every frame of a roll, so an edge the network
+# cuts more than DEEP_TRIM_GUARD (frac of the dimension) deeper than the roll's
+# MEDIAN margin for that edge takes the median. On the GT it fires on exactly the
+# 7 dense-sky top edges of B&W roll 2308-10-1 a mono model ate (13-44%; held out
+# 2.35 -> 0.62) and on no colour edge (the wide rebate is exempt). A degenerate
+# frame takes the roll's median crop.
+DEEP_TRIM_GUARD = 0.10
 
 
-WIDE_SUPPORT_TOL = 0.01      # the guard's window: support counted from 1% of the
-                             # dimension before the analytical line, inward
+def wide_rebate(profile, dim_c):
+    """Depth (frac of the dimension, padded) of a deliberately scanned WIDE rebate
+    band at this edge, from its profile (N_PROFILE, L), or None — see above."""
+    rebate, hold, band = profile[_I_REBATE], profile[_I_LREL12], profile[_I_BAND_HUE]
+    n = profile.shape[1]
+    i = 0
+    while i < n and hold[i] >= 0.5:
+        i += 1
+    k = i
+    while k < n and rebate[k] < WIDE_LINE_FRAC and k - i <= WIDE_PENUMBRA_FRAC * dim_c:
+        k += 1
+    if k >= n or rebate[k] < WIDE_LINE_FRAC:
+        return None
+    j = k
+    while j < n and rebate[j] >= WIDE_LINE_FRAC:
+        j += 1
+    if j >= n:
+        return None                       # no end inside the profile: not a band
+    d = j / float(dim_c) + WIDE_PAD_FRAC
+    if not (WIDE_MIN_FRAC < d < WIDE_MAX_FRAC) or band[j - 1] > WIDE_BAND_HUE_TOL:
+        return None
+    return d
 
 
-def decide(dists, canon, dims_hw, analytical=None, wide_floor=None, quantile=5 / 6,
-           wide_min_p=0.05):
-    """Edge distributions -> the crop: (left, top, right, bottom) px margins for a
-    frame of dims_hw = (h, w) px, + info. Shared by production (CropModel.predict)
-    and the trainer's scoring, so held-out numbers are production's numbers.
+def decide_roll(items, quantile=5 / 6, wide_min_p=0.05, use_wide=True):
+    """The crops of a roll's frames. items = [{"dists", "profiles", "canon",
+    "dims_hw"}] (CropModel.prepare). -> [(border (l, t, r, b) px or None, info)].
+    Shared by production and the trainer's scoring, so held-out numbers are
+    production's numbers.
 
-    Each margin is the `quantile` of its edge's distribution (crop_nn module doc).
-
-    Wide-rebate guard (specs/08 "Wide rebate"): analytical / wide_floor = the
-    analytical crop of the same frame and the frac above which an analytical
-    margin can only come from its WIDE-rebate tier (BORDER_MAX_FRAC caps the
-    ordinary trim). A deliberately scanned half-frame rebate is too rare in the
-    training data to trust the model's quantile with, so such an edge takes the
-    analytical margin when it is deeper — but only if the network SUPPORTS it:
-    at least `wide_min_p` of its probability lies at or past that line (less
-    WIDE_SUPPORT_TOL). A real wide rebate leaves a mode there (DSC_0002 held out:
-    0.53); the analytical tier's false positive on smooth base-like scene doesn't
-    (2511-12-1 DSC_0033: 0.0001 — a 7.6% over-trim otherwise).
-
-    A degenerate prediction (the content collapsed) falls back to the analytical
-    crop."""
-    h, w = dims_hw
-    hc, wc = canon
-    dims_c, dims = (wc, hc, wc, hc), (w, h, w, h)
+    Per edge: the `quantile` of its distribution (module doc); then, with
+    `use_wide`, a WIDE rebate (wide_rebate) deeper than that, when the network
+    SUPPORTS it (>= wide_min_p of its probability at or past the band's end, less
+    WIDE_SUPPORT_TOL — a real band leaves a mode there); then the ROLL GUARD (an
+    edge cut > DEEP_TRIM_GUARD deeper than the roll's median takes the median;
+    wide-rebate edges are exempt and kept out of the median). A degenerate frame
+    (the content collapsed) takes the roll's median crop; with nothing to fall back
+    on its border is None and info["error"] says why."""
     q = float(quantile)
-    border, fracs, spread, used = [], [], [], []
-    for e, p in enumerate(dists):
-        frac = quantile_bin(p, q) / dims_c[e]
-        lo, hi = quantile_bin(p, 0.1) / dims_c[e], quantile_bin(p, 0.9) / dims_c[e]
-        src = "nn"
-        if analytical is not None and wide_floor is not None:
-            a = analytical[e] / float(dims[e])
-            if a > wide_floor and a > frac:
-                start = max(0, int((a - WIDE_SUPPORT_TOL) * dims_c[e]))
-                support = float(np.sum(p[start:]))
-                if support >= wide_min_p:
-                    frac, src = a, "analytical (wide rebate)"
-                else:
-                    src = f"nn (analytical wide trim {a:.3f} unsupported, p={support:.4f})"
-        fracs.append(frac)
-        spread.append(hi - lo)
-        used.append(src)
-        border.append(int(round(frac * dims[e])))
-    info = {"quantile": q, "margins": [round(v, 5) for v in fracs],
-            "spread_p10_p90": [round(v, 5) for v in spread], "source": used}
-    if border[0] + border[2] > 0.8 * w or border[1] + border[3] > 0.8 * h:
-        if analytical is None:
-            raise ValueError(f"degenerate NN crop {border}")
-        info["fallback"] = f"degenerate NN crop {border}; analytical kept"
-        return tuple(int(v) for v in analytical), info
-    return tuple(border), info
+    rows = []
+    for it in items:
+        hc, wc = it["canon"]
+        dims_c = (wc, hc, wc, hc)
+        fr, spread, src, wide = [], [], [], []
+        for e, p in enumerate(it["dists"]):
+            frac = quantile_bin(p, q) / dims_c[e]
+            spread.append(quantile_bin(p, 0.9) / dims_c[e]
+                          - quantile_bin(p, 0.1) / dims_c[e])
+            s_, w_ = "nn", False
+            if use_wide:
+                d = wide_rebate(it["profiles"][e], dims_c[e])
+                if d is not None and d > frac:
+                    start = max(0, int((d - WIDE_PAD_FRAC - WIDE_SUPPORT_TOL)
+                                       * dims_c[e]))
+                    support = float(np.sum(p[start:]))
+                    if support >= wide_min_p:
+                        frac, s_, w_ = d, "wide rebate", True
+                    else:
+                        s_ = f"nn (wide rebate {d:.3f} unsupported, p={support:.4f})"
+                elif d is not None and frac <= d + DEEP_TRIM_GUARD:
+                    # the network already cuts at the band (a model that saw such
+                    # a rebate): keep its line, and exempt it from the roll guard
+                    s_, w_ = "nn (wide rebate)", True
+            fr.append(frac)
+            src.append(s_)
+            wide.append(w_)
+        rows.append({"fracs": fr, "spread": spread, "source": src, "wide": wide})
+    # the roll's median margin per edge (wide-rebate edges left out)
+    med = []
+    for e in range(4):
+        vals = [r["fracs"][e] for r in rows if not r["wide"][e]]
+        med.append(float(np.median(vals)) if vals else None)
+    out = []
+    for it, r in zip(items, rows):
+        h, w = it["dims_hw"]
+        dims = (w, h, w, h)
+        for e in range(4):
+            if (not r["wide"][e] and med[e] is not None
+                    and r["fracs"][e] > med[e] + DEEP_TRIM_GUARD):
+                r["source"][e] = (f"guard: roll median (NN cut "
+                                  f"{r['fracs'][e] - med[e]:.3f} deeper)")
+                r["fracs"][e] = med[e]
+        border = [int(round(f * dims[e])) for e, f in enumerate(r["fracs"])]
+        info = {"quantile": q, "margins": [round(v, 5) for v in r["fracs"]],
+                "spread_p10_p90": [round(v, 5) for v in r["spread"]],
+                "source": r["source"]}
+        if border[0] + border[2] > 0.8 * w or border[1] + border[3] > 0.8 * h:
+            mb = ([int(round(med[e] * dims[e])) for e in range(4)]
+                  if None not in med else None)
+            if mb is None or mb[0] + mb[2] > 0.8 * w or mb[1] + mb[3] > 0.8 * h:
+                info["error"] = f"degenerate NN crop {border} (no roll median to use)"
+                out.append((None, info))
+                continue
+            info["fallback"] = f"degenerate NN crop {border}; the roll's median crop"
+            border = mb
+        out.append((tuple(border), info))
+    return out
 
 
 _CACHE = {}

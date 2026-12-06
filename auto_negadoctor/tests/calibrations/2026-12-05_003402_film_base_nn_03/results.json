@@ -1,0 +1,326 @@
+{
+  "method_desc": "evaluate(nn_base_01Dec2026, base=default_nn_base_nn_crop_bw_mono04Dec_and_nn_direct_inversion)",
+  "prep_seconds": 139.31,
+  "prep_seconds_by_roll": {
+    "2209-3": 8.31,
+    "2305-1": 13.66,
+    "2306-07-1": 9.3,
+    "2308-10-1": 10.29,
+    "2404-06-1": 13.88,
+    "2406-07-1": 13.76,
+    "2410-1": 13.33,
+    "2506-1": 14.68,
+    "2510-11-1": 15.22,
+    "2511-12-1": 13.65,
+    "2512-2601-1": 13.24
+  },
+  "trial_count": 0,
+  "objective_initial": 0.0,
+  "objective_final": 0.0,
+  "trace": {
+    "method": "film_base_nn_evaluate",
+    "trials": 0,
+    "improvements": []
+  },
+  "aggregate": {
+    "n_rolls": 8,
+    "wrong_rolls": 0,
+    "base_wrong_rolls": 0,
+    "new_wrong_rolls": 0,
+    "objective": 0.0,
+    "base_objective": 0.0,
+    "median_error_d": 0.0037999999999999996,
+    "base_median_error_d": 0.0037999999999999996,
+    "max_error_d": 0.0182,
+    "base_max_error_d": 0.0182,
+    "base_tol_d": 0.02,
+    "scored": "evaluate"
+  },
+  "per_roll": {
+    "2305-1": {
+      "n": 1,
+      "error_d": 0.0018,
+      "right": true,
+      "base_error_d": 0.0018,
+      "approved": "DSC_0001",
+      "approved_source": "approved_auto"
+    },
+    "2404-06-1": {
+      "n": 1,
+      "error_d": 0.0034,
+      "right": true,
+      "base_error_d": 0.0034,
+      "approved": "DSC_0001",
+      "approved_source": "approved_auto"
+    },
+    "2406-07-1": {
+      "n": 1,
+      "error_d": 0.0066,
+      "right": true,
+      "base_error_d": 0.0066,
+      "approved": "DSC_0001",
+      "approved_source": "override"
+    },
+    "2410-1": {
+      "n": 1,
+      "error_d": 0.0014,
+      "right": true,
+      "base_error_d": 0.0014,
+      "approved": "DSC_0001",
+      "approved_source": "override"
+    },
+    "2506-1": {
+      "n": 1,
+      "error_d": 0.0031,
+      "right": true,
+      "base_error_d": 0.0031,
+      "approved": "DSC_0002",
+      "approved_source": "approved_auto"
+    },
+    "2510-11-1": {
+      "n": 1,
+      "error_d": 0.0182,
+      "right": true,
+      "base_error_d": 0.0182,
+      "approved": "DSC_0002",
+      "approved_source": "override"
+    },
+    "2511-12-1": {
+      "n": 1,
+      "error_d": 0.0042,
+      "right": true,
+      "base_error_d": 0.0042,
+      "approved": "DSC_0002",
+      "approved_source": "approved_auto"
+    },
+    "2512-2601-1": {
+      "n": 1,
+      "error_d": 0.0043,
+      "right": true,
+      "base_error_d": 0.0043,
+      "approved": "DSC_0001",
+      "approved_source": "approved_auto"
+    }
+  },
+  "per_frame": [
+    {
+      "roll": "2305-1",
+      "stem": "DSC_0001",
+      "gt_source": "approved_auto",
+      "gt_value": "re-measured",
+      "analytical_stem": "DSC_0001",
+      "base_error_d": 0.0018,
+      "base_right": true,
+      "gt_norm": [
+        26.162,
+        14.5342,
+        10.8489
+      ],
+      "analytical_norm": [
+        26.1458,
+        14.4726,
+        10.8398
+      ],
+      "error_d": 0.0018,
+      "right": true,
+      "nn_norm": [
+        26.1458,
+        14.4726,
+        10.8398
+      ],
+      "mass": 0.601
+    },
+    {
+      "roll": "2404-06-1",
+      "stem": "DSC_0001",
+      "gt_source": "approved_auto",
+      "gt_value": "re-measured",
+      "analytical_stem": "DSC_0001",
+      "base_error_d": 0.0034,
+      "base_right": true,
+      "gt_norm": [
+        26.718,
+        15.0635,
+        8.6933
+      ],
+      "analytical_norm": [
+        26.5124,
+        15.01,
+        8.6494
+      ],
+      "error_d": 0.0034,
+      "right": true,
+      "nn_norm": [
+        26.5124,
+        15.01,
+        8.6494
+      ],
+      "mass": 0.594
+    },
+    {
+      "roll": "2406-07-1",
+      "stem": "DSC_0001",
+      "gt_source": "override",
+      "gt_value": "re-measured",
+      "analytical_stem": "DSC_0001",
+      "base_error_d": 0.0066,
+      "base_right": true,
+      "gt_norm": [
+        27.7424,
+        15.2915,
+        9.1687
+      ],
+      "analytical_norm": [
+        28.1365,
+        15.4143,
+        9.3095
+      ],
+      "error_d": 0.0066,
+      "right": true,
+      "nn_norm": [
+        28.1365,
+        15.4143,
+        9.3095
+      ],
+      "mass": 0.664
+    },
+    {
+      "roll": "2410-1",
+      "stem": "DSC_0001",
+      "gt_source": "override",
+      "gt_value": "re-measured",
+      "analytical_stem": "DSC_0001",
+      "base_error_d": 0.0014,
+      "base_right": true,
+      "gt_norm": [
+        26.8512,
+        15.3046,
+        8.9421
+      ],
+      "analytical_norm": [
+        26.8679,
+        15.3183,
+        8.9127
+      ],
+      "error_d": 0.0014,
+      "right": true,
+      "nn_norm": [
+        26.8679,
+        15.3183,
+        8.9127
+      ],
+      "mass": 0.374
+    },
+    {
+      "roll": "2506-1",
+      "stem": "DSC_0002",
+      "gt_source": "approved_auto",
+      "gt_value": "re-measured",
+      "analytical_stem": "DSC_0002",
+      "base_error_d": 0.0031,
+      "base_right": true,
+      "gt_norm": [
+        101.7272,
+        57.7018,
+        30.5733
+      ],
+      "analytical_norm": [
+        100.9967,
+        57.65,
+        30.4541
+      ],
+      "error_d": 0.0031,
+      "right": true,
+      "nn_norm": [
+        100.9967,
+        57.65,
+        30.4541
+      ],
+      "mass": 0.631
+    },
+    {
+      "roll": "2510-11-1",
+      "stem": "DSC_0002",
+      "gt_source": "override",
+      "gt_value": "re-measured",
+      "analytical_stem": "DSC_0039",
+      "base_error_d": 0.0182,
+      "base_right": true,
+      "gt_norm": [
+        85.1443,
+        47.1774,
+        25.9636
+      ],
+      "analytical_norm": [
+        85.3564,
+        47.1786,
+        27.0718
+      ],
+      "error_d": 0.0182,
+      "right": true,
+      "nn_norm": [
+        85.3564,
+        47.1786,
+        27.0718
+      ],
+      "mass": 0.648
+    },
+    {
+      "roll": "2511-12-1",
+      "stem": "DSC_0002",
+      "gt_source": "approved_auto",
+      "gt_value": "re-measured",
+      "analytical_stem": "DSC_0002",
+      "base_error_d": 0.0042,
+      "base_right": true,
+      "gt_norm": [
+        86.6121,
+        48.1799,
+        26.5356
+      ],
+      "analytical_norm": [
+        86.6893,
+        48.6471,
+        26.6106
+      ],
+      "error_d": 0.0042,
+      "right": true,
+      "nn_norm": [
+        86.6893,
+        48.6471,
+        26.6106
+      ],
+      "mass": 0.881
+    },
+    {
+      "roll": "2512-2601-1",
+      "stem": "DSC_0001",
+      "gt_source": "approved_auto",
+      "gt_value": "re-measured",
+      "analytical_stem": "DSC_0021",
+      "base_error_d": 0.0043,
+      "base_right": true,
+      "gt_norm": [
+        94.7875,
+        44.7953,
+        27.7764
+      ],
+      "analytical_norm": [
+        93.8432,
+        44.5964,
+        27.7999
+      ],
+      "error_d": 0.0043,
+      "right": true,
+      "nn_norm": [
+        93.8432,
+        44.5964,
+        27.7999
+      ],
+      "mass": 0.642
+    }
+  ],
+  "verdict": null,
+  "film_base_nn": {},
+  "wall_seconds": 139.73
+}

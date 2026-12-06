@@ -1,0 +1,42 @@
+{
+  "stem": "2209-3-0001",
+  "patch_corrections": {},
+  "print_overrides": {
+    "D_max": {
+      "applied": 1.9131874999999998,
+      "corrected": 2.24
+    },
+    "black": {
+      "applied": -0.08651119107000194,
+      "corrected": -0.0735
+    },
+    "exposure": {
+      "applied": 1.3158528426465907,
+      "corrected": 1.3955418181397439
+    },
+    "gamma": {
+      "applied": 4.77,
+      "corrected": 4.78
+    },
+    "soft_clip": {
+      "applied": 0.75,
+      "corrected": 0.76
+    }
+  },
+  "wb_overrides": {},
+  "patch_notes": {},
+  "crop_correction": {
+    "auto_border": [
+      0.05655655655655656,
+      0.05763473053892216,
+      0.07207207207207207,
+      0.0688622754491018
+    ],
+    "corrected": [
+      0.05555555555555555,
+      0.0688622754491018,
+      0.8743743743743744,
+      0.8637724550898204
+    ]
+  }
+}

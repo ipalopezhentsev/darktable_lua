@@ -1,0 +1,59 @@
+{
+  "_meta": {
+    "stage": "vignette",
+    "session": "2026-12-05_002333_vignette_06",
+    "created": "2026-12-05T00:17:41",
+    "rolls": [
+      "2209-3",
+      "2305-1",
+      "2306-07-1",
+      "2308-10-1",
+      "2404-06-1",
+      "2406-07-1",
+      "2410-1",
+      "2506-1",
+      "2510-11-1",
+      "2511-12-1",
+      "2512-2601-1"
+    ],
+    "objective": {
+      "initial": 1000000.01045,
+      "final": 0.0099
+    },
+    "fitted": [
+      "BORDER_DARK_THR",
+      "BORDER_MAX_FRAC",
+      "BORDER_PAD_FRAC",
+      "VIG_BINS",
+      "VIG_DOWNSAMPLE_FRAC",
+      "VIG_INSET_FRAC",
+      "VIG_MIN_BIN_SAMPLES",
+      "VIG_MIN_STRENGTH",
+      "VIG_PEAK_CENTER_FRAC",
+      "VIG_PROFILE_PCT",
+      "VIG_TAIL_CUT_REL",
+      "VIG_TAIL_JUMP_MAX"
+    ],
+    "comment": "Retrain the NN pipeline on every ground-truth roll: vignette check (re-fit only if a roll is rejected) -> NN film base -> NN crop -> the B&W rolls' mono crop (skipped without B&W crop ground truth) -> direct NN inversion (+ its B&W prior), each step on the preset the step before produced, adopted when it wins its held-out verdict. \u2014 retrain chain 05Dec2026, step 1 (vignette) on default_nn_base_nn_crop_bw_mono04Dec_and_nn_direct_inversion: re-fit",
+    "base_preset": "default_nn_base_nn_crop_bw_mono04Dec_and_nn_direct_inversion",
+    "upstream": {}
+  },
+  "holder_mask": {
+    "BORDER_DARK_THR": 0.02,
+    "BORDER_PAD_FRAC": 0.004,
+    "BORDER_MAX_FRAC": 0.08
+  },
+  "envelope": {
+    "VIG_DOWNSAMPLE_FRAC": 0.003625,
+    "VIG_INSET_FRAC": 0.005625,
+    "VIG_BINS": 18,
+    "VIG_PROFILE_PCT": 98.77734375,
+    "VIG_MIN_BIN_SAMPLES": 25
+  },
+  "profile": {
+    "VIG_MIN_STRENGTH": 0.02,
+    "VIG_PEAK_CENTER_FRAC": 0.15,
+    "VIG_TAIL_CUT_REL": 0.97,
+    "VIG_TAIL_JUMP_MAX": 1.5
+  }
+}

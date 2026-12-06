@@ -23,6 +23,7 @@ Run: uv run python tests/test_add_gt_roll.py
 """
 import json
 import os
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -248,6 +249,34 @@ def test_manager_gt_tab(tmp):
         check("its check summary shown",
               "ROLL 2603-1" in ui.gt_detail.toPlainText()
               and "ground truth for" in ui.gt_detail.toPlainText())
+        text = ui.gt_detail.toPlainText()
+        check("the picked session described above it (saved / reviewed / preset)",
+              text.startswith("Session gt_b") and "reviewed:" in text
+              and "preset:" in text and "newest:" in text, text[:300])
+        ui.gt_session_cb.setCurrentIndex(0)
+        text = ui.gt_detail.toPlainText()
+        check("picking another session describes THAT one",
+              text.startswith("Session gt_a") and "ROLL 2603-1" in text, text[:300])
+        ui.gt_session_cb.setCurrentIndex(1)
+
+        print("  a session saved meanwhile shows up by itself:")
+        shutil.copytree(Path(roll_dir) / "gt_b", Path(roll_dir) / "gt_c")
+        ui.nb.setCurrentWidget(ui._gt_tab)
+        ui._gt_polled = 0.0
+        ui._poll_gt_folders()
+        sessions = [Path(ui.gt_session_cb.itemData(i)).name
+                    for i in range(ui.gt_session_cb.count())]
+        check("the new session is listed, the picked one kept",
+              sessions == ["gt_a", "gt_b", "gt_c"]
+              and Path(ui.gt_session_cb.currentData()).name == "gt_b", sessions)
+        shutil.rmtree(Path(roll_dir) / "gt_c")
+        ui._gt_polled = 0.0
+        ui._poll_gt_folders()
+        check("and goes again when deleted", ui.gt_session_cb.count() == 2)
+        ui._gt_polled = 0.0
+        sig = ui._gt_sig
+        ui._poll_gt_folders()
+        check("no change -> no re-list", ui._gt_sig == sig)
         ui._open_gt()
         check("Open in debug UI launches the debug UI on that session",
               len(launched) == 1 and launched[0][1] == "-u"
@@ -322,8 +351,7 @@ def test_debug_ui_command(tmp):
         for p in paths))
     (sess / "source_paths.txt").write_text("".join(
         f"{Path(p).stem}|E:\\scans\\2604-05-2\\setup/{Path(p).stem}.nef\n" for p in paths))
-    cfg = an.DEFAULT_TUNING._replace(FILM_BASE_NN_MODEL="", CROP_NN_MODEL="",
-                                     INVERSION_NN_MODEL="")
+    cfg = an.DEFAULT_TUNING      # the NN film base + crop + direct inversion
     frames, roll = an.process_roll(paths, an.parse_exif_params(
         str(sess / "exif_params.txt")), cfg=cfg)
     an.write_debug_sessions(frames, roll, str(sess))

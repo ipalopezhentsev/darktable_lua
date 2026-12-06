@@ -533,6 +533,7 @@ class Job:
 # ---------------------------------------------------------------------------
 
 class CalibManagerUI(QtWidgets.QMainWindow):
+    GT_POLL_S = 2.0      # Ground truth tab: folder-change check interval
     def __init__(self, adapter, script_path, configs_dir):
         super().__init__()
         self.adapter = adapter
@@ -639,9 +640,13 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         """[(kind, header label, tooltip)] in pipeline order (= kinds() order):
         the group headers of the config library, the results and the stage
         presets, so each calibration sits under its place in the processing."""
-        # numbered by PRESET STAGE: a kind that isn't a stage itself (a trainer
-        # such as crop_nn / inversion_nn) gets the number of the stage before it
-        # plus a letter, so "3. crop" / "3a. crop_nn" read as one pipeline place
+        # numbered by PRESET STAGE: a trainer gets its `trainer_stage`'s number
+        # (the stage's own kind, if any, keeps the plain number and the trainer a
+        # letter: "4. inversion" / "4b. inversion_nn_direct"); a kind of no stage
+        # (e.g. inversion_nn) gets the number of the kind before it plus a letter.
+        # A RETIRED kind (`adapter.retired_kinds`) gets an unnumbered group at the
+        # end so its old configs / sessions stay visible as history.
+        all_groups = kinds is None
         kinds = list(kinds or self.kinds)
         # a PIPELINE kind (runs several stages' sessions) gets a group of its own,
         # unnumbered, above the stages
@@ -654,16 +659,22 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         stages = getattr(self.schema, "GROUPS", {}) or {}
         if not any(k in stages for k in kinds):
             stages = kinds          # kinds aren't preset stages: plain 1, 2, 3…
-        n, sub = 0, 0
+        tstage = getattr(self.adapter, "trainer_stage", {}) or {}
+        n, sub, cur = 0, 0, None
         for k in kinds:
-            if k in stages or n == 0:
-                n, sub = n + 1, 0
+            st = k if k in stages else tstage.get(k)
+            if n == 0 or (st is not None and st != cur):
+                n, sub, cur = n + 1, 0, st
                 num = f"{n}"
             else:
                 sub += 1
                 num = f"{n}{chr(ord('a') + sub - 1)}"
             note = self.stage_notes.get(k, "")
             out.append((k, f"{num}. {k}" + (f"  —  {note}" if note else ""), note))
+        if all_groups:
+            for k, note in (getattr(self.adapter, "retired_kinds", {}) or {}).items():
+                if k not in kinds:
+                    out.append((k, f"✕ {k}  —  retired: {note}", note))
         return out
 
     def _preset_names(self):
@@ -1298,6 +1309,16 @@ class CalibManagerUI(QtWidgets.QMainWindow):
 
     def _load_config_into_editor(self, cfg, path=None):
         fit = cfg.get("fit", {}) or {}
+        kind = cfg.get("kind", self.kinds[0])
+        if kind not in self.kinds:
+            note = (getattr(self.adapter, "retired_kinds", {}) or {}).get(kind)
+            QtWidgets.QMessageBox.information(
+                None, "Config not editable",
+                f"{Path(path).name if path else 'This config'}: kind '{kind}' "
+                + (f"was retired — {note}. Its configs and sessions stay as "
+                   "history; they can't be edited or run." if note
+                   else "is unknown to this calibration."))
+            return
         self.kind_cb.setCurrentText(cfg.get("kind", self.kinds[0]))
         self._on_kind_selected()
         self.method_cb.setCurrentText(
@@ -1632,6 +1653,10 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         except Exception as ex:   # noqa: BLE001
             self._error("Bad config", ex)
             return
+        if cfg.get("kind") not in self.kinds:
+            self._error("Can't run", f"kind '{cfg.get('kind')}' is not a "
+                        "calibration kind (retired or unknown)")
+            return
         self._job_seq += 1
         self._queue_job(Job(self._job_seq, config_path, cfg.get("kind", "?"),
                             (cfg.get("fit") or {}).get("method", "none"),
@@ -1678,6 +1703,7 @@ class CalibManagerUI(QtWidgets.QMainWindow):
     # -- scheduler ---------------------------------------------------------
     def _pump(self):
         self._poll_gt_editors()
+        self._poll_gt_folders()
         # drain each job's stdout queue into its text pane
         for job in list(self.jobs.values()):
             if job.text is None:
@@ -1885,6 +1911,8 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         ll.addWidget(self.gt_tree, 1)
         bar = QtWidgets.QHBoxLayout()
         b = QtWidgets.QPushButton("Refresh")
+        b.setToolTip("Re-list the rolls + sessions. Also happens by itself while this "
+                     "tab is shown, when a roll or session is saved meanwhile.")
         b.clicked.connect(self._refresh_gt)
         bar.addWidget(b)
         bar.addStretch(1)
@@ -1900,7 +1928,10 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         self.gt_session_cb = QtWidgets.QComboBox()
         self.gt_session_cb.setToolTip(
             "Which session folder to open. The newest one is preselected: for what "
-            "it reviewed it wins over the older ones.")
+            "it reviewed it wins over the older ones. The text below describes the "
+            "session picked here.")
+        self.gt_session_cb.currentIndexChanged.connect(
+            lambda _i: self._show_gt_detail())
         row.addWidget(self.gt_session_cb, 1)
         self.gt_open_btn = QtWidgets.QPushButton("Open in debug UI ▸")
         self.gt_open_btn.setToolTip(
@@ -1931,6 +1962,8 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         if not getattr(self, "_gt_supported", False):
             return
         keep = self.gt_tree.selected_iid()
+        keep_session = self.gt_session_cb.currentData()
+        self._gt_sig = self._gt_signature()
         try:
             rolls = self.adapter.gt_rolls() or []
         except Exception as ex:   # noqa: BLE001
@@ -1942,29 +1975,77 @@ class CalibManagerUI(QtWidgets.QMainWindow):
                                for r in rolls])
         if keep and self.gt_tree.exists(keep):
             self.gt_tree.select(keep)
-        self._show_gt_roll()
+        self._show_gt_roll(keep_session=keep_session)
+
+    def _gt_signature(self):
+        try:
+            return (self.adapter.gt_signature()
+                    if hasattr(self.adapter, "gt_signature") else None)
+        except Exception:   # noqa: BLE001 — monitoring must never break the tab
+            return None
+
+    def _poll_gt_folders(self):
+        """While the Ground truth tab is shown, re-list it when the folders
+        changed (adapter.gt_signature) — e.g. a roll or session was saved from
+        darktable's debug UI meanwhile. Checked at most every GT_POLL_S."""
+        if not getattr(self, "_gt_supported", False):
+            return
+        if self.nb.currentWidget() is not self._gt_tab:
+            return
+        now = time.monotonic()
+        if now - getattr(self, "_gt_polled", 0.0) < self.GT_POLL_S:
+            return
+        self._gt_polled = now
+        sig = self._gt_signature()
+        if sig is not None and sig != getattr(self, "_gt_sig", None):
+            self._refresh_gt()
 
     def _selected_gt_roll(self):
         iid = self.gt_tree.selected_iid()
         return getattr(self, "_gt_rolls", {}).get(iid) if iid else None
 
-    def _show_gt_roll(self):
+    def _show_gt_roll(self, keep_session=None):
         r = self._selected_gt_roll()
+        self.gt_session_cb.blockSignals(True)
         self.gt_session_cb.clear()
+        self.gt_session_cb.blockSignals(False)
         if r is None:
             self.gt_title.setText("(select a roll)")
             self.gt_detail.setPlainText("")
             self.gt_open_btn.setEnabled(False)
             return
         self.gt_title.setText(f"Roll {r['id']}")
+        self.gt_session_cb.blockSignals(True)
         for s in r["sessions"]:
             self.gt_session_cb.addItem(
                 f"{s['name']}   [{s['reviewed']}]   {s['frames']} frames", s["dir"])
-        self.gt_session_cb.setCurrentIndex(self.gt_session_cb.count() - 1)  # newest
+        idx = self.gt_session_cb.findData(keep_session) if keep_session else -1
+        # the same session again after a refresh, else the newest
+        self.gt_session_cb.setCurrentIndex(
+            idx if idx >= 0 else self.gt_session_cb.count() - 1)
+        self.gt_session_cb.blockSignals(False)
         self.gt_open_btn.setEnabled(bool(r["sessions"]))
-        self.gt_detail.setPlainText(r["summary"] + (
+        self._show_gt_detail()
+
+    def _show_gt_detail(self):
+        """The picked session's own description (adapter.gt_session_info) above
+        the roll's summary."""
+        r = self._selected_gt_roll()
+        if r is None:
+            return
+        info = None
+        session = self.gt_session_cb.currentData()
+        if session and hasattr(self.adapter, "gt_session_info"):
+            try:
+                info = self.adapter.gt_session_info(session)
+            except Exception as ex:   # noqa: BLE001
+                info = f"(could not read the session: {ex})"
+        text = r["summary"] + (
             "" if r["sessions"] else "\n\n(no session to edit — save one from the "
-            "debug UI: Ground truth → Save as ground-truth roll…)"))
+            "debug UI: Ground truth → Save as ground-truth roll…)")
+        if info:
+            text = f"{info}\n\n── Roll {r['id']} " + "─" * 40 + "\n" + text
+        self.gt_detail.setPlainText(text)
 
     def _open_gt(self):
         r = self._selected_gt_roll()

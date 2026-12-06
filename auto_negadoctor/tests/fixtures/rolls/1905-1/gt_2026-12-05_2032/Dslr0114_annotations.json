@@ -1,0 +1,34 @@
+{
+  "stem": "Dslr0114",
+  "patch_corrections": {},
+  "print_overrides": {
+    "black": {
+      "applied": -0.025461725253232537,
+      "corrected": 0.023
+    },
+    "exposure": {
+      "applied": 1.3291572153486633,
+      "corrected": 1.2791572153486632
+    },
+    "gamma": {
+      "applied": 4.77,
+      "corrected": 4.97
+    }
+  },
+  "wb_overrides": {},
+  "patch_notes": {},
+  "crop_correction": {
+    "auto_border": [
+      0.025525525525525526,
+      0.03293413173652695,
+      0.01701701701701702,
+      0.08532934131736528
+    ],
+    "corrected": [
+      0.005005005005005005,
+      0.0,
+      0.9834834834834835,
+      0.9805389221556886
+    ]
+  }
+}

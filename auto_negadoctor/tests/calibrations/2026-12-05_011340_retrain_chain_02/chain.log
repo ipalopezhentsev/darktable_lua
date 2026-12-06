@@ -1,0 +1,56 @@
+
+######################################################################
+# STEP 3/5  NN crop   (config crop_nn_cv_nn_base, base preset chain_05Dec2026_2_film_base)
+######################################################################
+$ C:\Users\ilyap\AppData\Local\darktable\lua\ilya\auto_negadoctor\tests\run_calibration.py --config C:\Users\ilyap\AppData\Local\darktable\lua\ilya\auto_negadoctor\tests\calibrations\configs\crop_nn_cv_nn_base.json --base-preset chain_05Dec2026_2_film_base --comment Resume of retrain chain 05Dec2026 at the crop step, on chain_05Dec2026_2_film_base (re-fitted vignette for roll 2209-3 + the film-base retrain adopted by the user's decision despite its borderline verdict). Retrain the NN pipeline on every ground-truth roll: vignette check (re-fit only if a roll is rejected) -> NN film base -> NN crop -> the B&W rolls' mono crop (skipped without B&W crop ground truth) -> direct NN inversion (+ its B&W prior), each step on the preset the step before produced, adopted when it wins its held-out verdict. — retrain chain 05Dec2026, step 3 (crop) on chain_05Dec2026_2_film_base
+======================================================================
+CALIBRATION  kind=crop_nn  method=train + cross-validation  rolls=7 (2209-3, 2306-07-1, 2308-10-1, 2506-1, 2510-11-1, 2511-12-1, 2512-2601-1)
+  metric: crop objective of the NN crop vs your hand-drawn crop: over-trim + W*under-trim (frame-area fractions; the crop kind's soft containment), vs the base preset's own crop (its model); with cross-validation every frame is scored by a model that never saw its roll
+======================================================================
+[crop-data] roll 2209-3: cached (2209-3__chain_05Dec2026_2_film_base__089b38e3342f97b6.npz)
+[crop-data] roll 2306-07-1: cached (2306-07-1__chain_05Dec2026_2_film_base__b7f2306a3c8eed91.npz)
+[crop-data] roll 2308-10-1: cached (2308-10-1__chain_05Dec2026_2_film_base__9b0da30f9162d884.npz)
+[crop-data] roll 2506-1: cached (2506-1__chain_05Dec2026_2_film_base__6b0432fe28aca296.npz)
+[crop-data] roll 2510-11-1: 38 hand-cropped frame(s); running vignette + film base under chain_05Dec2026_2_film_base…
+Vignette estimate: strength=0.950 radius=0.125 steepness=0.550 (corner falloff 51.1%, fit residual 0.0054) — darktable lens module manual vignette values
+Film type: colour ({'median_rg': 0.2719, 'threshold': 0.15, 'bw': False})
+Global film base (NN model nn_base_05Dec2026): DSC_0039 rect=[1578, 804, 127, 187] rgb=['0.5654', '0.3119', '0.1794'] factor=0.0066116
+[crop-data] roll 2510-11-1: 38 frame(s) in 36.7s
+[crop-data] roll 2511-12-1: 37 hand-cropped frame(s); running vignette + film base under chain_05Dec2026_2_film_base…
+Vignette estimate: strength=0.450 radius=0.125 steepness=1.000 (corner falloff 47.4%, fit residual 0.0076) — darktable lens module manual vignette values
+Film type: colour ({'median_rg': 0.2794, 'threshold': 0.15, 'bw': False})
+Global film base (NN model nn_base_05Dec2026): DSC_0002 rect=[292, 232, 632, 729] rgb=['0.6699', '0.3750', '0.2059'] factor=0.007716
+[crop-data] roll 2511-12-1: 37 frame(s) in 34.7s
+[crop-data] roll 2512-2601-1: 37 hand-cropped frame(s); running vignette + film base under chain_05Dec2026_2_film_base…
+Vignette estimate: strength=0.925 radius=0.100 steepness=0.575 (corner falloff 51.5%, fit residual 0.0085) — darktable lens module manual vignette values
+Film type: colour ({'median_rg': 0.3475, 'threshold': 0.15, 'bw': False})
+Global film base (NN model nn_base_05Dec2026): DSC_0021 rect=[187, 150, 397, 82] rgb=['0.7239', '0.3432', '0.2145'] factor=0.007716
+[crop-data] roll 2512-2601-1: 37 frame(s) in 36.0s
+[crop-nn] roll 2209-3: B&W — not used (a colour model is never run on B&W; train with mono=1 to include it)
+[crop-nn] roll 2306-07-1: B&W — not used (a colour model is never run on B&W; train with mono=1 to include it)
+[crop-nn] roll 2308-10-1: B&W — not used (a colour model is never run on B&W; train with mono=1 to include it)
+[crop-nn] 150 hand-cropped frames over 4 roll(s); margin = 0.833-quantile (containment weight 5); device cuda
+[crop-nn] fold 1/4: hold out 2506-1 (38 frames), train on 112
+[crop-nn] fold 1: 5 net(s) on 112 frames (448 edges x 3 views) in 238.4s
+[crop-nn] fold 1: held-out crop objective 0.2644 (baseline) -> 0.4861 (NN); violations 0 -> 19
+[crop-nn] fold 2/4: hold out 2510-11-1 (38 frames), train on 112
+[crop-nn] fold 2: 5 net(s) on 112 frames (448 edges x 3 views) in 237.2s
+[crop-nn] fold 2: held-out crop objective 0.2583 (baseline) -> 0.5264 (NN); violations 0 -> 1
+[crop-nn] fold 3/4: hold out 2511-12-1 (37 frames), train on 113
+[crop-nn] fold 3: 5 net(s) on 113 frames (452 edges x 3 views) in 271.2s
+[crop-nn] fold 3: held-out crop objective 0.2470 (baseline) -> 0.3141 (NN); violations 0 -> 5
+[crop-nn] fold 4/4: hold out 2512-2601-1 (37 frames), train on 113
+[crop-nn] fold 4: 5 net(s) on 113 frames (452 edges x 3 views) in 270.9s
+[crop-nn] fold 4: held-out crop objective 0.2549 (baseline) -> 0.3093 (NN); violations 0 -> 2
+[crop-nn] 2506-1: baseline = the base model's held-out result from 2026-12-01_023418_crop_nn_02 (live in-sample 0.2644)
+[crop-nn] 2510-11-1: baseline = the base model's held-out result from 2026-12-01_023418_crop_nn_02 (live in-sample 0.2583)
+[crop-nn] 2511-12-1: baseline = the base model's held-out result from 2026-12-01_023418_crop_nn_02 (live in-sample 0.2470)
+[crop-nn] 2512-2601-1: baseline = the base model's held-out result from 2026-12-01_023418_crop_nn_02 (live in-sample 0.2549)
+[crop-nn] final model: training on ALL 150 frames
+[crop-nn] final: 5 net(s) on 150 frames (600 edges x 3 views) in 338.4s
+
+Session written: C:\Users\ilyap\AppData\Local\darktable\lua\ilya\auto_negadoctor\tests\calibrations\2026-12-05_011339_crop_nn_10
+  objective 1.0246 (baseline) -> 1.6359 (1479.2s)
+  crop obj 1.0246->1.6359 (out-of-fold (held-out); over 1.0124, under 0.1247, viol 0->27, median edge err 0.15%->0.15%) DO NOT ADOPT
+[chain] Verdict: DO NOT ADOPT — NN better on 2/4 held-out rolls (needs 3); total held-out objective 1.6359 vs baseline 1.4953 (+9%).
+[chain] NOT adopted, and crop 'nn_crop_01Dec2026_bw_mono04Dec' can't be kept: it was trained on a different upstream than chain_05Dec2026_2_film_base gives it — STOPPING

@@ -1,23 +1,24 @@
 # inversion_nn_direct — negadoctor params straight from the negative
 
-The analytical inversion (`inversion` stage) turns each negative into negadoctor
-params with hand-written steps: darktable's pickers on density percentiles, a
-neutral-patch / gray-world white balance, a print tune that pushes brightness to
-the clip boundary. Its constants are calibrated, but one setting has to fit every
-frame.
-
-`inversion_nn` (the other NN kind) *corrects* that analytical result. This kind,
-`inversion_nn_direct`, *replaces* it. A small network reads the negative and
+This kind trains the inversion stage: a small network reads the negative and
 sets all 8 params you edit (shadows/highlights wheels, D max, offset, paper
-black, grade, gloss, print exposure) per frame. Nothing of the analytical
-inversion is used, neither as input nor as a starting point.
+black, grade, gloss, print exposure) per frame. Since 2026-12-05 it is the only
+inversion. The analytical one was deleted that day, and with it spec 07's
+`inversion_nn`, which corrected the analytical result. A preset without a
+direct model can't invert a roll.
+
+The analytical inversion used hand-written steps: darktable's pickers on
+density percentiles, a neutral-patch / gray-world white balance, and a print
+tune that pushed brightness to the clip boundary. One calibrated setting had to
+fit every frame. The tables below still compare against it, as the baseline of
+their time.
 
 ## What it reads
 
 Only what the stages before it produced:
 - the vignette-corrected frame (vignette stage);
 - the film base, Dmin (film_base stage);
-- the content crop (crop stage, analytical or NN).
+- the content crop (the NN crop stage).
 
 Inside the crop it measures the density above the film base: per-channel
 percentiles, the colour difference between channels, and five tonal bands (each
@@ -51,8 +52,13 @@ Darktable runs need **no torch**: inference is a few numpy matrix products.
 Exactly the `inversion` metric on the same pixels: the 14-bit histogram distance
 between the model's picture and your edit's picture, over your hand-drawn crop.
 Frames clipping past the budget count against it. With cross-validation, each
-roll is scored by a model that never saw it, against the base preset's
-analytical inversion on the same frames. The fold table also shows **prior
+roll is scored by a model that never saw it, against the base preset's own
+direct model on the same frames, so a retrain must beat it. A base preset
+without one is refused. On a roll the adopted model was trained on, the verdict
+uses that model's held-out score for the roll, recorded in its training
+session, not its in-sample one (marked † in the fold table). That score is used
+only while the roll's ground truth is unchanged since that session. If you
+re-saved the roll, the live score stands (marked ‡). The fold table also shows **prior
 only**: how far the single best setting gets without the per-frame network.
 
 ## What it achieved (2026-11-30, 4 rolls, each scored by a model that never saw it)
@@ -88,4 +94,45 @@ edited offset and D max, a style the other rolls don't teach. Details:
 Retrain after changing an upstream stage (vignette, film base, crop): the model
 learned on what those stages produced, and the preset will warn about it.
 
-B&W rolls always use the analytical inversion (the model is trained on colour).
+## Black & white rolls
+
+The network never trains on B&W rolls: its inputs are colour. A B&W frame gets
+the model's **B&W mode** instead:
+
+- each frame's own neutral wb and Dmin (set by the analysis);
+- the model's **B&W prior**: a single look (D_max, offset, gamma, gloss, and the
+  print levels of the frame's thinnest and densest parts). Black and exposure
+  then follow from each frame's own pixels.
+
+Only a model that carries a B&W prior runs it. Without one, a B&W roll fails,
+saying why (before 2026-12-05 it fell back to the analytical inversion).
+
+The B&W prior comes from your B&W ground-truth rolls, in closed form (no
+training):
+
+- **`train`** fits it on top of a new colour model.
+- **`bw_prior`** gives an EXISTING model a B&W prior, leaving its colour part
+  alone (config `inversion_nn_direct_bw_prior`). Adopt the result like a trained
+  model.
+
+With *cross-validate*, each B&W roll is scored by a prior fitted on the OTHER
+B&W rolls, against the base preset's own B&W inversion: its model's B&W prior,
+else its colour prior in B&W mode (before 2026-12-05: the analytical one). The prior is written only when
+it wins on at least 3/4 of them with no new clipping frames, so it needs at
+least 2 B&W rolls.
+
+First run (2026-12-04, 2 B&W rolls): DO NOT ADOPT. A prior fitted on 2306-07-1
+beat the analytical on 2308-10-1 (median EMD 0.0444 → 0.0188, 35/38 frames).
+The reverse lost on 2306-07-1 (0.0166 → 0.0342). Your edits go the same way on
+both rolls (more black, less exposure, more gamma than the analytical), but
+further on 2308-10-1. A third B&W roll decides it.
+
+Third roll (2026-12-05, 2209-3; 3 B&W rolls, so all 3 must win): DO NOT ADOPT,
+2/3. Held out: 2209-3 0.0376 → 0.0291, 2308-10-1 0.0490 → 0.0150, but 2306-07-1
+0.0237 → 0.0343. Your 2306-07-1 look stays close to the analytical one, and one
+prior can't serve it and the other two at once. You adopted it anyway: the prior
+fitted on all 3 rolls is in `nn_direct_05Dec2026` (preset `chain_05Dec2026`,
+darktable's since 2026-12-05). Its `model.json` records why, under
+`bw_prior_override`.
+
+Fourth roll (2026-12-05, 1905-1; 4 B&W rolls, 3 must win): ADOPT, 3/4. Held out: 1905-1 0.0506 → 0.0418, 2209-3 0.0250 → 0.0233, 2306-07-1 0.0156 → 0.0146; 2308-10-1 0.0187 → 0.0192. The prior fitted on all 4 rolls is in `nn_direct_05Dec2026b` (preset `chain_05Dec2026b`, darktable's since 2026-12-06).

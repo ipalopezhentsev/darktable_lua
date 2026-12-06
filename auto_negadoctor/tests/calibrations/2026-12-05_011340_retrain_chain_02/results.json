@@ -1,0 +1,24 @@
+{
+  "base": "chain_05Dec2026_2_film_base",
+  "tag": "05Dec2026",
+  "steps": [
+    {
+      "step": "crop",
+      "title": "NN crop",
+      "base": "chain_05Dec2026_2_film_base",
+      "config": "crop_nn_cv_nn_base",
+      "sessions": [
+        "2026-12-05_011339_crop_nn_10"
+      ],
+      "verdict": "Verdict: DO NOT ADOPT \u2014 NN better on 2/4 held-out rolls (needs 3); total held-out objective 1.6359 vs baseline 1.4953 (+9%).",
+      "action": "NOT adopted, and crop 'nn_crop_01Dec2026_bw_mono04Dec' can't be kept: it was trained on a different upstream than chain_05Dec2026_2_film_base gives it"
+    }
+  ],
+  "final": null,
+  "warnings": [],
+  "activated": null,
+  "status": "stopped",
+  "resume_base": "chain_05Dec2026_2_film_base",
+  "last_preset": "chain_05Dec2026_2_film_base",
+  "wall_seconds": 1480.62
+}

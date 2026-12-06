@@ -1,6 +1,7 @@
 {
   "stem": "DSC_0039",
   "negative_path": "tests\\fixtures\\rolls\\2510-11-1\\DSC_0039.tif",
+  "bw": false,
   "width": 1998,
   "height": 1336,
   "exif": {
@@ -8,13 +9,16 @@
     "aperture": 11.0,
     "iso": 100.0,
     "exposure_factor": 0.006611570247933885,
-    "missing_exif": false
+    "missing_exif": false,
+    "camera": null,
+    "lens": null,
+    "focal_mm": null
   },
   "border": [
-    52,
-    48,
-    62,
-    35
+    51,
+    43,
+    63,
+    33
   ],
   "film_base": {
     "local": {
@@ -31,21 +35,89 @@
       ],
       "score": 0.342422753572464,
       "clipped_r": false,
-      "area_frac": 0.05925498400788784
+      "area_frac": 0.05925498400788784,
+      "excl_rect": [
+        1589,
+        744,
+        353,
+        448
+      ]
     },
     "applied_dmin": [
-      0.5561615824699402,
-      0.304296612739563,
-      0.1776997148990631
+      0.5550066828727722,
+      0.30776944756507874,
+      0.16993553936481476
     ],
     "is_global_winner": false,
-    "global_winner_stem": "DSC_0040",
+    "global_winner_stem": "DSC_0002",
     "global_rect_on_winner": [
-      56,
-      48,
-      433,
-      232
-    ]
+      979,
+      64,
+      64,
+      1232
+    ],
+    "base_override": {
+      "source_stem": "DSC_0002",
+      "winner_rgb": [
+        0.5550066828727722,
+        0.30776944756507874,
+        0.16993553936481476
+      ],
+      "winner_factor": 0.006611570247933885
+    },
+    "auto_base": {
+      "stem": "DSC_0039",
+      "winner_rgb": [
+        0.5643399575252128,
+        0.3119245579982421,
+        0.1789870025513391
+      ],
+      "winner_factor": 0.006611570247933885,
+      "rect": [
+        1578,
+        789,
+        127,
+        202
+      ]
+    },
+    "nn": {
+      "rgb_norm": [
+        85.35641857568844,
+        47.17858939723411,
+        27.071784135890034
+      ],
+      "winner_stem": "DSC_0039",
+      "winner_factor": 0.006611570247933885,
+      "winner_rgb": [
+        0.5643399575252128,
+        0.3119245579982421,
+        0.1789870025513391
+      ],
+      "mass": 0.6483669096723391,
+      "cells": 27345,
+      "model": "nn_base_01Dec2026",
+      "rect": [
+        1578,
+        789,
+        127,
+        202
+      ],
+      "analytical": {
+        "stem": "DSC_0040",
+        "winner_rgb": [
+          0.5561615824699402,
+          0.304296612739563,
+          0.1776997148990631
+        ],
+        "winner_factor": 0.006611570247933885,
+        "rgb_norm": [
+          84.11943934857844,
+          46.024862676858895,
+          26.877081878483292
+        ]
+      },
+      "delta_vs_analytical_d": 0.0108
+    }
   },
   "patches": {
     "highlights": {
@@ -53,17 +125,17 @@
     }
   },
   "picked_min": [
-    0.21480737626552582,
-    0.10206249356269836,
-    0.09875594079494476
+    0.2151603102684021,
+    0.10227639228105545,
+    0.09910589456558228
   ],
   "picked_max": [
-    0.592170000076294,
-    0.32682377099990845,
-    0.19344742596149445
+    0.5921486616134644,
+    0.326805979013443,
+    0.1934368759393692
   ],
   "wb_high_boot": [
-    1.1627461055755963,
+    1.1784772442092348,
     1.0,
     2.0
   ],
@@ -148,60 +220,87 @@
   "params": {
     "film_stock": 1,
     "Dmin": [
-      0.5561615824699402,
-      0.304296612739563,
-      0.1776997148990631
+      0.5550066828727722,
+      0.30776944756507874,
+      0.16993553936481476
     ],
     "wb_high": [
-      1.0,
-      1.3039354442677105,
-      2.0
+      1.3725783704305514,
+      1.1173949621659718,
+      1.0
     ],
     "wb_low": [
-      0.25,
-      1.0,
-      0.5
+      0.6795951743974319,
+      0.6919967602322737,
+      1.0
     ],
-    "D_max": 1.9131874999999998,
-    "offset": 0.01914062500000001,
-    "black": 0.242063203629051,
-    "gamma": 4.501953125,
-    "soft_clip": 0.75,
-    "exposure": 1.0226017880601395
+    "D_max": 1.9445024688002226,
+    "offset": 0.013178892994193846,
+    "black": 0.22297714073230113,
+    "gamma": 4.748790378413585,
+    "soft_clip": 0.6731037219444164,
+    "exposure": 1.179567617053807
   },
-  "params_hex": "010000009b600e3fc4cc9b3eeaf6353e000000000000803f5be7a63f000000400000803f0000803e0000803f0000003f0000803f54e3f43fcdcc9c3c6bdf773e001090400000403f9ee4823f",
+  "params_hex": "01000000eb140e3ff5939d3e95032e3e00000000a6b0af3fcc068f3f0000803f0000803ff3f92d3fb326313f0000803f0000803f75e5f83f49ec573c1f54643e17f6974087502c3f12fc963f",
+  "processing_time_s": 4.09,
+  "inversion_nn": {
+    "model": "nn_direct_01Dec2026",
+    "tone_mode": "anchored"
+  },
   "params_analytical": {
     "film_stock": 1,
     "Dmin": [
-      0.5561615824699402,
-      0.304296612739563,
-      0.1776997148990631
+      0.5550066828727722,
+      0.30776944756507874,
+      0.16993553936481476
     ],
     "wb_high": [
       1.0,
-      1.3039354442677105,
+      1.023236114100763,
       2.0
     ],
     "wb_low": [
       0.25,
-      1.0,
-      0.5
+      0.25,
+      1.0
     ],
     "D_max": 1.9131874999999998,
     "offset": 0.01914062500000001,
-    "black": 0.242063203629051,
+    "black": 0.3505150590771374,
     "gamma": 4.501953125,
     "soft_clip": 0.75,
-    "exposure": 1.0226017880601395
+    "exposure": 0.9295476010054827
   },
-  "params_ai": null,
-  "params_ai_hex": null,
-  "scene": null,
-  "scene_tuning": null,
-  "processing_time_s": 3.95,
+  "crop_nn": {
+    "quantile": 0.8333333333333334,
+    "margins": [
+      0.02566,
+      0.03216,
+      0.03133,
+      0.0248
+    ],
+    "spread_p10_p90": [
+      0.00352,
+      0.00532,
+      0.00328,
+      0.00525
+    ],
+    "source": [
+      "nn",
+      "nn",
+      "nn",
+      "nn"
+    ],
+    "model": "nn_crop_01Dec2026"
+  },
+  "border_analytical": [
+    52,
+    48,
+    49,
+    35
+  ],
   "constants": {
     "_PROC_WORKERS_ENV": 0,
-    "_AI_WORKERS": 1,
     "_FRAME_CACHE": true,
     "_PROG_W_VIG": 1.5,
     "_PROG_W_A": 2.8,
@@ -211,6 +310,12 @@
     "_PROG_W_PREFIX": 4.3,
     "CLIP_SRGB_THR": 0.97,
     "PRINT_TUNE_SUBSAMPLE_FRAC": 0.003,
+    "BW_MODES": [
+      "auto",
+      "on",
+      "off"
+    ],
+    "BW_BASE_PCT": 99.0,
     "LENS_MODFLAG_VIGNETTING": 2,
     "LENS_V_OFFSET": 336,
     "LENS_MODFLAGS_OFFSET": 4,
@@ -235,15 +340,18 @@
       "CROP_SHADOW_MAX_FRAC",
       "CROP_SHADOW_CORE_FRAC",
       "CROP_GAP_TOL_FRAC",
+      "CROP_NN_MODEL",
       "BASE_GB_TOL",
       "BASE_MIN_LUMA",
       "BASE_MIN_RG_RATIO",
       "BASE_UNIFORMITY_MAX",
       "BASE_WIN_FRAC",
       "CLIP_FRAC_MAX",
+      "FILM_BASE_NN_MODEL",
       "BASE_SCAN_STRIDE_FRAC",
       "BASE_MASK_SOLID_FRAC",
       "BASE_AREA_MIN_FRAC",
+      "BASE_REL_DENSITY_TOL",
       "MIN_PATCH_DENSITY",
       "PATCH_CHROMA_FLOOR",
       "PATCH_CHROMA_MAX",
@@ -271,6 +379,7 @@
       "PRINT_HI_PCT",
       "PRINT_CLIP_BUDGET",
       "PRINT_TUNE_ITERS",
+      "INVERSION_NN_MODEL",
       "VIG_DOWNSAMPLE_FRAC",
       "VIG_INSET_FRAC",
       "VIG_BINS",
@@ -278,7 +387,8 @@
       "VIG_MIN_BIN_SAMPLES",
       "VIG_MIN_STRENGTH",
       "VIG_PEAK_CENTER_FRAC",
-      "VIG_TAIL_CUT_REL"
+      "VIG_TAIL_CUT_REL",
+      "VIG_TAIL_JUMP_MAX"
     ],
     "DEFAULT_TUNING": [
       0.02,
@@ -301,15 +411,18 @@
       0.0309375,
       0.0166875,
       0.0153125,
+      "",
       1.05,
       0.04,
       1.2,
       0.05,
       0.016,
       0.02,
+      "",
       0.004,
       0.7,
       0.008,
+      0.1,
       0.05,
       0.02,
       0.35,
@@ -354,6 +467,7 @@
       99.91546875,
       0.003,
       11,
+      "",
       0.003625,
       0.007125000000000001,
       22,
@@ -361,7 +475,8 @@
       25,
       0.02,
       0.15,
-      0.97
+      0.97,
+      1.5
     ],
     "BORDER_DARK_THR": 0.02,
     "BORDER_MAX_FRAC": 0.08,
@@ -392,6 +507,7 @@
     "BASE_SCAN_STRIDE_FRAC": 0.004,
     "BASE_MASK_SOLID_FRAC": 0.7,
     "BASE_AREA_MIN_FRAC": 0.008,
+    "BASE_REL_DENSITY_TOL": 0.1,
     "MIN_PATCH_DENSITY": 0.05,
     "PATCH_CHROMA_FLOOR": 0.02,
     "PATCH_CHROMA_MAX": 0.35,
@@ -444,8 +560,12 @@
     "VIG_MIN_STRENGTH": 0.02,
     "VIG_PEAK_CENTER_FRAC": 0.15,
     "VIG_TAIL_CUT_REL": 0.97,
+    "VIG_TAIL_JUMP_MAX": 1.5,
     "MASK_USED": 0,
-    "MASK_BORDER": 2
+    "MASK_BORDER": 2,
+    "CROP_NN_MODEL": "nn_crop_01Dec2026",
+    "FILM_BASE_NN_MODEL": "nn_base_01Dec2026",
+    "INVERSION_NN_MODEL": "nn_direct_01Dec2026"
   },
-  "preset": "default_better_crop_and_inversion"
+  "preset": "default_nn_base_nn_crop_and_nn_direct_inversion"
 }

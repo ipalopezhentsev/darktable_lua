@@ -1,0 +1,46 @@
+{
+  "kind": "retrain_chain",
+  "rolls": [
+    "2209-3",
+    "2305-1",
+    "2306-07-1",
+    "2308-10-1",
+    "2404-06-1",
+    "2406-07-1",
+    "2410-1",
+    "2506-1",
+    "2510-11-1",
+    "2511-12-1",
+    "2512-2601-1"
+  ],
+  "comment": "Retrain the NN pipeline on every ground-truth roll: vignette check (re-fit only if a roll is rejected) -> NN film base -> NN crop -> the B&W rolls' mono crop (skipped without B&W crop ground truth) -> direct NN inversion (+ its B&W prior), each step on the preset the step before produced, adopted when it wins its held-out verdict.",
+  "fit": {
+    "method": "run",
+    "tag": "",
+    "start_at": "vignette",
+    "stop_after": "inversion",
+    "activate": 0,
+    "vignette_config": "vignette_default",
+    "film_base_config": "film_base_nn_cv",
+    "crop_config": "crop_nn_cv_nn_base",
+    "crop_bw_config": "crop_nn_cv_nn_base_mono",
+    "inversion_config": "inversion_nn_direct_cv_nn_base",
+    "params": {}
+  },
+  "git_commit": "89b0c0a",
+  "created": "2026-12-05T00:16:39",
+  "resolved": {
+    "base_preset": "default_nn_base_nn_crop_bw_mono04Dec_and_nn_direct_inversion",
+    "tag": "05Dec2026",
+    "start_at": "vignette",
+    "stop_after": "inversion",
+    "activate": false,
+    "configs": {
+      "vignette": "vignette_default",
+      "film_base": "film_base_nn_cv",
+      "crop": "crop_nn_cv_nn_base",
+      "crop_bw": "crop_nn_cv_nn_base_mono",
+      "inversion": "inversion_nn_direct_cv_nn_base"
+    }
+  }
+}

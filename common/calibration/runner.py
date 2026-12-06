@@ -143,6 +143,10 @@ class CalibrationAdapter:
 
     `default_base_label(kind, method)` names what an empty fit.base_preset means
     for a kind (the manager's base-preset dropdown shows it).
+
+    `retired_kinds` {kind: why} — kinds that no longer exist (their code was
+    deleted). Their old configs / sessions list under a labelled group at the end
+    of the manager's Configs and Results as history; they can't be edited or run.
     """
     registry = None
     schema = None
@@ -161,6 +165,7 @@ class CalibrationAdapter:
     docs = {}
     pipelines = {}
     pipeline_methods = {}
+    retired_kinds = {}
 
     def kinds(self):
         """Every calibration kind: evaluator kinds, then trainer kinds, then
@@ -181,6 +186,20 @@ class CalibrationAdapter:
     def gt_edit_argv(self, session_dir):
         """argv (after the python executable) that opens a ground-truth session
         folder in the feature's editor for in-place editing."""
+        return None
+
+    def gt_session_info(self, session_dir):
+        """Text describing ONE ground-truth session folder (when it was saved,
+        what it reviewed, the preset / models its frames were made with, what
+        was edited), shown above the roll summary when that session is picked
+        in the Ground truth tab. None = nothing to add."""
+        return None
+
+    def gt_signature(self):
+        """A cheap, hashable fingerprint of the ground-truth folders (e.g. the
+        directory mtimes) — the manager polls it while the Ground truth tab is
+        shown and re-lists the rolls when it changes (a roll or session saved
+        from darktable meanwhile). None = no monitoring (Refresh only)."""
         return None
 
     def default_base_label(self, kind, method=None):
@@ -1334,7 +1353,7 @@ def run_trainer_session(adapter, config):
         headline=adapter.headline(kind, results["aggregate"]),
         wall=results["wall_seconds"], commit=config.get("git_commit"))
     print(f"\nSession written: {session}")
-    print(f"  objective {_fmt(results['objective_initial'])} (analytical) -> "
+    print(f"  objective {_fmt(results['objective_initial'])} (baseline) -> "
           f"{_fmt(results['objective_final'])} ({results['wall_seconds']}s)")
     print(f"  {adapter.headline(kind, results['aggregate'])}")
     return session

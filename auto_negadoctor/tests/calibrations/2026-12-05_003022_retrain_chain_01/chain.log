@@ -1,0 +1,424 @@
+
+######################################################################
+# STEP 1/5  vignette (check; re-fit only when a roll is rejected)   (config vignette_default, base preset default_nn_base_nn_crop_bw_mono04Dec_and_nn_direct_inversion)
+######################################################################
+$ C:\Users\ilyap\AppData\Local\darktable\lua\ilya\auto_negadoctor\tests\run_calibration.py --config C:\Users\ilyap\AppData\Local\darktable\lua\ilya\auto_negadoctor\tests\calibrations\configs\vignette_default.json --base-preset default_nn_base_nn_crop_bw_mono04Dec_and_nn_direct_inversion --comment Retrain the NN pipeline on every ground-truth roll: vignette check (re-fit only if a roll is rejected) -> NN film base -> NN crop -> the B&W rolls' mono crop (skipped without B&W crop ground truth) -> direct NN inversion (+ its B&W prior), each step on the preset the step before produced, adopted when it wins its held-out verdict. — retrain chain 05Dec2026, step 1 (vignette) on default_nn_base_nn_crop_bw_mono04Dec_and_nn_direct_inversion: check --method none
+======================================================================
+CALIBRATION  kind=vignette  method=none  rolls=11 (2209-3, 2305-1, 2306-07-1, 2308-10-1, 2404-06-1, 2406-07-1, 2410-1, 2506-1, 2510-11-1, 2511-12-1, 2512-2601-1)  params=12
+  metric: vignette_fit_rejected_count + median_residual
+======================================================================
+[prep 1/11] roll 2209-3: decoding 37 frame(s) for the vignette cache…
+[prep 1/11] roll 2209-3: 37/37 frame(s) decoded + cached in 5.01s (trials re-fold from RAM — no more disk reads)
+[prep 2/11] roll 2305-1: decoding 39 frame(s) for the vignette cache…
+[prep 2/11] roll 2305-1: 39/39 frame(s) decoded + cached in 4.84s (trials re-fold from RAM — no more disk reads)
+[prep 3/11] roll 2306-07-1: decoding 34 frame(s) for the vignette cache…
+[prep 3/11] roll 2306-07-1: 34/34 frame(s) decoded + cached in 4.72s (trials re-fold from RAM — no more disk reads)
+[prep 4/11] roll 2308-10-1: decoding 38 frame(s) for the vignette cache…
+[prep 4/11] roll 2308-10-1: 38/38 frame(s) decoded + cached in 5.01s (trials re-fold from RAM — no more disk reads)
+[prep 5/11] roll 2404-06-1: decoding 37 frame(s) for the vignette cache…
+[prep 5/11] roll 2404-06-1: 37/37 frame(s) decoded + cached in 4.9s (trials re-fold from RAM — no more disk reads)
+[prep 6/11] roll 2406-07-1: decoding 37 frame(s) for the vignette cache…
+[prep 6/11] roll 2406-07-1: 37/37 frame(s) decoded + cached in 5.03s (trials re-fold from RAM — no more disk reads)
+[prep 7/11] roll 2410-1: decoding 39 frame(s) for the vignette cache…
+[prep 7/11] roll 2410-1: 39/39 frame(s) decoded + cached in 5.31s (trials re-fold from RAM — no more disk reads)
+[prep 8/11] roll 2506-1: decoding 38 frame(s) for the vignette cache…
+[prep 8/11] roll 2506-1: 38/38 frame(s) decoded + cached in 4.99s (trials re-fold from RAM — no more disk reads)
+[prep 9/11] roll 2510-11-1: decoding 38 frame(s) for the vignette cache…
+[prep 9/11] roll 2510-11-1: 38/38 frame(s) decoded + cached in 5.11s (trials re-fold from RAM — no more disk reads)
+[prep 10/11] roll 2511-12-1: decoding 37 frame(s) for the vignette cache…
+[prep 10/11] roll 2511-12-1: 37/37 frame(s) decoded + cached in 5.45s (trials re-fold from RAM — no more disk reads)
+[prep 11/11] roll 2512-2601-1: decoding 37 frame(s) for the vignette cache…
+[prep 11/11] roll 2512-2601-1: 37/37 frame(s) decoded + cached in 5.44s (trials re-fold from RAM — no more disk reads)
+
+Session written: C:\Users\ilyap\AppData\Local\darktable\lua\ilya\auto_negadoctor\tests\calibrations\2026-12-05_001737_vignette_05
+  objective 1000000.0104 -> 1000000.0104 (1 trial(s), 56.91s)
+  rejected 1 resid 0.0105
+  BORDER_DARK_THR: 0.0200 -> 0.0200
+  BORDER_PAD_FRAC: 0.0040 -> 0.0040
+  BORDER_MAX_FRAC: 0.0800 -> 0.0800
+  VIG_DOWNSAMPLE_FRAC: 0.0036 -> 0.0036
+  VIG_INSET_FRAC: 0.0071 -> 0.0071
+  VIG_BINS: 22.0000 -> 22.0000
+  VIG_PROFILE_PCT: 98.7773 -> 98.7773
+  VIG_MIN_BIN_SAMPLES: 25.0000 -> 25.0000
+  VIG_MIN_STRENGTH: 0.0200 -> 0.0200
+  VIG_PEAK_CENTER_FRAC: 0.1500 -> 0.1500
+  VIG_TAIL_CUT_REL: 0.9700 -> 0.9700
+  VIG_TAIL_JUMP_MAX: 1.5000 -> 1.5000
+[chain] a roll's vignette is rejected — re-fitting the estimator
+$ C:\Users\ilyap\AppData\Local\darktable\lua\ilya\auto_negadoctor\tests\run_calibration.py --config C:\Users\ilyap\AppData\Local\darktable\lua\ilya\auto_negadoctor\tests\calibrations\configs\vignette_default.json --base-preset default_nn_base_nn_crop_bw_mono04Dec_and_nn_direct_inversion --comment Retrain the NN pipeline on every ground-truth roll: vignette check (re-fit only if a roll is rejected) -> NN film base -> NN crop -> the B&W rolls' mono crop (skipped without B&W crop ground truth) -> direct NN inversion (+ its B&W prior), each step on the preset the step before produced, adopted when it wins its held-out verdict. — retrain chain 05Dec2026, step 1 (vignette) on default_nn_base_nn_crop_bw_mono04Dec_and_nn_direct_inversion: re-fit
+======================================================================
+CALIBRATION  kind=vignette  method=coordinate_descent(epsilon=0.0005, max_iters=10, init_step=per-param/auto, step_min=per-param/auto, step_shrink=0.5)  rolls=11 (2209-3, 2305-1, 2306-07-1, 2308-10-1, 2404-06-1, 2406-07-1, 2410-1, 2506-1, 2510-11-1, 2511-12-1, 2512-2601-1)  params=12
+  metric: vignette_fit_rejected_count + median_residual
+======================================================================
+[prep 1/11] roll 2209-3: decoding 37 frame(s) for the vignette cache…
+[prep 1/11] roll 2209-3: 37/37 frame(s) decoded + cached in 4.6s (trials re-fold from RAM — no more disk reads)
+[prep 2/11] roll 2305-1: decoding 39 frame(s) for the vignette cache…
+[prep 2/11] roll 2305-1: 39/39 frame(s) decoded + cached in 4.58s (trials re-fold from RAM — no more disk reads)
+[prep 3/11] roll 2306-07-1: decoding 34 frame(s) for the vignette cache…
+[prep 3/11] roll 2306-07-1: 34/34 frame(s) decoded + cached in 4.4s (trials re-fold from RAM — no more disk reads)
+[prep 4/11] roll 2308-10-1: decoding 38 frame(s) for the vignette cache…
+[prep 4/11] roll 2308-10-1: 38/38 frame(s) decoded + cached in 5.11s (trials re-fold from RAM — no more disk reads)
+[prep 5/11] roll 2404-06-1: decoding 37 frame(s) for the vignette cache…
+[prep 5/11] roll 2404-06-1: 37/37 frame(s) decoded + cached in 4.77s (trials re-fold from RAM — no more disk reads)
+[prep 6/11] roll 2406-07-1: decoding 37 frame(s) for the vignette cache…
+[prep 6/11] roll 2406-07-1: 37/37 frame(s) decoded + cached in 4.85s (trials re-fold from RAM — no more disk reads)
+[prep 7/11] roll 2410-1: decoding 39 frame(s) for the vignette cache…
+[prep 7/11] roll 2410-1: 39/39 frame(s) decoded + cached in 5.06s (trials re-fold from RAM — no more disk reads)
+[prep 8/11] roll 2506-1: decoding 38 frame(s) for the vignette cache…
+[prep 8/11] roll 2506-1: 38/38 frame(s) decoded + cached in 4.92s (trials re-fold from RAM — no more disk reads)
+[prep 9/11] roll 2510-11-1: decoding 38 frame(s) for the vignette cache…
+[prep 9/11] roll 2510-11-1: 38/38 frame(s) decoded + cached in 5.1s (trials re-fold from RAM — no more disk reads)
+[prep 10/11] roll 2511-12-1: decoding 37 frame(s) for the vignette cache…
+[prep 10/11] roll 2511-12-1: 37/37 frame(s) decoded + cached in 4.9s (trials re-fold from RAM — no more disk reads)
+[prep 11/11] roll 2512-2601-1: decoding 37 frame(s) for the vignette cache…
+[prep 11/11] roll 2512-2601-1: 37/37 frame(s) decoded + cached in 5.14s (trials re-fold from RAM — no more disk reads)
+Fitting: coordinate_descent(epsilon=0.0005, max_iters=10, init_step=per-param/auto, step_min=per-param/auto, step_shrink=0.5), 12 param(s) [BORDER_DARK_THR, BORDER_MAX_FRAC, BORDER_PAD_FRAC, VIG_BINS, VIG_DOWNSAMPLE_FRAC, VIG_INSET_FRAC, VIG_MIN_BIN_SAMPLES, VIG_MIN_STRENGTH, VIG_PEAK_CENTER_FRAC, VIG_PROFILE_PCT, VIG_TAIL_CUT_REL, VIG_TAIL_JUMP_MAX]
+    [eval 1 | 0s elapsed] obj=1000000.010450 best=1000000.010450  *
+  cycle 1/10 (best 1000000.010450)
+    [eval 3 | 2s elapsed] | cycle 1/10 param 1/12 step 1/6 probe - BORDER_DARK_THR=0.014375 obj=1000000.010450 best=1000000.010450
+    [eval 5 | 4s elapsed] | cycle 1/10 param 1/12 step 2/6 probe - BORDER_DARK_THR=0.0171875 obj=1000000.010450 best=1000000.010450
+    [eval 6 | 5s elapsed] | cycle 1/10 param 1/12 step 3/6 probe + BORDER_DARK_THR=0.0214063 obj=1000000.010450 best=1000000.010450
+    [eval 8 | 7s elapsed] | cycle 1/10 param 1/12 step 4/6 probe + BORDER_DARK_THR=0.0207031 obj=1000000.010450 best=1000000.010450
+    [eval 10 | 9s elapsed] | cycle 1/10 param 1/12 step 5/6 probe + BORDER_DARK_THR=0.0203516 obj=1000000.010450 best=1000000.010450
+    [eval 12 | 11s elapsed] | cycle 1/10 param 1/12 step 6/6 probe + BORDER_DARK_THR=0.0201758 obj=1000000.010450 best=1000000.010450
+    [eval 14 | 13s elapsed] | cycle 1/10 param 2/12 step 1/6 probe + BORDER_PAD_FRAC=0.0065 obj=1000000.010450 best=1000000.010450
+    [eval 16 | 15s elapsed] | cycle 1/10 param 2/12 step 2/6 probe + BORDER_PAD_FRAC=0.00525 obj=1000000.010450 best=1000000.010450
+    [eval 17 | 16s elapsed] | cycle 1/10 param 2/12 step 2/6 probe - BORDER_PAD_FRAC=0.00275 obj=1000000.010450 best=1000000.010450
+    [eval 18 | 17s elapsed] | cycle 1/10 param 2/12 step 3/6 probe + BORDER_PAD_FRAC=0.004625 obj=1000000.010450 best=1000000.010450
+    [eval 19 | 18s elapsed] | cycle 1/10 param 2/12 step 3/6 probe - BORDER_PAD_FRAC=0.003375 obj=1000000.010450 best=1000000.010450
+    [eval 20 | 19s elapsed] | cycle 1/10 param 2/12 step 4/6 probe + BORDER_PAD_FRAC=0.0043125 obj=1000000.010450 best=1000000.010450
+    [eval 22 | 21s elapsed] | cycle 1/10 param 2/12 step 5/6 probe + BORDER_PAD_FRAC=0.00415625 obj=1000000.010450 best=1000000.010450
+    [eval 23 | 22s elapsed] | cycle 1/10 param 2/12 step 5/6 probe - BORDER_PAD_FRAC=0.00384375 obj=1000000.010450 best=1000000.010450
+    [eval 25 | 24s elapsed] | cycle 1/10 param 2/12 step 6/6 probe - BORDER_PAD_FRAC=0.00392188 obj=1000000.010450 best=1000000.010450
+    [eval 27 | 26s elapsed] | cycle 1/10 param 3/12 step 1/6 probe - BORDER_MAX_FRAC=0.06625 obj=1000000.010450 best=1000000.010450
+    [eval 29 | 28s elapsed] | cycle 1/10 param 3/12 step 2/6 probe - BORDER_MAX_FRAC=0.073125 obj=1000000.010450 best=1000000.010450
+    [eval 31 | 30s elapsed] | cycle 1/10 param 3/12 step 3/6 probe - BORDER_MAX_FRAC=0.0765625 obj=1000000.010450 best=1000000.010450
+    [eval 33 | 32s elapsed] | cycle 1/10 param 3/12 step 4/6 probe - BORDER_MAX_FRAC=0.0782812 obj=1000000.010450 best=1000000.010450
+    [eval 35 | 33s elapsed] | cycle 1/10 param 3/12 step 5/6 probe - BORDER_MAX_FRAC=0.0791406 obj=1000000.010450 best=1000000.010450
+    [eval 37 | 35s elapsed] | cycle 1/10 param 3/12 step 6/6 probe - BORDER_MAX_FRAC=0.0795703 obj=1000000.010450 best=1000000.010450
+    [eval 39 | 37s elapsed] | cycle 1/10 param 4/12 step 1/6 probe - VIG_DOWNSAMPLE_FRAC=0.002875 obj=1000000.011050 best=1000000.010450
+    [eval 41 | 39s elapsed] | cycle 1/10 param 4/12 step 2/6 probe - VIG_DOWNSAMPLE_FRAC=0.00325 obj=1000000.011050 best=1000000.010450
+    [eval 43 | 41s elapsed] | cycle 1/10 param 4/12 step 3/6 probe - VIG_DOWNSAMPLE_FRAC=0.0034375 obj=1000000.010450 best=1000000.010450
+    [eval 45 | 43s elapsed] | cycle 1/10 param 4/12 step 4/6 probe - VIG_DOWNSAMPLE_FRAC=0.00353125 obj=1000000.010450 best=1000000.010450
+    [eval 47 | 45s elapsed] | cycle 1/10 param 4/12 step 5/6 probe - VIG_DOWNSAMPLE_FRAC=0.00357813 obj=1000000.010450 best=1000000.010450
+    [eval 49 | 47s elapsed] | cycle 1/10 param 4/12 step 6/6 probe - VIG_DOWNSAMPLE_FRAC=0.00360156 obj=1000000.010450 best=1000000.010450
+    [eval 51 | 48s elapsed] | cycle 1/10 param 5/12 step 1/6 probe - VIG_INSET_FRAC=0.004 obj=1000000.008200 best=1000000.008200  *
+    [eval 53 | 50s elapsed] | cycle 1/10 param 5/12 step 2/6 probe + VIG_INSET_FRAC=0.005625 obj=1000000.008200 best=1000000.008200
+    [eval 55 | 52s elapsed] | cycle 1/10 param 5/12 step 4/6 probe + VIG_INSET_FRAC=0.00440625 obj=1000000.008200 best=1000000.008200
+    [eval 57 | 54s elapsed] | cycle 1/10 param 5/12 step 6/6 probe + VIG_INSET_FRAC=0.00410156 obj=1000000.008200 best=1000000.008200
+    [eval 59 | 56s elapsed] | cycle 1/10 param 6/12 step 1/6 probe - VIG_BINS=18 obj=0.010000 best=0.010000  *
+    [eval 61 | 57s elapsed] | cycle 1/10 param 6/12 step 1/6 probe - VIG_BINS=16 obj=0.011100 best=0.010000
+    [eval 63 | 59s elapsed] | cycle 1/10 param 6/12 step 2/6 probe - VIG_BINS=16 obj=0.011100 best=0.010000
+    [eval 65 | 1m01s elapsed] | cycle 1/10 param 6/12 step 3/6 probe - VIG_BINS=17 obj=0.016600 best=0.010000
+    [eval 67 | 1m03s elapsed] | cycle 1/10 param 6/12 step 4/6 probe - VIG_BINS=17.5 obj=0.010000 best=0.010000
+    [eval 69 | 1m04s elapsed] | cycle 1/10 param 6/12 step 5/6 probe - VIG_BINS=17.75 obj=0.010000 best=0.010000
+    [eval 71 | 1m06s elapsed] | cycle 1/10 param 6/12 step 6/6 probe - VIG_BINS=17.875 obj=0.010000 best=0.010000
+    [eval 73 | 1m08s elapsed] | cycle 1/10 param 7/12 step 1/6 probe - VIG_PROFILE_PCT=96.4023 obj=1000000.015700 best=0.010000
+    [eval 75 | 1m10s elapsed] | cycle 1/10 param 7/12 step 2/6 probe - VIG_PROFILE_PCT=97.5898 obj=0.026800 best=0.010000
+    [eval 77 | 1m12s elapsed] | cycle 1/10 param 7/12 step 3/6 probe - VIG_PROFILE_PCT=98.1836 obj=0.021000 best=0.010000
+    [eval 79 | 1m14s elapsed] | cycle 1/10 param 7/12 step 4/6 probe - VIG_PROFILE_PCT=98.4805 obj=0.013300 best=0.010000
+    [eval 81 | 1m16s elapsed] | cycle 1/10 param 7/12 step 5/6 probe - VIG_PROFILE_PCT=98.6289 obj=0.012000 best=0.010000
+    [eval 82 | 1m17s elapsed] | cycle 1/10 param 7/12 step 6/6 probe + VIG_PROFILE_PCT=98.8516 obj=0.010600 best=0.010000
+    [eval 84 | 1m19s elapsed] | cycle 1/10 param 8/12 step 1/6 probe + VIG_MIN_BIN_SAMPLES=30 obj=0.010000 best=0.010000
+    [eval 86 | 1m21s elapsed] | cycle 1/10 param 8/12 step 2/6 probe + VIG_MIN_BIN_SAMPLES=27.5 obj=0.010000 best=0.010000
+    [eval 87 | 1m22s elapsed] | cycle 1/10 param 8/12 step 2/6 probe - VIG_MIN_BIN_SAMPLES=22.5 obj=0.010000 best=0.010000
+    [eval 89 | 1m24s elapsed] | cycle 1/10 param 8/12 step 3/6 probe - VIG_MIN_BIN_SAMPLES=23.75 obj=0.010000 best=0.010000
+    [eval 91 | 1m25s elapsed] | cycle 1/10 param 8/12 step 4/6 probe - VIG_MIN_BIN_SAMPLES=24.375 obj=0.010000 best=0.010000
+    [eval 93 | 1m27s elapsed] | cycle 1/10 param 8/12 step 5/6 probe - VIG_MIN_BIN_SAMPLES=24.6875 obj=0.010000 best=0.010000
+    [eval 95 | 1m29s elapsed] | cycle 1/10 param 8/12 step 6/6 probe - VIG_MIN_BIN_SAMPLES=24.8438 obj=0.010000 best=0.010000
+    [eval 97 | 1m31s elapsed] | cycle 1/10 param 9/12 step 1/6 probe - VIG_MIN_STRENGTH=0.013125 obj=0.010000 best=0.010000
+    [eval 99 | 1m32s elapsed] | cycle 1/10 param 9/12 step 2/6 probe - VIG_MIN_STRENGTH=0.0165625 obj=0.010000 best=0.010000
+    [eval 101 | 1m34s elapsed] | cycle 1/10 param 9/12 step 3/6 probe - VIG_MIN_STRENGTH=0.0182812 obj=0.010000 best=0.010000
+    [eval 103 | 1m36s elapsed] | cycle 1/10 param 9/12 step 4/6 probe - VIG_MIN_STRENGTH=0.0191406 obj=0.010000 best=0.010000
+    [eval 105 | 1m38s elapsed] | cycle 1/10 param 9/12 step 5/6 probe - VIG_MIN_STRENGTH=0.0195703 obj=0.010000 best=0.010000
+    [eval 107 | 1m39s elapsed] | cycle 1/10 param 9/12 step 6/6 probe - VIG_MIN_STRENGTH=0.0197852 obj=0.010000 best=0.010000
+    [eval 109 | 1m41s elapsed] | cycle 1/10 param 10/12 step 1/6 probe - VIG_PEAK_CENTER_FRAC=0.11875 obj=0.010000 best=0.010000
+    [eval 111 | 1m43s elapsed] | cycle 1/10 param 10/12 step 2/6 probe - VIG_PEAK_CENTER_FRAC=0.134375 obj=0.010000 best=0.010000
+    [eval 113 | 1m45s elapsed] | cycle 1/10 param 10/12 step 3/6 probe - VIG_PEAK_CENTER_FRAC=0.142187 obj=0.010000 best=0.010000
+    [eval 115 | 1m47s elapsed] | cycle 1/10 param 10/12 step 4/6 probe - VIG_PEAK_CENTER_FRAC=0.146094 obj=0.010000 best=0.010000
+    [eval 117 | 1m48s elapsed] | cycle 1/10 param 10/12 step 5/6 probe - VIG_PEAK_CENTER_FRAC=0.148047 obj=0.010000 best=0.010000
+    [eval 119 | 1m50s elapsed] | cycle 1/10 param 10/12 step 6/6 probe - VIG_PEAK_CENTER_FRAC=0.149023 obj=0.010000 best=0.010000
+    [eval 121 | 1m52s elapsed] | cycle 1/10 param 11/12 step 1/6 probe - VIG_TAIL_CUT_REL=0.958125 obj=0.010000 best=0.010000
+    [eval 123 | 1m54s elapsed] | cycle 1/10 param 11/12 step 2/6 probe - VIG_TAIL_CUT_REL=0.964062 obj=0.010000 best=0.010000
+    [eval 125 | 1m55s elapsed] | cycle 1/10 param 11/12 step 3/6 probe - VIG_TAIL_CUT_REL=0.967031 obj=0.010000 best=0.010000
+    [eval 127 | 1m57s elapsed] | cycle 1/10 param 11/12 step 4/6 probe - VIG_TAIL_CUT_REL=0.968516 obj=0.010000 best=0.010000
+    [eval 129 | 1m59s elapsed] | cycle 1/10 param 11/12 step 5/6 probe - VIG_TAIL_CUT_REL=0.969258 obj=0.010000 best=0.010000
+    [eval 131 | 2m01s elapsed] | cycle 1/10 param 11/12 step 6/6 probe - VIG_TAIL_CUT_REL=0.969629 obj=0.010000 best=0.010000
+    [eval 133 | 2m03s elapsed] | cycle 1/10 param 12/12 step 1/6 probe - VIG_TAIL_JUMP_MAX=1.26875 obj=0.010000 best=0.010000
+    [eval 135 | 2m05s elapsed] | cycle 1/10 param 12/12 step 2/6 probe - VIG_TAIL_JUMP_MAX=1.38437 obj=0.010000 best=0.010000
+    [eval 137 | 2m06s elapsed] | cycle 1/10 param 12/12 step 3/6 probe - VIG_TAIL_JUMP_MAX=1.44219 obj=0.010000 best=0.010000
+    [eval 139 | 2m08s elapsed] | cycle 1/10 param 12/12 step 4/6 probe - VIG_TAIL_JUMP_MAX=1.47109 obj=0.010000 best=0.010000
+    [eval 140 | 2m09s elapsed] | cycle 1/10 param 12/12 step 5/6 probe + VIG_TAIL_JUMP_MAX=1.51445 obj=0.010000 best=0.010000
+    [eval 141 | 2m10s elapsed] | cycle 1/10 param 12/12 step 5/6 probe - VIG_TAIL_JUMP_MAX=1.48555 obj=0.010000 best=0.010000
+    [eval 142 | 2m12s elapsed] | cycle 1/10 param 12/12 step 6/6 probe + VIG_TAIL_JUMP_MAX=1.50723 obj=0.010000 best=0.010000
+    [eval 143 | 2m13s elapsed] | cycle 1/10 param 12/12 step 6/6 probe - VIG_TAIL_JUMP_MAX=1.49277 obj=0.010000 best=0.010000
+  cycle 2/10 (best 0.010000)
+    [eval 145 | 2m15s elapsed] | cycle 2/10 param 1/12 step 1/6 probe - BORDER_DARK_THR=0.014375 obj=0.010000 best=0.010000
+    [eval 146 | 2m16s elapsed] | cycle 2/10 param 1/12 step 2/6 probe + BORDER_DARK_THR=0.0228125 obj=0.010000 best=0.010000
+    [eval 147 | 2m17s elapsed] | cycle 2/10 param 1/12 step 2/6 probe - BORDER_DARK_THR=0.0171875 obj=0.010000 best=0.010000
+    [eval 148 | 2m18s elapsed] | cycle 2/10 param 1/12 step 3/6 probe + BORDER_DARK_THR=0.0214063 obj=0.010000 best=0.010000
+    [eval 149 | 2m19s elapsed] | cycle 2/10 param 1/12 step 3/6 probe - BORDER_DARK_THR=0.0185937 obj=0.010000 best=0.010000
+    [eval 150 | 2m20s elapsed] | cycle 2/10 param 1/12 step 4/6 probe + BORDER_DARK_THR=0.0207031 obj=0.010000 best=0.010000
+    [eval 151 | 2m21s elapsed] | cycle 2/10 param 1/12 step 4/6 probe - BORDER_DARK_THR=0.0192969 obj=0.010000 best=0.010000
+    [eval 152 | 2m22s elapsed] | cycle 2/10 param 1/12 step 5/6 probe + BORDER_DARK_THR=0.0203516 obj=0.010000 best=0.010000
+    [eval 153 | 2m23s elapsed] | cycle 2/10 param 1/12 step 5/6 probe - BORDER_DARK_THR=0.0196484 obj=0.010000 best=0.010000
+    [eval 154 | 2m24s elapsed] | cycle 2/10 param 1/12 step 6/6 probe + BORDER_DARK_THR=0.0201758 obj=0.010000 best=0.010000
+    [eval 155 | 2m25s elapsed] | cycle 2/10 param 1/12 step 6/6 probe - BORDER_DARK_THR=0.0198242 obj=0.010000 best=0.010000
+    [eval 156 | 2m27s elapsed] | cycle 2/10 param 2/12 step 1/6 probe + BORDER_PAD_FRAC=0.0065 obj=0.010000 best=0.010000
+    [eval 158 | 2m29s elapsed] | cycle 2/10 param 2/12 step 2/6 probe + BORDER_PAD_FRAC=0.00525 obj=0.010000 best=0.010000
+    [eval 159 | 2m30s elapsed] | cycle 2/10 param 2/12 step 2/6 probe - BORDER_PAD_FRAC=0.00275 obj=0.010000 best=0.010000
+    [eval 160 | 2m31s elapsed] | cycle 2/10 param 2/12 step 3/6 probe + BORDER_PAD_FRAC=0.004625 obj=0.010000 best=0.010000
+    [eval 161 | 2m32s elapsed] | cycle 2/10 param 2/12 step 3/6 probe - BORDER_PAD_FRAC=0.003375 obj=0.010000 best=0.010000
+    [eval 163 | 2m34s elapsed] | cycle 2/10 param 2/12 step 4/6 probe - BORDER_PAD_FRAC=0.0036875 obj=0.010000 best=0.010000
+    [eval 165 | 2m35s elapsed] | cycle 2/10 param 2/12 step 5/6 probe - BORDER_PAD_FRAC=0.00384375 obj=0.010000 best=0.010000
+    [eval 166 | 2m36s elapsed] | cycle 2/10 param 2/12 step 6/6 probe + BORDER_PAD_FRAC=0.00407813 obj=0.010000 best=0.010000
+    [eval 168 | 2m38s elapsed] | cycle 2/10 param 3/12 step 1/6 probe + BORDER_MAX_FRAC=0.09375 obj=0.010000 best=0.010000
+    [eval 170 | 2m40s elapsed] | cycle 2/10 param 3/12 step 2/6 probe + BORDER_MAX_FRAC=0.086875 obj=0.010000 best=0.010000
+    [eval 171 | 2m41s elapsed] | cycle 2/10 param 3/12 step 2/6 probe - BORDER_MAX_FRAC=0.073125 obj=0.010000 best=0.010000
+    [eval 172 | 2m42s elapsed] | cycle 2/10 param 3/12 step 3/6 probe + BORDER_MAX_FRAC=0.0834375 obj=0.010000 best=0.010000
+    [eval 174 | 2m44s elapsed] | cycle 2/10 param 3/12 step 4/6 probe + BORDER_MAX_FRAC=0.0817188 obj=0.010000 best=0.010000
+    [eval 176 | 2m46s elapsed] | cycle 2/10 param 3/12 step 5/6 probe + BORDER_MAX_FRAC=0.0808594 obj=0.010000 best=0.010000
+    [eval 178 | 2m48s elapsed] | cycle 2/10 param 3/12 step 6/6 probe + BORDER_MAX_FRAC=0.0804297 obj=0.010000 best=0.010000
+    [eval 179 | 2m49s elapsed] | cycle 2/10 param 3/12 step 6/6 probe - BORDER_MAX_FRAC=0.0795703 obj=0.010000 best=0.010000
+    [eval 181 | 2m51s elapsed] | cycle 2/10 param 4/12 step 1/6 probe - VIG_DOWNSAMPLE_FRAC=0.002875 obj=1000000.011250 best=0.010000
+    [eval 183 | 2m53s elapsed] | cycle 2/10 param 4/12 step 2/6 probe - VIG_DOWNSAMPLE_FRAC=0.00325 obj=1000000.011250 best=0.010000
+    [eval 184 | 2m54s elapsed] | cycle 2/10 param 4/12 step 3/6 probe + VIG_DOWNSAMPLE_FRAC=0.0038125 obj=0.013600 best=0.010000
+    [eval 185 | 2m55s elapsed] | cycle 2/10 param 4/12 step 3/6 probe - VIG_DOWNSAMPLE_FRAC=0.0034375 obj=0.010000 best=0.010000
+    [eval 186 | 2m56s elapsed] | cycle 2/10 param 4/12 step 4/6 probe + VIG_DOWNSAMPLE_FRAC=0.00371875 obj=0.010000 best=0.010000
+    [eval 188 | 2m58s elapsed] | cycle 2/10 param 4/12 step 5/6 probe + VIG_DOWNSAMPLE_FRAC=0.00367188 obj=0.010000 best=0.010000
+    [eval 190 | 3m00s elapsed] | cycle 2/10 param 4/12 step 6/6 probe + VIG_DOWNSAMPLE_FRAC=0.00364844 obj=0.010000 best=0.010000
+    [eval 191 | 3m01s elapsed] | cycle 2/10 param 4/12 step 6/6 probe - VIG_DOWNSAMPLE_FRAC=0.00360156 obj=0.010000 best=0.010000
+    [eval 192 | 3m02s elapsed] | cycle 2/10 param 5/12 step 1/6 probe + VIG_INSET_FRAC=0.00725 obj=0.012100 best=0.010000
+    [eval 193 | 3m03s elapsed] | cycle 2/10 param 5/12 step 2/6 probe + VIG_INSET_FRAC=0.005625 obj=0.009900 best=0.009900  *
+    [eval 194 | 3m04s elapsed] | cycle 2/10 param 5/12 step 2/6 probe + VIG_INSET_FRAC=0.00725 obj=0.012100 best=0.009900
+    [eval 195 | 3m05s elapsed] | cycle 2/10 param 5/12 step 2/6 probe - VIG_INSET_FRAC=0.004 obj=0.010000 best=0.009900
+    [eval 196 | 3m07s elapsed] | cycle 2/10 param 5/12 step 3/6 probe + VIG_INSET_FRAC=0.0064375 obj=0.009900 best=0.009900
+    [eval 197 | 3m08s elapsed] | cycle 2/10 param 5/12 step 3/6 probe - VIG_INSET_FRAC=0.0048125 obj=0.010000 best=0.009900
+    [eval 198 | 3m09s elapsed] | cycle 2/10 param 5/12 step 4/6 probe + VIG_INSET_FRAC=0.00603125 obj=0.009900 best=0.009900
+    [eval 199 | 3m10s elapsed] | cycle 2/10 param 5/12 step 4/6 probe - VIG_INSET_FRAC=0.00521875 obj=0.010000 best=0.009900
+    [eval 200 | 3m11s elapsed] | cycle 2/10 param 5/12 step 5/6 probe + VIG_INSET_FRAC=0.00582812 obj=0.009900 best=0.009900
+    [eval 201 | 3m12s elapsed] | cycle 2/10 param 5/12 step 5/6 probe - VIG_INSET_FRAC=0.00542187 obj=0.009900 best=0.009900
+    [eval 202 | 3m14s elapsed] | cycle 2/10 param 5/12 step 6/6 probe + VIG_INSET_FRAC=0.00572656 obj=0.009900 best=0.009900
+    [eval 203 | 3m15s elapsed] | cycle 2/10 param 5/12 step 6/6 probe - VIG_INSET_FRAC=0.00552344 obj=0.009900 best=0.009900
+    [eval 204 | 3m17s elapsed] | cycle 2/10 param 6/12 step 1/6 probe + VIG_BINS=22 obj=1000000.008200 best=0.009900
+    [eval 205 | 3m18s elapsed] | cycle 2/10 param 6/12 step 1/6 probe - VIG_BINS=16 obj=0.010900 best=0.009900
+    [eval 206 | 3m19s elapsed] | cycle 2/10 param 6/12 step 2/6 probe + VIG_BINS=20 obj=0.012300 best=0.009900
+    [eval 207 | 3m20s elapsed] | cycle 2/10 param 6/12 step 2/6 probe - VIG_BINS=16 obj=0.010900 best=0.009900
+    [eval 208 | 3m22s elapsed] | cycle 2/10 param 6/12 step 3/6 probe + VIG_BINS=19 obj=0.010100 best=0.009900
+    [eval 209 | 3m23s elapsed] | cycle 2/10 param 6/12 step 3/6 probe - VIG_BINS=17 obj=0.016600 best=0.009900
+    [eval 210 | 3m24s elapsed] | cycle 2/10 param 6/12 step 4/6 probe + VIG_BINS=18.5 obj=0.009900 best=0.009900
+    [eval 211 | 3m25s elapsed] | cycle 2/10 param 6/12 step 4/6 probe - VIG_BINS=17.5 obj=0.009900 best=0.009900
+    [eval 212 | 3m26s elapsed] | cycle 2/10 param 6/12 step 5/6 probe + VIG_BINS=18.25 obj=0.009900 best=0.009900
+    [eval 213 | 3m28s elapsed] | cycle 2/10 param 6/12 step 5/6 probe - VIG_BINS=17.75 obj=0.009900 best=0.009900
+    [eval 214 | 3m29s elapsed] | cycle 2/10 param 6/12 step 6/6 probe + VIG_BINS=18.125 obj=0.009900 best=0.009900
+    [eval 215 | 3m30s elapsed] | cycle 2/10 param 6/12 step 6/6 probe - VIG_BINS=17.875 obj=0.009900 best=0.009900
+    [eval 216 | 3m31s elapsed] | cycle 2/10 param 7/12 step 1/6 probe + VIG_PROFILE_PCT=99 obj=0.010200 best=0.009900
+    [eval 217 | 3m32s elapsed] | cycle 2/10 param 7/12 step 1/6 probe - VIG_PROFILE_PCT=96.4023 obj=1000000.023450 best=0.009900
+    [eval 218 | 3m33s elapsed] | cycle 2/10 param 7/12 step 2/6 probe + VIG_PROFILE_PCT=99 obj=0.010200 best=0.009900
+    [eval 219 | 3m34s elapsed] | cycle 2/10 param 7/12 step 2/6 probe - VIG_PROFILE_PCT=97.5898 obj=0.036600 best=0.009900
+    [eval 220 | 3m35s elapsed] | cycle 2/10 param 7/12 step 3/6 probe + VIG_PROFILE_PCT=99 obj=0.010200 best=0.009900
+    [eval 221 | 3m37s elapsed] | cycle 2/10 param 7/12 step 3/6 probe - VIG_PROFILE_PCT=98.1836 obj=0.020400 best=0.009900
+    [eval 222 | 3m38s elapsed] | cycle 2/10 param 7/12 step 4/6 probe + VIG_PROFILE_PCT=99 obj=0.010200 best=0.009900
+    [eval 223 | 3m39s elapsed] | cycle 2/10 param 7/12 step 4/6 probe - VIG_PROFILE_PCT=98.4805 obj=0.020900 best=0.009900
+    [eval 224 | 3m40s elapsed] | cycle 2/10 param 7/12 step 5/6 probe + VIG_PROFILE_PCT=98.9258 obj=0.010700 best=0.009900
+    [eval 225 | 3m41s elapsed] | cycle 2/10 param 7/12 step 5/6 probe - VIG_PROFILE_PCT=98.6289 obj=0.012000 best=0.009900
+    [eval 226 | 3m43s elapsed] | cycle 2/10 param 7/12 step 6/6 probe + VIG_PROFILE_PCT=98.8516 obj=0.010600 best=0.009900
+    [eval 227 | 3m44s elapsed] | cycle 2/10 param 7/12 step 6/6 probe - VIG_PROFILE_PCT=98.7031 obj=0.011800 best=0.009900
+    [eval 228 | 3m45s elapsed] | cycle 2/10 param 8/12 step 1/6 probe + VIG_MIN_BIN_SAMPLES=30 obj=0.009900 best=0.009900
+    [eval 229 | 3m46s elapsed] | cycle 2/10 param 8/12 step 1/6 probe - VIG_MIN_BIN_SAMPLES=20 obj=0.009900 best=0.009900
+    [eval 230 | 3m47s elapsed] | cycle 2/10 param 8/12 step 2/6 probe + VIG_MIN_BIN_SAMPLES=27.5 obj=0.009900 best=0.009900
+    [eval 231 | 3m49s elapsed] | cycle 2/10 param 8/12 step 2/6 probe - VIG_MIN_BIN_SAMPLES=22.5 obj=0.009900 best=0.009900
+    [eval 232 | 3m50s elapsed] | cycle 2/10 param 8/12 step 3/6 probe + VIG_MIN_BIN_SAMPLES=26.25 obj=0.009900 best=0.009900
+    [eval 233 | 3m51s elapsed] | cycle 2/10 param 8/12 step 3/6 probe - VIG_MIN_BIN_SAMPLES=23.75 obj=0.009900 best=0.009900
+    [eval 234 | 3m53s elapsed] | cycle 2/10 param 8/12 step 4/6 probe + VIG_MIN_BIN_SAMPLES=25.625 obj=0.009900 best=0.009900
+    [eval 235 | 3m54s elapsed] | cycle 2/10 param 8/12 step 4/6 probe - VIG_MIN_BIN_SAMPLES=24.375 obj=0.009900 best=0.009900
+    [eval 236 | 3m55s elapsed] | cycle 2/10 param 8/12 step 5/6 probe + VIG_MIN_BIN_SAMPLES=25.3125 obj=0.009900 best=0.009900
+    [eval 237 | 3m56s elapsed] | cycle 2/10 param 8/12 step 5/6 probe - VIG_MIN_BIN_SAMPLES=24.6875 obj=0.009900 best=0.009900
+    [eval 238 | 3m58s elapsed] | cycle 2/10 param 8/12 step 6/6 probe + VIG_MIN_BIN_SAMPLES=25.1562 obj=0.009900 best=0.009900
+    [eval 239 | 3m59s elapsed] | cycle 2/10 param 8/12 step 6/6 probe - VIG_MIN_BIN_SAMPLES=24.8438 obj=0.009900 best=0.009900
+    [eval 240 | 4m00s elapsed] | cycle 2/10 param 9/12 step 1/6 probe + VIG_MIN_STRENGTH=0.026875 obj=0.009900 best=0.009900
+    [eval 241 | 4m02s elapsed] | cycle 2/10 param 9/12 step 1/6 probe - VIG_MIN_STRENGTH=0.013125 obj=0.009900 best=0.009900
+    [eval 242 | 4m03s elapsed] | cycle 2/10 param 9/12 step 2/6 probe + VIG_MIN_STRENGTH=0.0234375 obj=0.009900 best=0.009900
+    [eval 243 | 4m05s elapsed] | cycle 2/10 param 9/12 step 2/6 probe - VIG_MIN_STRENGTH=0.0165625 obj=0.009900 best=0.009900
+    [eval 244 | 4m06s elapsed] | cycle 2/10 param 9/12 step 3/6 probe + VIG_MIN_STRENGTH=0.0217188 obj=0.009900 best=0.009900
+    [eval 245 | 4m07s elapsed] | cycle 2/10 param 9/12 step 3/6 probe - VIG_MIN_STRENGTH=0.0182812 obj=0.009900 best=0.009900
+    [eval 246 | 4m09s elapsed] | cycle 2/10 param 9/12 step 4/6 probe + VIG_MIN_STRENGTH=0.0208594 obj=0.009900 best=0.009900
+    [eval 247 | 4m10s elapsed] | cycle 2/10 param 9/12 step 4/6 probe - VIG_MIN_STRENGTH=0.0191406 obj=0.009900 best=0.009900
+    [eval 248 | 4m11s elapsed] | cycle 2/10 param 9/12 step 5/6 probe + VIG_MIN_STRENGTH=0.0204297 obj=0.009900 best=0.009900
+    [eval 249 | 4m13s elapsed] | cycle 2/10 param 9/12 step 5/6 probe - VIG_MIN_STRENGTH=0.0195703 obj=0.009900 best=0.009900
+    [eval 250 | 4m14s elapsed] | cycle 2/10 param 9/12 step 6/6 probe + VIG_MIN_STRENGTH=0.0202148 obj=0.009900 best=0.009900
+    [eval 251 | 4m15s elapsed] | cycle 2/10 param 9/12 step 6/6 probe - VIG_MIN_STRENGTH=0.0197852 obj=0.009900 best=0.009900
+    [eval 252 | 4m17s elapsed] | cycle 2/10 param 10/12 step 1/6 probe + VIG_PEAK_CENTER_FRAC=0.18125 obj=0.009900 best=0.009900
+    [eval 253 | 4m18s elapsed] | cycle 2/10 param 10/12 step 1/6 probe - VIG_PEAK_CENTER_FRAC=0.11875 obj=0.009900 best=0.009900
+    [eval 254 | 4m19s elapsed] | cycle 2/10 param 10/12 step 2/6 probe + VIG_PEAK_CENTER_FRAC=0.165625 obj=0.009900 best=0.009900
+    [eval 255 | 4m20s elapsed] | cycle 2/10 param 10/12 step 2/6 probe - VIG_PEAK_CENTER_FRAC=0.134375 obj=0.009900 best=0.009900
+    [eval 256 | 4m22s elapsed] | cycle 2/10 param 10/12 step 3/6 probe + VIG_PEAK_CENTER_FRAC=0.157812 obj=0.009900 best=0.009900
+    [eval 257 | 4m23s elapsed] | cycle 2/10 param 10/12 step 3/6 probe - VIG_PEAK_CENTER_FRAC=0.142187 obj=0.009900 best=0.009900
+    [eval 258 | 4m24s elapsed] | cycle 2/10 param 10/12 step 4/6 probe + VIG_PEAK_CENTER_FRAC=0.153906 obj=0.009900 best=0.009900
+    [eval 259 | 4m25s elapsed] | cycle 2/10 param 10/12 step 4/6 probe - VIG_PEAK_CENTER_FRAC=0.146094 obj=0.009900 best=0.009900
+    [eval 260 | 4m27s elapsed] | cycle 2/10 param 10/12 step 5/6 probe + VIG_PEAK_CENTER_FRAC=0.151953 obj=0.009900 best=0.009900
+    [eval 261 | 4m28s elapsed] | cycle 2/10 param 10/12 step 5/6 probe - VIG_PEAK_CENTER_FRAC=0.148047 obj=0.009900 best=0.009900
+    [eval 262 | 4m29s elapsed] | cycle 2/10 param 10/12 step 6/6 probe + VIG_PEAK_CENTER_FRAC=0.150977 obj=0.009900 best=0.009900
+    [eval 263 | 4m30s elapsed] | cycle 2/10 param 10/12 step 6/6 probe - VIG_PEAK_CENTER_FRAC=0.149023 obj=0.009900 best=0.009900
+    [eval 264 | 4m31s elapsed] | cycle 2/10 param 11/12 step 1/6 probe + VIG_TAIL_CUT_REL=0.981875 obj=0.009900 best=0.009900
+    [eval 266 | 4m33s elapsed] | cycle 2/10 param 11/12 step 2/6 probe + VIG_TAIL_CUT_REL=0.975938 obj=0.009900 best=0.009900
+    [eval 268 | 4m35s elapsed] | cycle 2/10 param 11/12 step 3/6 probe + VIG_TAIL_CUT_REL=0.972969 obj=0.009900 best=0.009900
+    [eval 270 | 4m37s elapsed] | cycle 2/10 param 11/12 step 4/6 probe + VIG_TAIL_CUT_REL=0.971484 obj=0.009900 best=0.009900
+    [eval 272 | 4m39s elapsed] | cycle 2/10 param 11/12 step 5/6 probe + VIG_TAIL_CUT_REL=0.970742 obj=0.009900 best=0.009900
+    [eval 274 | 4m41s elapsed] | cycle 2/10 param 11/12 step 6/6 probe + VIG_TAIL_CUT_REL=0.970371 obj=0.009900 best=0.009900
+    [eval 275 | 4m42s elapsed] | cycle 2/10 param 11/12 step 6/6 probe - VIG_TAIL_CUT_REL=0.969629 obj=0.009900 best=0.009900
+    [eval 276 | 4m43s elapsed] | cycle 2/10 param 12/12 step 1/6 probe + VIG_TAIL_JUMP_MAX=1.73125 obj=0.009900 best=0.009900
+    [eval 278 | 4m45s elapsed] | cycle 2/10 param 12/12 step 2/6 probe + VIG_TAIL_JUMP_MAX=1.61563 obj=0.009900 best=0.009900
+    [eval 279 | 4m46s elapsed] | cycle 2/10 param 12/12 step 2/6 probe - VIG_TAIL_JUMP_MAX=1.38437 obj=0.009900 best=0.009900
+    [eval 280 | 4m47s elapsed] | cycle 2/10 param 12/12 step 3/6 probe + VIG_TAIL_JUMP_MAX=1.55781 obj=0.009900 best=0.009900
+    [eval 281 | 4m48s elapsed] | cycle 2/10 param 12/12 step 3/6 probe - VIG_TAIL_JUMP_MAX=1.44219 obj=0.009900 best=0.009900
+    [eval 282 | 4m49s elapsed] | cycle 2/10 param 12/12 step 4/6 probe + VIG_TAIL_JUMP_MAX=1.52891 obj=0.009900 best=0.009900
+    [eval 283 | 4m50s elapsed] | cycle 2/10 param 12/12 step 4/6 probe - VIG_TAIL_JUMP_MAX=1.47109 obj=0.009900 best=0.009900
+    [eval 284 | 4m52s elapsed] | cycle 2/10 param 12/12 step 5/6 probe + VIG_TAIL_JUMP_MAX=1.51445 obj=0.009900 best=0.009900
+    [eval 285 | 4m53s elapsed] | cycle 2/10 param 12/12 step 5/6 probe - VIG_TAIL_JUMP_MAX=1.48555 obj=0.009900 best=0.009900
+    [eval 286 | 4m54s elapsed] | cycle 2/10 param 12/12 step 6/6 probe + VIG_TAIL_JUMP_MAX=1.50723 obj=0.009900 best=0.009900
+    [eval 287 | 4m55s elapsed] | cycle 2/10 param 12/12 step 6/6 probe - VIG_TAIL_JUMP_MAX=1.49277 obj=0.009900 best=0.009900
+
+Session written: C:\Users\ilyap\AppData\Local\darktable\lua\ilya\auto_negadoctor\tests\calibrations\2026-12-05_002333_vignette_06
+  objective 1000000.0104 -> 0.0099 (287 trial(s), 351.96s)
+  rejected 0 resid 0.0099
+  BORDER_DARK_THR: 0.0200 -> 0.0200
+  BORDER_PAD_FRAC: 0.0040 -> 0.0040
+  BORDER_MAX_FRAC: 0.0800 -> 0.0800
+  VIG_DOWNSAMPLE_FRAC: 0.0036 -> 0.0036
+  VIG_INSET_FRAC: 0.0071 -> 0.0056
+  VIG_BINS: 22.0000 -> 18.0000
+  VIG_PROFILE_PCT: 98.7773 -> 98.7773
+  VIG_MIN_BIN_SAMPLES: 25.0000 -> 25.0000
+  VIG_MIN_STRENGTH: 0.0200 -> 0.0200
+  VIG_PEAK_CENTER_FRAC: 0.1500 -> 0.1500
+  VIG_TAIL_CUT_REL: 0.9700 -> 0.9700
+  VIG_TAIL_JUMP_MAX: 1.5000 -> 1.5000
+[chain] rejected rolls 0, median residual 0.0099
+[chain] ADOPTED as stage preset vignette_05Dec2026 -> preset chain_05Dec2026_1_vignette
+
+######################################################################
+# STEP 2/5  NN film base   (config film_base_nn_cv, base preset chain_05Dec2026_1_vignette)
+######################################################################
+$ C:\Users\ilyap\AppData\Local\darktable\lua\ilya\auto_negadoctor\tests\run_calibration.py --config C:\Users\ilyap\AppData\Local\darktable\lua\ilya\auto_negadoctor\tests\calibrations\configs\film_base_nn_cv.json --base-preset chain_05Dec2026_1_vignette --comment Retrain the NN pipeline on every ground-truth roll: vignette check (re-fit only if a roll is rejected) -> NN film base -> NN crop -> the B&W rolls' mono crop (skipped without B&W crop ground truth) -> direct NN inversion (+ its B&W prior), each step on the preset the step before produced, adopted when it wins its held-out verdict. — retrain chain 05Dec2026, step 2 (film_base) on chain_05Dec2026_1_vignette
+======================================================================
+CALIBRATION  kind=film_base_nn  method=train + cross-validation  rolls=11 (2209-3, 2305-1, 2306-07-1, 2308-10-1, 2404-06-1, 2406-07-1, 2410-1, 2506-1, 2510-11-1, 2511-12-1, 2512-2601-1)
+  metric: the film_base metric for the NN film base (the base COLOUR picked from all frames' colours): sum over rolls of the density error beyond base_tol_d vs your approved base, vs the base preset's own film base (its model); with cross-validation every roll is scored by a model that never saw it
+======================================================================
+Vignette estimate: strength=1.000 radius=0.300 steepness=0.925 (corner falloff 64.9%, fit residual 0.0308) — darktable lens module manual vignette values
+Film type: black & white ({'median_rg': 0.0126, 'threshold': 0.15, 'bw': True})
+Global film base (NN model nn_base_01Dec2026, B&W): 2209-3-0017 rect=[180, 135, 45, 60] rgb=['0.4054', '0.3907', '0.4528'] factor=0.0125
+[film-base-nn] roll 2209-3: 37 frames, 0 colour cells, approved base = override 2209-3-0013 (re-measured) in 14.5s
+[film-base-nn] roll 2209-3: B&W — not used (the NN film base is colour-only; B&W keeps the grey base search)
+Vignette estimate: strength=0.675 radius=0.125 steepness=0.850 (corner falloff 53.4%, fit residual 0.012) — darktable lens module manual vignette values
+Film type: colour ({'median_rg': 0.3098, 'threshold': 0.15, 'bw': False})
+Global film base (NN model nn_base_01Dec2026): DSC_0001 rect=[1126, 285, 45, 789] rgb=['0.3329', '0.1852', '0.1371'] factor=0.012755
+[film-base-nn] roll 2305-1: 39 frames, 23767 colour cells, approved base = approved_auto DSC_0001 (re-measured) in 20.8s
+Vignette estimate: strength=0.475 radius=0.050 steepness=0.975 (corner falloff 48.1%, fit residual 0.0202) — darktable lens module manual vignette values
+Film type: black & white ({'median_rg': 0.0159, 'threshold': 0.15, 'bw': True})
+Global film base (NN model nn_base_01Dec2026, B&W): DSC_0004 rect=[1518, 767, 112, 45] rgb=['0.3596', '0.3451', '0.4226'] factor=0.012755
+[film-base-nn] roll 2306-07-1: 34 frames, 0 colour cells, approved base = override DSC_0004 (re-measured) in 14.4s
+[film-base-nn] roll 2306-07-1: B&W — not used (the NN film base is colour-only; B&W keeps the grey base search)
+Vignette estimate: strength=0.950 radius=0.175 steepness=0.725 (corner falloff 57.9%, fit residual 0.0067) — darktable lens module manual vignette values
+Film type: black & white ({'median_rg': 0.0159, 'threshold': 0.15, 'bw': True})
+Global film base (NN model nn_base_01Dec2026, B&W): DSC_0010 rect=[150, 142, 195, 352] rgb=['0.4016', '0.3867', '0.4669'] factor=0.012755
+[film-base-nn] roll 2308-10-1: 38 frames, 0 colour cells, approved base = override DSC_0009 (re-measured) in 14.0s
+[film-base-nn] roll 2308-10-1: B&W — not used (the NN film base is colour-only; B&W keeps the grey base search)
+Vignette estimate: strength=0.725 radius=0.150 steepness=0.900 (corner falloff 56.6%, fit residual 0.0099) — darktable lens module manual vignette values
+Film type: colour ({'median_rg': 0.2825, 'threshold': 0.15, 'bw': False})
+Global film base (NN model nn_base_01Dec2026): DSC_0001 rect=[1224, 262, 75, 315] rgb=['0.6758', '0.3831', '0.2201'] factor=0.02551
+[film-base-nn] roll 2404-06-1: 37 frames, 26814 colour cells, approved base = approved_auto DSC_0001 (re-measured) in 16.5s
+Vignette estimate: strength=0.650 radius=0.125 steepness=0.900 (corner falloff 53.9%, fit residual 0.0079) — darktable lens module manual vignette values
+Film type: colour ({'median_rg': 0.2992, 'threshold': 0.15, 'bw': False})
+Global film base (NN model nn_base_01Dec2026): DSC_0001 rect=[1141, 240, 60, 849] rgb=['0.7147', '0.3935', '0.2360'] factor=0.02551
+[film-base-nn] roll 2406-07-1: 37 frames, 25437 colour cells, approved base = override DSC_0001 (re-measured) in 13.7s
+Vignette estimate: strength=0.750 radius=0.125 steepness=0.850 (corner falloff 56.0%, fit residual 0.0134) — darktable lens module manual vignette values
+Film type: colour ({'median_rg': 0.2997, 'threshold': 0.15, 'bw': False})
+Global film base (NN model nn_base_01Dec2026): DSC_0002 rect=[1856, 827, 30, 300] rgb=['1.3523', '0.7686', '0.4475'] factor=0.05102
+[film-base-nn] roll 2410-1: 39 frames, 19584 colour cells, approved base = override DSC_0001 (re-measured) in 13.7s
+Vignette estimate: strength=0.825 radius=0.125 steepness=0.850 (corner falloff 58.4%, fit residual 0.0428) — darktable lens module manual vignette values
+Film type: colour ({'median_rg': 0.2894, 'threshold': 0.15, 'bw': False})
+Global film base (NN model nn_base_01Dec2026): DSC_0002 rect=[804, 157, 52, 954] rgb=['1.3337', '0.7620', '0.4016'] factor=0.013223
+[film-base-nn] roll 2506-1: 38 frames, 26735 colour cells, approved base = approved_auto DSC_0002 (re-measured) in 15.4s
+Vignette estimate: strength=0.950 radius=0.125 steepness=0.550 (corner falloff 51.1%, fit residual 0.0054) — darktable lens module manual vignette values
+Film type: colour ({'median_rg': 0.2719, 'threshold': 0.15, 'bw': False})
+Global film base (NN model nn_base_01Dec2026): DSC_0039 rect=[1578, 804, 127, 187] rgb=['0.5640', '0.3120', '0.1789'] factor=0.0066116
+[film-base-nn] roll 2510-11-1: 38 frames, 27352 colour cells, approved base = override DSC_0002 (re-measured) in 18.6s
+Vignette estimate: strength=0.450 radius=0.125 steepness=1.000 (corner falloff 47.4%, fit residual 0.0076) — darktable lens module manual vignette values
+Film type: colour ({'median_rg': 0.2794, 'threshold': 0.15, 'bw': False})
+Global film base (NN model nn_base_01Dec2026): DSC_0002 rect=[337, 247, 480, 714] rgb=['0.6689', '0.3754', '0.2053'] factor=0.007716
+[film-base-nn] roll 2511-12-1: 37 frames, 23336 colour cells, approved base = approved_auto DSC_0002 (re-measured) in 14.5s
+Vignette estimate: strength=0.925 radius=0.100 steepness=0.575 (corner falloff 51.5%, fit residual 0.0085) — darktable lens module manual vignette values
+Film type: colour ({'median_rg': 0.3475, 'threshold': 0.15, 'bw': False})
+Global film base (NN model nn_base_01Dec2026): DSC_0021 rect=[187, 150, 390, 82] rgb=['0.7231', '0.3437', '0.2141'] factor=0.007716
+[film-base-nn] roll 2512-2601-1: 37 frames, 25628 colour cells, approved base = approved_auto DSC_0001 (re-measured) in 12.7s
+[film-base-nn] 8 roll(s) with an approved base: 2305-1, 2404-06-1, 2406-07-1, 2410-1, 2506-1, 2510-11-1, 2511-12-1, 2512-2601-1
+[film-base-nn] fold 1/8: hold out 2305-1, train on 7 roll(s)
+[film-base-nn] fold 1 seed 0: final loss 1.6702
+[film-base-nn] fold 1 seed 1: final loss 1.5767
+[film-base-nn] fold 1 seed 2: final loss 1.6409
+[film-base-nn] fold 1 seed 3: final loss 2.0239
+[film-base-nn] fold 1 seed 4: final loss 1.3312
+[film-base-nn] fold 1: 2305-1 error 0.0033 D (baseline) -> 0.0025 D (NN)
+[film-base-nn] fold 2/8: hold out 2404-06-1, train on 7 roll(s)
+[film-base-nn] fold 2 seed 0: final loss 1.5712
+[film-base-nn] fold 2 seed 1: final loss 1.5942
+[film-base-nn] fold 2 seed 2: final loss 1.6472
+[film-base-nn] fold 2 seed 3: final loss 2.1758
+[film-base-nn] fold 2 seed 4: final loss 1.3848
+[film-base-nn] fold 2: 2404-06-1 error 0.0025 D (baseline) -> 0.0018 D (NN)
+[film-base-nn] fold 3/8: hold out 2406-07-1, train on 7 roll(s)
+[film-base-nn] fold 3 seed 0: final loss 1.6183
+[film-base-nn] fold 3 seed 1: final loss 1.5641
+[film-base-nn] fold 3 seed 2: final loss 1.6051
+[film-base-nn] fold 3 seed 3: final loss 2.2163
+[film-base-nn] fold 3 seed 4: final loss 1.4689
+[film-base-nn] fold 3: 2406-07-1 error 0.0017 D (baseline) -> 0.0014 D (NN)
+[film-base-nn] fold 4/8: hold out 2410-1, train on 7 roll(s)
+[film-base-nn] fold 4 seed 0: final loss 1.5612
+[film-base-nn] fold 4 seed 1: final loss 1.3820
+[film-base-nn] fold 4 seed 2: final loss 1.5805
+[film-base-nn] fold 4 seed 3: final loss 2.0790
+[film-base-nn] fold 4 seed 4: final loss 1.2391
+[film-base-nn] fold 4: 2410-1 error 0.0079 D (baseline) -> 0.0068 D (NN)
+[film-base-nn] fold 5/8: hold out 2506-1, train on 7 roll(s)
+[film-base-nn] fold 5 seed 0: final loss 1.6268
+[film-base-nn] fold 5 seed 1: final loss 1.6514
+[film-base-nn] fold 5 seed 2: final loss 1.6741
+[film-base-nn] fold 5 seed 3: final loss 2.3098
+[film-base-nn] fold 5 seed 4: final loss 1.4451
+[film-base-nn] fold 5: 2506-1 error 0.0032 D (baseline) -> 0.0019 D (NN)
+[film-base-nn] fold 6/8: hold out 2510-11-1, train on 7 roll(s)
+[film-base-nn] fold 6 seed 0: final loss 0.9728
+[film-base-nn] fold 6 seed 1: final loss 0.8826
+[film-base-nn] fold 6 seed 2: final loss 0.9457
+[film-base-nn] fold 6 seed 3: final loss 1.2064
+[film-base-nn] fold 6 seed 4: final loss 0.7682
+[film-base-nn] fold 6: 2510-11-1 error 0.0184 D (baseline) -> 0.0206 D (NN)
+[film-base-nn] fold 7/8: hold out 2511-12-1, train on 7 roll(s)
+[film-base-nn] fold 7 seed 0: final loss 1.4313
+[film-base-nn] fold 7 seed 1: final loss 1.3780
+[film-base-nn] fold 7 seed 2: final loss 1.3928
+[film-base-nn] fold 7 seed 3: final loss 1.7341
+[film-base-nn] fold 7 seed 4: final loss 1.2641
+[film-base-nn] fold 7: 2511-12-1 error 0.0042 D (baseline) -> 0.0040 D (NN)
+[film-base-nn] fold 8/8: hold out 2512-2601-1, train on 7 roll(s)
+[film-base-nn] fold 8 seed 0: final loss 1.3499
+[film-base-nn] fold 8 seed 1: final loss 1.2758
+[film-base-nn] fold 8 seed 2: final loss 1.3092
+[film-base-nn] fold 8 seed 3: final loss 1.8228
+[film-base-nn] fold 8 seed 4: final loss 1.2048
+[film-base-nn] fold 8: 2512-2601-1 error 0.0046 D (baseline) -> 0.0033 D (NN)
+[film-base-nn] final model: training on ALL 8 rolls
+[film-base-nn] final seed 0: final loss 1.4908
+[film-base-nn] final seed 1: final loss 1.4865
+[film-base-nn] final seed 2: final loss 1.5309
+[film-base-nn] final seed 3: final loss 1.9896
+[film-base-nn] final seed 4: final loss 1.3354
+
+Session written: C:\Users\ilyap\AppData\Local\darktable\lua\ilya\auto_negadoctor\tests\calibrations\2026-12-05_003021_film_base_nn_02
+  objective 0.0000 (baseline) -> 0.0006 (406.35s)
+  wrong 0->1/8 rolls (out-of-fold (held-out)), median err 0.0037->0.0029 D, max 0.0184->0.0206 D DO NOT ADOPT
+[chain] Verdict: DO NOT ADOPT — wrong rolls 0 (baseline) -> 1 (NN), newly wrong 1; median error 0.0037 -> 0.0029 D; max 0.0184 -> 0.0206 D.
+[chain] NOT adopted, and film_base 'nn_base_01Dec2026' can't be kept: it was trained on a different upstream than chain_05Dec2026_1_vignette gives it — STOPPING

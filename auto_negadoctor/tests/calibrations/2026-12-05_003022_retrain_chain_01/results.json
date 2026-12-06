@@ -1,0 +1,44 @@
+{
+  "base": "default_nn_base_nn_crop_bw_mono04Dec_and_nn_direct_inversion",
+  "tag": "05Dec2026",
+  "steps": [
+    {
+      "step": "vignette",
+      "title": "vignette (check; re-fit only when a roll is rejected)",
+      "base": "default_nn_base_nn_crop_bw_mono04Dec_and_nn_direct_inversion",
+      "config": "vignette_default",
+      "sessions": [
+        "2026-12-05_001737_vignette_05",
+        "2026-12-05_002333_vignette_06"
+      ],
+      "verdict": "rejected rolls 0, median residual 0.0099",
+      "action": "ADOPTED as stage preset vignette_05Dec2026 -> preset chain_05Dec2026_1_vignette",
+      "stage_preset": "vignette_05Dec2026",
+      "preset": "chain_05Dec2026_1_vignette",
+      "warnings": [
+        "film_base 'nn_base_01Dec2026' was calibrated on vignette 'default', but here vignette is 'vignette_05Dec2026' (different values)",
+        "crop 'nn_crop_01Dec2026_bw_mono04Dec' was calibrated on vignette 'default', but here vignette is 'vignette_05Dec2026' (different values)",
+        "inversion 'nn_direct_01Dec2026' was calibrated on vignette 'default', but here vignette is 'vignette_05Dec2026' (different values)",
+        "inversion 'nn_direct_01Dec2026' was calibrated on crop 'nn_crop_01Dec2026', but here crop is 'nn_crop_01Dec2026_bw_mono04Dec' (different values)"
+      ]
+    },
+    {
+      "step": "film_base",
+      "title": "NN film base",
+      "base": "chain_05Dec2026_1_vignette",
+      "config": "film_base_nn_cv",
+      "sessions": [
+        "2026-12-05_003021_film_base_nn_02"
+      ],
+      "verdict": "Verdict: DO NOT ADOPT \u2014 wrong rolls 0 (baseline) -> 1 (NN), newly wrong 1; median error 0.0037 -> 0.0029 D; max 0.0184 -> 0.0206 D.",
+      "action": "NOT adopted, and film_base 'nn_base_01Dec2026' can't be kept: it was trained on a different upstream than chain_05Dec2026_1_vignette gives it"
+    }
+  ],
+  "final": null,
+  "warnings": [],
+  "activated": null,
+  "status": "stopped",
+  "resume_base": "chain_05Dec2026_1_vignette",
+  "last_preset": "chain_05Dec2026_1_vignette",
+  "wall_seconds": 822.23
+}

@@ -1,15 +1,20 @@
 """Training/evaluation DATASET for the NN crop stage (specs/08_nn_crop.md).
 
-Per annotated roll, runs the analytical prefix ONCE under a base preset (vignette +
-the global film base — everything UPSTREAM of the crop) and stores, per frame with
+Per annotated roll, runs the prefix ONCE under a base preset (vignette + the
+global film base — everything UPSTREAM of the crop) and stores, per frame with
 a hand-drawn crop:
   - the four edge PROFILES (crop_nn.edge_profiles — exactly what production feeds
     the model) on the vignette-corrected frame, plus `jitter_views` copies with the
     film base perturbed (±JITTER_D per channel: label-consistent augmentation — the
-    crop doesn't move when the base estimate is a little off)
+    crop doesn't move when the base estimate is a little off). `mono` datasets
+    hold the GREY profiles a mono model reads (edge_profiles(..., mono=True); the
+    jitter is then one shift for all channels) and are cached separately
   - the hand-drawn crop (normalized rect + margins as fractions)
-  - the base preset's ANALYTICAL crop of the same frame (the baseline every score
-    is compared with, and the wide-rebate guard's input)
+  - the base preset's OWN crop of the same frame (`baseline`, what every score is
+    compared with): its crop model's (production's roll decision over the roll's
+    hand-cropped frames) where the preset names one that applies, else NO crop
+    (margins 0 — the analytical crop was removed 2026-12-04; such a roll has no
+    crop in production)
   - frame dims (export px) and the canonical size the profile bins index
 
 Cached under tests/nn_cache/crop/ (gitignored; safe to delete — it is rebuilt),
@@ -38,7 +43,8 @@ import auto_negadoctor as an          # noqa: E402
 import crop_nn                        # noqa: E402
 import run_quality_tests as rqt       # noqa: E402
 
-DATASET_VERSION = 1
+DATASET_VERSION = 3          # 2: `baseline` = the base preset's own crop;
+                             # 3: no model -> baseline = no crop (no analytical)
 CACHE_DIR = TESTS_DIR / "nn_cache" / "crop"
 JITTER_D = 0.03          # film-base perturbation of the jitter views (log10 / channel)
 UPSTREAM = ("vignette", "film_base", "crop")   # stages whose values shape the data
@@ -49,13 +55,20 @@ def _preset_label(preset):
     return p.parent.name + "-" + p.stem if p.suffix == ".json" else p.name
 
 
-def _cache_key(roll, preset, jitter_views):
+def _cache_key(roll, preset, jitter_views, mono=False):
     cfg = an._tuning.load(preset)
     h = hashlib.sha256()
     h.update(f"ds{DATASET_VERSION}|feat{crop_nn.FEATURE_VERSION}|j{jitter_views}"
              .encode())
+    if mono:
+        h.update(b"|mono")
     for s in UPSTREAM:
         h.update(f"{s}:{an._tuning.stage_digest(cfg, s)}".encode())
+    for name in sorted({cfg.CROP_NN_MODEL, cfg.CROP_NN_MODEL_BW} - {""}):
+        # the baseline crop models' files (a retrained model may keep its name)
+        md = crop_nn.resolve_model_dir(name)
+        for f in (crop_nn.META_FILE, crop_nn.WEIGHTS_FILE):
+            h.update((md / f).read_bytes())
     if cfg.FILM_BASE_NN_MODEL:
         # the NN film base's files (a retrained model may keep its name)
         import film_base_nn
@@ -81,9 +94,10 @@ def _margins(rect):
     return [x, y, 1.0 - x - rw, 1.0 - y - rh]
 
 
-def build_roll(roll, preset, jitter_views, log=print):
+def build_roll(roll, preset, jitter_views, log=print, mono=False):
     """Run the upstream stages on one roll under `preset` and extract every
-    hand-cropped frame's record. Returns the dataset dict (see module doc)."""
+    hand-cropped frame's record (grey profiles when `mono`). Returns the dataset
+    dict (see module doc)."""
     cfg = an._tuning.load(preset)
     t0 = time.perf_counter()
     gt = rqt._load_gt_crops(roll["fixtures"])
@@ -102,6 +116,7 @@ def build_roll(roll, preset, jitter_views, log=print):
         log(f"[crop-data] roll {roll['id']}: no film base found — skipped")
         return _pack(roll["id"], preset, bw, [])
     items = [fr for fr in prefix["frames"] if not fr.get("error") and fr["stem"] in gt]
+    base_model, _note = an.crop_model_for(cfg, bw)   # the baseline's crop model
 
     def _one(fr):
         stem = fr["stem"]
@@ -109,21 +124,33 @@ def build_roll(roll, preset, jitter_views, log=print):
         dmin = np.asarray(an.dmin_for_frame(prefix["winner_rgb"],
                                             prefix["winner_factor"],
                                             fr["exposure_factor"]), np.float32)
-        analytical = an.detect_content_crop(lin, dmin, cfg, bw=bw)
+        base_item = base_model.prepare(lin, dmin) if base_model is not None else None
+        baseline = (0, 0, 0, 0) if base_model is None else None   # no crop
         rng = np.random.default_rng(int(hashlib.md5(
             f"{roll['id']}/{stem}".encode()).hexdigest()[:8], 16))
         views = []
         for v in range(1 + jitter_views):
-            d = dmin if v == 0 else dmin * 10.0 ** rng.uniform(-JITTER_D, JITTER_D, 3)
-            profiles, canon = crop_nn.edge_profiles(lin, d)
+            # a mono model sees one grey base: jitter it as a whole
+            d = dmin if v == 0 else dmin * 10.0 ** rng.uniform(
+                -JITTER_D, JITTER_D, 1 if mono else 3)
+            profiles, canon = crop_nn.edge_profiles(lin, d, mono=mono)
             views.append([p.astype(np.float16) for p in profiles])
         h, w = lin.shape[:2]
         return {"stem": stem, "views": views, "canon": list(canon),
                 "dims": [int(h), int(w)], "gt_rect": [float(v) for v in gt[stem]],
                 "gt_margins": _margins(gt[stem]),
-                "analytical": [int(v) for v in analytical]}
+                "baseline": [int(v) for v in baseline] if baseline else None,
+                "_base_item": base_item}
 
     recs = an._map_frames(_one, items, an._proc_workers(len(items)))
+    if base_model is not None:
+        # the baseline model's crops, decided per roll as production does
+        for r, (border, info) in zip(recs, base_model.decide_roll(
+                [r["_base_item"] for r in recs])):
+            r["baseline"] = ([int(v) for v in border] if border is not None
+                             else [0, 0, 0, 0])
+    for r in recs:
+        r.pop("_base_item", None)
     log(f"[crop-data] roll {roll['id']}: {len(recs)} frame(s) in "
         f"{time.perf_counter() - t0:.1f}s")
     return _pack(roll["id"], preset, bw, recs)
@@ -163,16 +190,17 @@ def _load(path):
             "frames": frames}
 
 
-def load_roll(roll, preset, jitter_views=2, log=print, rebuild=False):
-    """The roll's dataset under `preset` — from the cache when its key matches,
-    else built (and cached)."""
-    key = _cache_key(roll, preset, jitter_views)
-    label = _preset_label(preset)
+def load_roll(roll, preset, jitter_views=2, log=print, rebuild=False, mono=False):
+    """The roll's dataset under `preset` (grey profiles when `mono`) — from the
+    cache when its key matches, else built (and cached)."""
+    key = _cache_key(roll, preset, jitter_views, mono)
+    # a distinct label: the stale-cache sweep below must not take the other one
+    label = _preset_label(preset) + ("-mono" if mono else "")
     path = CACHE_DIR / f"{roll['id']}__{label}__{key}.npz"
     if path.is_file() and not rebuild:
         log(f"[crop-data] roll {roll['id']}: cached ({path.name})")
         return _load(path)
-    ds = build_roll(roll, preset, jitter_views, log)
+    ds = build_roll(roll, preset, jitter_views, log, mono)
     for old in CACHE_DIR.glob(f"{roll['id']}__{label}__*.npz"):
         if old != path:
             old.unlink()       # stale cache of this roll+preset (rebuildable)
@@ -186,6 +214,7 @@ def main():
     ap.add_argument("--rolls", nargs="+")
     ap.add_argument("--jitter-views", type=int, default=2)
     ap.add_argument("--rebuild", action="store_true")
+    ap.add_argument("--mono", action="store_true", help="grey (mono-model) profiles")
     args = ap.parse_args()
     rolls = rqt.discover_rolls(gt="crop")
     if args.rolls:
@@ -195,7 +224,8 @@ def main():
         return 0
     preset = args.preset or an.DEFAULT_PRESET
     for r in rolls:
-        ds = load_roll(r, preset, args.jitter_views, rebuild=args.rebuild)
+        ds = load_roll(r, preset, args.jitter_views, rebuild=args.rebuild,
+                       mono=args.mono)
         print(f"  {ds['roll']}: {len(ds['frames'])} frames, bw={ds['bw']}")
     return 0
 

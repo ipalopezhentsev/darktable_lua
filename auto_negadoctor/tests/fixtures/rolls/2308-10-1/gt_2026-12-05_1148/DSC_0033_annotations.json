@@ -1,0 +1,38 @@
+{
+  "stem": "DSC_0033",
+  "patch_corrections": {},
+  "print_overrides": {
+    "black": {
+      "applied": 0.315333762136893,
+      "corrected": 0.5
+    },
+    "exposure": {
+      "applied": 0.8636025714015323,
+      "corrected": 0.7870921666431241
+    },
+    "gamma": {
+      "applied": 4.77,
+      "corrected": 5.0
+    },
+    "offset": {
+      "applied": 0.01914062500000001,
+      "corrected": 0.044140625
+    }
+  },
+  "wb_overrides": {},
+  "patch_notes": {},
+  "crop_correction": {
+    "auto_border": [
+      0.056056056056056056,
+      0.06437125748502993,
+      0.06506506506506507,
+      0.06811377245508982
+    ],
+    "corrected": [
+      0.05455455455455455,
+      0.06212574850299401,
+      0.8818818818818819,
+      0.8720059880239521
+    ]
+  }
+}

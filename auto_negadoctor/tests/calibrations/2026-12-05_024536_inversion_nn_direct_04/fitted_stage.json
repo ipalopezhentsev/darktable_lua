@@ -1,0 +1,94 @@
+{
+  "_meta": {
+    "stage": "inversion",
+    "session": "2026-12-05_024536_inversion_nn_direct_04",
+    "created": "2026-12-05T02:39:02",
+    "rolls": [
+      "2209-3",
+      "2306-07-1",
+      "2308-10-1",
+      "2506-1",
+      "2510-11-1",
+      "2511-12-1",
+      "2512-2601-1"
+    ],
+    "objective": 0.040047931065985636,
+    "fitted": [
+      "INVERSION_NN_MODEL"
+    ],
+    "kind": "inversion_nn_direct",
+    "comment": "Resume of retrain chain 05Dec2026 at the B&W mono crop step, on chain_05Dec2026_3_crop (re-fitted vignette for roll 2209-3; film base + colour crop retrains adopted by the user's decision despite borderline verdicts \u2014 the crop's loss is one end-of-strip frame, 2510-11-1 DSC_0040). Baselines: the base models' recorded held-out results, re-scored under today's roll guard. \u2014 retrain chain 05Dec2026, step 5 (inversion) on chain_05Dec2026_3_crop",
+    "base_preset": "chain_05Dec2026_3_crop",
+    "upstream": {
+      "vignette": {
+        "name": "vignette_05Dec2026",
+        "digest": "3eb0b45ab56fafad"
+      },
+      "film_base": {
+        "name": "nn_base_05Dec2026",
+        "digest": "925baf8f30194b40"
+      },
+      "crop": {
+        "name": "nn_crop_05Dec2026",
+        "digest": "4c0a90d4461da449"
+      }
+    },
+    "model_dir": "model",
+    "model_field": "INVERSION_NN_MODEL"
+  },
+  "neutral_patch": {
+    "MIN_PATCH_DENSITY": 0.05,
+    "PATCH_CHROMA_FLOOR": 0.02,
+    "PATCH_CHROMA_MAX": 0.35,
+    "PATCH_LUMA_FLOOR": 0.02,
+    "PATCH_STRIDE_DIV": 2,
+    "PATCH_UNIFORMITY_MAX": 0.575,
+    "PATCH_WIN_FRAC": 0.049375,
+    "HIGHLIGHT_CLIP_FRAC_MAX": 0.02,
+    "SHADOW_MIN_LUMA": 0.005,
+    "MIN_WIN_FRAC": 0.016
+  },
+  "levels": {
+    "P_LOW": 1.73046875,
+    "P_HIGH": 99.54453125000002,
+    "DMAX_DEFAULT": 1.9131874999999998,
+    "OFFSET_DEFAULT": 0.01914062500000001,
+    "HIGHLIGHT_BAND_PCT": [
+      71.875,
+      98.5
+    ]
+  },
+  "white_balance": {
+    "WB_LOW_DESAT": 0.0,
+    "WB_HIGH_DESAT": 0.0,
+    "WB_LOW_BAND_PCT": [
+      8.4375,
+      20.1171875
+    ],
+    "WB_HIGH_BAND_PCT": [
+      70.0,
+      95.0
+    ],
+    "WB_LOW_PRIOR": [
+      1.0921874999999999,
+      0.73828125,
+      0.68046875
+    ],
+    "WB_HIGH_PRIOR": [
+      1.81171875,
+      1.36953125,
+      1.0640625
+    ],
+    "WB_REGION_MIN_FRAC": 0.0001
+  },
+  "print": {
+    "PRINT_GAMMA": 4.501953125,
+    "PRINT_HI_CEIL": 0.9648046875,
+    "PRINT_HI_PCT": 99.91933593750001,
+    "PRINT_CLIP_BUDGET": 0.003,
+    "PRINT_TUNE_ITERS": 11
+  },
+  "nn": {
+    "INVERSION_NN_MODEL": "2026-12-05_024536_inversion_nn_direct_04"
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "kind": "crop_nn",
+  "rolls": [
+    "2306-07-1",
+    "2308-10-1"
+  ],
+  "comment": "Trainer smoke after the analytical-free crop (roll decision, baseline = the base preset's own crop): the installed B&W mono model on the B&W GT rolls vs the analytical B&W crop of default_nn_base_and_better_crop. Evaluate only (in-sample for this model).",
+  "fit": {
+    "method": "evaluate",
+    "base_preset": "default_nn_base_and_better_crop",
+    "model": "nn_crop_01Dec2026_bw_mono04Dec",
+    "tolerances": {
+      "containment_weight": 5.0
+    },
+    "params": {}
+  },
+  "base_preset": "default_nn_base_and_better_crop",
+  "base_stages": {
+    "vignette": "default",
+    "film_base": "nn_base_01Dec2026",
+    "crop": "better_crop",
+    "inversion": "calib_on_two"
+  },
+  "stage": "crop",
+  "metric": "crop objective of the NN crop vs your hand-drawn crop: over-trim + W*under-trim (frame-area fractions; the crop kind's soft containment), vs the base preset's own crop (its model, else the analytical crop); with cross-validation every frame is scored by a model that never saw its roll",
+  "created": "2026-12-04T02:05:08",
+  "git_commit": "89b0c0a",
+  "command_line": "auto_negadoctor/tests/run_calibration.py --config C:/Users/ilyap/AppData/Local/Temp/claude/993dc0d63e13f122/4c8b4bd3-0477-4107-9ab4-070d70df3a27/scratchpad/crop_bw_eval2.json"
+}

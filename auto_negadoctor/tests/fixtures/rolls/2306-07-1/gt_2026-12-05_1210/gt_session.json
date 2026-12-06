@@ -1,0 +1,12 @@
+{
+  "reviewed": [
+    "crop",
+    "film_base",
+    "look"
+  ],
+  "meaning": "for each reviewed kind, a frame without an edit is approved as the UI showed it (its stored auto result is the ground truth)",
+  "saved": "2026-12-05T12:10:57",
+  "frames": 34,
+  "edited": 34,
+  "from": "C:\\Users\\ilyap\\AppData\\Local\\Temp\\darktable_autonegadoctor_1796285437"
+}

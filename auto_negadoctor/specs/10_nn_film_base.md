@@ -1,7 +1,16 @@
 # 10 — NN film base (the base colour, picked from all frames' colours)
 
-Status: implemented 2026-12-01. Additive: selected per preset by the film_base
-stage (`FILM_BASE_NN_MODEL`); "" = the analytical film base, unchanged.
+Status: implemented 2026-12-01, selected per preset by the film_base stage
+(`FILM_BASE_NN_MODEL`). Additive at first ("" = the analytical film base); since
+2026-12-04 the ONLY film base — the analytical search was deleted.
+
+**Update 2026-12-05: superseded models + presets deleted.** `nn_base_01Dec2026` were deleted with every older preset (git history has them); the model in use is `nn_base_05Dec2026` (preset `chain_05Dec2026`). The names below are the record. See auto_negadoctor/CLAUDE.md "Slimmed to the newest models". **Update 2026-12-06:** retrain chain 05Dec2026b's film-base retrain tied (same wrong roll, median 0.0037 → 0.0036 D), so `nn_base_05Dec2026` stays, now in preset `chain_05Dec2026b`.
+
+**Update 2026-12-04: the analytical film-base search was DELETED.** The NN film
+base is the only one ("" = no model: the roll fails unless the base was set by
+hand); B&W rolls go through its B&W mode. Below, the analytical search is
+history: the baseline these results were measured against. See
+auto_negadoctor/CLAUDE.md "Analytical code — what is left".
 
 ## What the user asked for
 

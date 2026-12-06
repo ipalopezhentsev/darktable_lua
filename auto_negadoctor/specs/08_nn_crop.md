@@ -1,7 +1,17 @@
 # 08 — NN crop stage (a crop learned from the hand-drawn crops)
 
-Status: implemented 2026-11-30. Additive: the analytical crop is unchanged and
-stays the default. A crop STAGE PRESET selects a model with `CROP_NN_MODEL`.
+Status: implemented 2026-11-30. A crop STAGE PRESET selects a model with
+`CROP_NN_MODEL`. Additive at first (the analytical crop stayed the default);
+since 2026-12-04 the ONLY crop — the analytical one was deleted.
+
+**Update 2026-12-05: superseded models + presets deleted.** The crop models `nn_crop_30Nov2026`, `nn_crop_01Dec2026` and `nn_crop_01Dec2026_bw_mono` (the 04Dec mono model's folder stays, for B&W rolls) were deleted with every older preset (git history has them); the model in use is `nn_crop_05Dec2026` (preset `chain_05Dec2026`). The names below are the record. See auto_negadoctor/CLAUDE.md "Slimmed to the newest models". **Update 2026-12-06:** retrain chain 05Dec2026b (new GT rolls 1905-1 + 2305-1) replaced both crop models — colour `nn_crop_05Dec2026b` (lost 2/5, total −8%, adopted by the user's decision) and B&W mono `nn_crop_bw_05Dec2026b` (won 3/4) — in preset `chain_05Dec2026b`; `nn_crop_05Dec2026` and the mono `nn_crop_01Dec2026_bw_mono04Dec` were deleted. See auto_negadoctor/CLAUDE.md "Retrain chain 05Dec2026b".
+
+**Update 2026-12-04: the analytical crop was DELETED.** The NN crop is the only
+crop. It decides per roll with its own guards (a small wide-rebate check on its
+scan-line features, a roll-median deep-trim guard, a roll-median fallback), and
+a roll no model applies to fails. Below, "analytical crop" / `better_crop` is
+history: the baseline these results were measured against. See
+auto_negadoctor/CLAUDE.md "Analytical code — what is left".
 
 ## What the user asked for
 

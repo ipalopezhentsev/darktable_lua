@@ -7,7 +7,7 @@ This file is the menu; the config is the order.
 
 `run_calibration.py` builds an immutable `an.Tuning` per trial via `to_tuning()`
 (DEFAULT_TUNING + the chosen overrides) and PASSES it into the analysis functions
-(process_roll / detect_content_crop / estimate_vignette all take `cfg`). Because
+(process_roll / estimate_vignette all take `cfg`). Because
 no shared module state is mutated, independent trials (random_search) can run in
 parallel threads. (`apply()`/`snapshot()`/`restore()` — the old global-setattr
 path — remain as utilities but the runner no longer needs them.)
@@ -16,26 +16,20 @@ RECORD-ONLY: nothing here is written back to the source. A session records its
 best values in `fitted_params.json`; the user adopts the good ones by hand.
 
 Grouped by KIND = which metric/evaluator judges the constant (i.e. which output
-it moves), NOT where it lives in the code. Pipeline (= calibration) order:
+it moves), NOT where it lives in the code. One kind is left:
   vignette   the roll-wide vignette estimator (judged by fit validity+residual).
-  film_base  the per-frame base search + roll-wide winner (judged by the density
-             error of the chosen global base vs each roll's APPROVED base).
-  crop       constants `detect_content_crop` reads (judged by crop over-trim).
-  inversion  everything else that shapes the inverted PICTURE — pickers, patch
-             search, white balance, print tune (judged by histogram EMD).
+(The film base and the crop are NN stages since 2026-12-04, the inversion since
+2026-12-05 — their analytical kinds and constants were removed; the trainer kinds
+film_base_nn / crop_nn / inversion_nn_direct train them.)
 
-Tuple-valued constants (wb priors, the percentile bands) are exposed PER ELEMENT
-as `NAME[i]` (e.g. `WB_HIGH_PRIOR[0]`). Integer constants carry `"int": True`.
+Tuple-valued constants would be exposed PER ELEMENT as `NAME[i]`. Integer
+constants carry `"int": True`.
 
 Fast vs full path (the runner dispatches automatically):
-  - inversion: `PRINT_TUNE_PARAMS` only affect the print tune, so they re-tune on
-    cached frames (fast). Anything else re-runs the whole pipeline per trial.
   - vignette: `VIG_FIT_PARAMS` only affect `fit_vignette_profile`, so the roll's
     radial envelope is captured from the TIFFs ONCE and only the profile fit
     re-runs (fast). The envelope-ACCUMULATION constants reshape the envelope, so
     they re-run the whole `estimate_vignette` on the TIFFs per trial (full).
-  - crop: every listed constant is read by `detect_content_crop`, so the crop
-    evaluator always re-runs just that (fast) on the cached per-frame buffer.
 """
 
 import os
@@ -48,22 +42,6 @@ from common.calibration.registry import Registry
 
 _MODULES = {"auto_negadoctor": an, "nega_model": nm}
 
-# Inversion constants that affect ONLY tune_print_params (fast path eligible).
-PRINT_TUNE_PARAMS = ("PRINT_GAMMA", "PRINT_HI_CEIL", "PRINT_HI_PCT",
-                     "PRINT_CLIP_BUDGET", "PRINT_TUNE_ITERS")
-# The film-base search constants read by process_roll's trial-INVARIANT PREFIX
-# (stage A → the global base / Dmin). They are UPSTREAM of the inversion look and
-# are NOT in the inversion REGISTRY (see the inversion block) — the prefix is
-# computed ONCE per session and reused across trials. This tuple is the guard
-# `_make_inversion_full` asserts the fit never touches, so the invariant fails
-# loud if one ever leaks back into the registry. They are calibrated by their
-# OWN kind, `film_base` (all but MIN_WIN_FRAC, which the base search no longer
-# reads — it only floors the neutral-patch window).
-BASE_PREFIX_PARAMS = ("BASE_WIN_FRAC", "MIN_WIN_FRAC", "BASE_SCAN_STRIDE_FRAC",
-                      "BASE_MASK_SOLID_FRAC", "BASE_AREA_MIN_FRAC",
-                      "CLIP_FRAC_MAX", "BASE_MIN_LUMA",
-                      "BASE_UNIFORMITY_MAX", "BASE_MIN_RG_RATIO", "BASE_GB_TOL",
-                      "BASE_REL_DENSITY_TOL")
 # Vignette constants that affect ONLY fit_vignette_profile (envelope-fixture
 # fast path; the rest reshape the envelope and need estimate_vignette on TIFFs).
 VIG_FIT_PARAMS = ("VIG_MIN_STRENGTH", "VIG_PEAK_CENTER_FRAC", "VIG_TAIL_CUT_REL",
@@ -78,111 +56,13 @@ def P(lo, hi, step, integer=False, module="auto_negadoctor"):
 
 
 REGISTRY = {
-    # ====================== FILM BASE (the roll-wide Dmin) ===================
-    # find_film_base_candidate's mask guards + rectangle search, and
-    # choose_global_base's area gate. Judged per roll against the APPROVED base
-    # (see run_calibration.make_film_base_evaluator). Ranges keep each guard
-    # meaningful: the base is strongly orange, bright, lifeless-uniform.
-    "film_base": {
-        "BASE_REL_DENSITY_TOL":  P(0.02, 1.0, 0.02),
-        "BASE_AREA_MIN_FRAC":    P(0.002, 0.03, 0.002),
-        "BASE_MIN_LUMA":         P(0.01, 0.15, 0.01),
-        "BASE_MIN_RG_RATIO":     P(1.05, 1.6, 0.05),
-        "BASE_GB_TOL":           P(0.95, 1.3, 0.05),
-        "BASE_UNIFORMITY_MAX":   P(0.02, 0.12, 0.01),
-        "BASE_WIN_FRAC":         P(0.008, 0.03, 0.002),
-        "BASE_SCAN_STRIDE_FRAC": P(0.002, 0.01, 0.001),
-        "BASE_MASK_SOLID_FRAC":  P(0.5, 0.95, 0.05),
-        "CLIP_FRAC_MAX":         P(0.0, 0.1, 0.01),
-    },
-
-    # ====================== CROP (detect_content_crop) ======================
-    "crop": {
-        "CROP_JUNK_LINE_FRAC":   P(0.02, 0.10, 0.01),
-        "CROP_LEAK_MARGIN_D":    P(0.03, 0.12, 0.01),
-        "CROP_REBATE_MARGIN_D":  P(0.08, 0.18, 0.01),
-        "CROP_REBATE_LINE_FRAC": P(0.08, 0.30, 0.02),
-        "CROP_REBATE_TERM_FRAC": P(0.02, 0.08, 0.005),
-        "CROP_REBATE_MAX_FRAC":  P(0.02, 0.08, 0.005),
-        # WIDE confident-rebate path — for frames where the user scrolled film to
-        # scan extra rebate so it fills ~half the frame. Per-pixel signatures gate
-        # WHERE the band runs (hue match, low density, solid columns); the
-        # band-mean hue is the decisive accept/reject; wide frac is the depth cap.
-        "CROP_REBATE_HUE_TOL":        P(0.02, 0.06, 0.005),
-        "CROP_REBATE_WIDE_MAX_D":     P(0.25, 0.50, 0.025),
-        "CROP_REBATE_WIDE_LINE_FRAC": P(0.40, 0.80, 0.05),
-        "CROP_REBATE_BAND_HUE_TOL":   P(0.004, 0.015, 0.001),
-        "CROP_REBATE_WIDE_FRAC":      P(0.10, 0.60, 0.05),
-        "CROP_PAD_FRAC":         P(0.004, 0.020, 0.002),
-        "CROP_SHADOW_REL":       P(0.55, 0.85, 0.05),
-        "CROP_SHADOW_MAX_FRAC":  P(0.020, 0.050, 0.005),
-        "CROP_SHADOW_CORE_FRAC": P(0.008, 0.030, 0.004),
-        "CROP_GAP_TOL_FRAC":     P(0.01, 0.04, 0.005),
-        "HOLDER_LUMA_THR":       P(0.01, 0.08, 0.005),
-        # The conservative per-edge cap stays tight — the wide rebate path uses
-        # its OWN CROP_REBATE_WIDE_FRAC cap, so this need not be loosened.
-        "BORDER_MAX_FRAC":       P(0.08, 0.15, 0.01),
-    },
-
-    # ====================== INVERSION (the picture) =========================
-    # The roll-wide VIGNETTE and the FILM-BASE search (→ the global base / Dmin)
-    # are UPSTREAM of the inversion look: process_roll computes them ONCE per
-    # session (its trial-invariant PREFIX) and they are NOT calibrated by an
-    # inversion session. They are therefore DELIBERATELY ABSENT here — the
-    # film-base constants (BASE_*/CLIP_FRAC_MAX/MIN_WIN_FRAC) and the vignette
-    # constants (VIG_*/BORDER_*) live under their own concerns (vignette is its
-    # own kind; tune crop + vignette FIRST, then inversion). Fitting them here
-    # would move the Dmin/global base out from under every render AND force the
-    # prefix — vignette included — to recompute on every trial. (BORDER_* are not
-    # inversion params at all: BORDER_DARK_THR / BORDER_PAD_FRAC only feed the
-    # vignette mask, BORDER_MAX_FRAC is a crop param.)
-    "inversion": {
-        # ---- density-range pickers / defaults ----
-        "P_LOW":                P(0.5, 5.0, 0.5),
-        "P_HIGH":               P(98.0, 99.9, 0.1),
-        "OFFSET_DEFAULT":       P(-0.2, 0.1, 0.01),
-        "DMAX_DEFAULT":         P(1.5, 2.5, 0.05),
-        # ---- neutral-patch search (wb_high source) ----
-        "PATCH_WIN_FRAC":         P(0.02, 0.08, 0.01),
-        "PATCH_STRIDE_DIV":       P(1, 4, 1, integer=True),
-        "HIGHLIGHT_BAND_PCT[0]":  P(50.0, 80.0, 2.0),
-        "HIGHLIGHT_BAND_PCT[1]":  P(85.0, 99.0, 1.0),
-        "SHADOW_MIN_LUMA":        P(0.001, 0.02, 0.001),
-        "PATCH_CHROMA_MAX":       P(0.10, 0.60, 0.05),
-        "PATCH_CHROMA_FLOOR":     P(0.005, 0.05, 0.005),
-        "PATCH_UNIFORMITY_MAX":   P(0.20, 0.70, 0.05),
-        "PATCH_LUMA_FLOOR":       P(0.005, 0.05, 0.005),
-        "MIN_PATCH_DENSITY":      P(0.01, 0.15, 0.01),
-        "HIGHLIGHT_CLIP_FRAC_MAX": P(0.005, 0.05, 0.005),
-        # ---- COLOR / white balance (the wb the user picks on the wheels) ----
-        "WB_LOW_BAND_PCT[0]":   P(0.0, 20.0, 1.0),
-        "WB_LOW_BAND_PCT[1]":   P(20.0, 50.0, 2.0),
-        "WB_HIGH_BAND_PCT[0]":  P(50.0, 80.0, 2.0),
-        "WB_HIGH_BAND_PCT[1]":  P(85.0, 99.0, 1.0),
-        "WB_LOW_DESAT":         P(0.0, 1.0, 0.05),
-        "WB_HIGH_DESAT":        P(0.0, 1.0, 0.05),
-        "WB_REGION_MIN_FRAC":   P(1e-5, 1e-3, 1e-4),
-        "WB_HIGH_PRIOR[0]":     P(1.0, 2.5, 0.05),
-        "WB_HIGH_PRIOR[1]":     P(1.0, 2.0, 0.05),
-        "WB_HIGH_PRIOR[2]":     P(0.8, 1.2, 0.05),
-        "WB_LOW_PRIOR[0]":      P(0.8, 1.2, 0.05),
-        "WB_LOW_PRIOR[1]":      P(0.5, 1.0, 0.05),
-        "WB_LOW_PRIOR[2]":      P(0.5, 1.0, 0.05),
-        # ---- print tune / brightness (LUMA) — fast path ----
-        "PRINT_HI_PCT":         P(99.0, 99.99, 0.1),
-        "PRINT_HI_CEIL":        P(0.80, 0.99, 0.01),
-        "PRINT_CLIP_BUDGET":    P(0.0, 0.02, 0.002),
-        "PRINT_TUNE_ITERS":     P(6, 24, 2, integer=True),
-        "PRINT_GAMMA":          P(4.0, 6.5, 0.25),
-    },
-
     # ====================== VIGNETTE (roll-wide estimate) ===================
     "vignette": {
         # holder mask (detect_dark_border) — defines the valid region the
-        # envelope accumulates over; the ONLY remaining use of these two now
-        # that the film-base search runs full-frame (FULL path).
+        # envelope accumulates over; the ONLY use of these (FULL path).
         "BORDER_DARK_THR":      P(0.005, 0.05, 0.005),
         "BORDER_PAD_FRAC":      P(0.0, 0.02, 0.002),
+        "BORDER_MAX_FRAC":      P(0.04, 0.15, 0.01),
         # envelope accumulation (FULL path: estimate_vignette on TIFFs)
         "VIG_DOWNSAMPLE_FRAC":  P(0.002, 0.008, 0.001),
         "VIG_INSET_FRAC":       P(0.004, 0.03, 0.002),
@@ -200,7 +80,7 @@ REGISTRY = {
 
 # The generic registry operations (fittable / current / snapshot / apply / restore
 # / to_tuning) live in common/calibration/registry.py; this module owns only the
-# REGISTRY menu + the fast-path tuples above. Bind the operations at module level so
+# REGISTRY menu + the fast-path tuple above. Bind the operations at module level so
 # existing callers (`reg.fittable`, `reg.to_tuning`, …) are unchanged. `an._tuning`
 # is duck-typed as the schema (its `.Tuning` is the per-trial cfg type).
 _reg = Registry(REGISTRY, _MODULES, an._tuning, "auto_negadoctor")

@@ -1,0 +1,39 @@
+{
+  "kind": "inversion_nn_direct",
+  "rolls": [
+    "2209-3",
+    "2306-07-1",
+    "2308-10-1",
+    "2506-1",
+    "2510-11-1",
+    "2511-12-1",
+    "2512-2601-1"
+  ],
+  "comment": "DIAGNOSTIC (2026-12-05): the direct inversion retrain on the OLD upstream (the active preset: default vignette, nn_base_01Dec2026, nn_crop_01Dec2026_bw_mono04Dec) with today's code + ground truth, to compare roll by roll with the chain's retrain on the new upstream (session 2026-12-05_024536_inversion_nn_direct_04) \u2014 did the re-fitted vignette / new film base / new crop hurt the inversion, or did the verdict fail on stale recorded baselines (2510-11-1's ground truth was re-saved on 2026-12-01 23:24, after nn_direct_01Dec2026 was trained)? Also the B&W prior held out on the old upstream. Not for adoption.",
+  "fit": {
+    "method": "train",
+    "cross_validate": true,
+    "cv_final_fit": true,
+    "base_preset": "default_nn_base_nn_crop_bw_mono04Dec_and_nn_direct_inversion",
+    "epochs": 60,
+    "ensemble": 5,
+    "hidden": "",
+    "shrink": 1.0,
+    "tone_mode": "anchored",
+    "wb_gray": 1,
+    "jitter_views": 4,
+    "params": {}
+  },
+  "base_preset": "default_nn_base_nn_crop_bw_mono04Dec_and_nn_direct_inversion",
+  "base_stages": {
+    "vignette": "default",
+    "film_base": "nn_base_01Dec2026",
+    "crop": "nn_crop_01Dec2026_bw_mono04Dec",
+    "inversion": "nn_direct_01Dec2026"
+  },
+  "stage": "inversion",
+  "metric": "histogram_emd_total of the DIRECT NN's render (params predicted from the negative alone) vs GT-render \u2014 the inversion metric + pixels; with cross-validation every frame is scored by a model that never saw its roll",
+  "created": "2026-12-05T02:47:24",
+  "git_commit": "89b0c0a",
+  "command_line": "auto_negadoctor/tests/run_calibration.py --config auto_negadoctor/tests/calibrations/configs/inversion_nn_direct_cv_nn_base.json --base-preset default_nn_base_nn_crop_bw_mono04Dec_and_nn_direct_inversion --comment DIAGNOSTIC (2026-12-05): the direct inversion retrain on the OLD upstream (the active preset: default vignette, nn_base_01Dec2026, nn_crop_01Dec2026_bw_mono04Dec) with today's code + ground truth, to compare roll by roll with the chain's retrain on the new upstream (session 2026-12-05_024536_inversion_nn_direct_04) \u2014 did the re-fitted vignette / new film base / new crop hurt the inversion, or did the verdict fail on stale recorded baselines (2510-11-1's ground truth was re-saved on 2026-12-01 23:24, after nn_direct_01Dec2026 was trained)? Also the B&W prior held out on the old upstream. Not for adoption."
+}

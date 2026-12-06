@@ -1,0 +1,84 @@
+{
+  "kind": "film_base_nn",
+  "feature_version": 1,
+  "members": 5,
+  "hidden": [
+    16
+  ],
+  "mode_radius": 0.01,
+  "bias": [
+    0.007319081952843365,
+    0.005593374721876265,
+    0.008927823951602631
+  ],
+  "feature_names": [
+    "log_frac_brighter",
+    "log_frac_brighter_similar_colour",
+    "rg_vs_ref",
+    "gb_vs_ref",
+    "log_mass",
+    "log_mass_nbhd",
+    "log_texture",
+    "log2_frames_nbhd",
+    "log2_frames",
+    "level_vs_anchor",
+    "rg",
+    "gb",
+    "min_chroma"
+  ],
+  "base_preset": "chain_05Dec2026_1_vignette",
+  "upstream_digests": {
+    "vignette": "3eb0b45ab56fafad"
+  },
+  "trained_on_rolls": [
+    "2305-1",
+    "2404-06-1",
+    "2406-07-1",
+    "2410-1",
+    "2506-1",
+    "2510-11-1",
+    "2511-12-1",
+    "2512-2601-1"
+  ],
+  "git_commit": "89b0c0a",
+  "created": "2026-12-05T00:23:35",
+  "verdict": {
+    "adopt": false,
+    "wrong": 1,
+    "base_wrong": 0,
+    "new_wrong": 1,
+    "objective": 0.0005999999999999998,
+    "base_objective": 0.0
+  },
+  "train_options": {
+    "base_preset": "chain_05Dec2026_1_vignette",
+    "hidden": [
+      16
+    ],
+    "ensemble": 5,
+    "epochs": 400,
+    "lr": 0.01,
+    "weight_decay": 0.001,
+    "w_pool": 1.0,
+    "pos_d": 0.015,
+    "mode_radius": 0.01,
+    "bias": 1,
+    "seed": 0,
+    "device": "cpu",
+    "model": "",
+    "tolerances": {
+      "base_tol_d": 0.02
+    }
+  },
+  "heldout_gt_digests": {
+    "2305-1": "313c559e7ff8b704",
+    "2404-06-1": "8648d1fea89eae72",
+    "2406-07-1": "83044da86e4f4e74",
+    "2410-1": "4992581ccea9560b",
+    "2506-1": "3d7b3eb6115c37ee",
+    "2510-11-1": "c7ad3abfae7e0324",
+    "2511-12-1": "9153f17e289fb770",
+    "2512-2601-1": "2f719ce6907c668d"
+  },
+  "heldout_gt_digests_note": "backfilled 2026-12-05: the ground truth of these rolls was unchanged since the training session(s) 2026-12-05_003021_film_base_nn_02; a held-out record is used as a baseline only while the roll's ground truth still has this digest (tests/heldout_baseline.py)"
+}

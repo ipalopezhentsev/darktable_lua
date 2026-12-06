@@ -1,0 +1,35 @@
+{
+  "kind": "film_base_nn",
+  "rolls": [
+    "2209-3",
+    "2305-1",
+    "2306-07-1",
+    "2308-10-1",
+    "2404-06-1",
+    "2406-07-1",
+    "2410-1",
+    "2506-1",
+    "2510-11-1",
+    "2511-12-1",
+    "2512-2601-1"
+  ],
+  "comment": "diagnosis of retrain chain 05Dec2026: nn_base_01Dec2026 on the OLD vignette (default), to compare with the re-fitted vignette_05Dec2026",
+  "fit": {
+    "method": "evaluate",
+    "model": "nn_base_01Dec2026",
+    "params": {},
+    "base_preset": "default_nn_base_nn_crop_bw_mono04Dec_and_nn_direct_inversion"
+  },
+  "base_preset": "default_nn_base_nn_crop_bw_mono04Dec_and_nn_direct_inversion",
+  "base_stages": {
+    "vignette": "default",
+    "film_base": "nn_base_01Dec2026",
+    "crop": "nn_crop_01Dec2026_bw_mono04Dec",
+    "inversion": "nn_direct_01Dec2026"
+  },
+  "stage": "film_base",
+  "metric": "the film_base metric for the NN film base (the base COLOUR picked from all frames' colours): sum over rolls of the density error beyond base_tol_d vs your approved base, vs the base preset's own film base (its model); with cross-validation every roll is scored by a model that never saw it",
+  "created": "2026-12-05T00:31:42",
+  "git_commit": "89b0c0a",
+  "command_line": "auto_negadoctor/tests/run_calibration.py --config auto_negadoctor/tests/calibrations/configs/film_base_nn_evaluate.json --base-preset default_nn_base_nn_crop_bw_mono04Dec_and_nn_direct_inversion --comment diagnosis of retrain chain 05Dec2026: nn_base_01Dec2026 on the OLD vignette (default), to compare with the re-fitted vignette_05Dec2026"
+}

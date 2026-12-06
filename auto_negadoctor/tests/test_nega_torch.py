@@ -54,6 +54,11 @@ PARAM_SETS = [
     {"Dmin": [1.13, 0.49, 0.27], "wb_high": [1.0, 1.0, 1.0],
      "wb_low": [1.0, 1.0, 1.0], "D_max": 1.6, "offset": -0.05, "black": 0.0755,
      "gamma": 4.0, "soft_clip": 1.0, "exposure": 0.9245},
+    # darktable's B&W film stock with a TINTED Dmin: both renders must use
+    # Dmin[0] on every channel (commit_params), not the per-channel tint
+    {"film_stock": 0, "Dmin": [0.42, 0.41, 0.53], "wb_high": [1.0, 1.0, 1.0],
+     "wb_low": [1.0, 1.0, 1.0], "D_max": 1.9, "offset": 0.019, "black": 0.1,
+     "gamma": 4.5, "soft_clip": 0.75, "exposure": 1.2},
 ]
 
 

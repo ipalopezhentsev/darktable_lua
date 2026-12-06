@@ -28,8 +28,10 @@ sys.path[:0] = [str(HERE.parent), str(HERE)]
 
 import run_quality_tests as rqt  # noqa: E402
 
-USED_BY = {"film_base": "film_base, film_base_nn", "crop": "crop, crop_nn",
-           "look": "inversion, inversion_nn, inversion_nn_direct"}
+# the calibration kinds that read each kind of ground truth (the analytical
+# film_base / crop / inversion kinds and spec 07's inversion_nn are retired)
+USED_BY = {"film_base": "film_base_nn", "crop": "crop_nn",
+           "look": "inversion_nn_direct"}
 
 
 def _short(stems, limit=12):

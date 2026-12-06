@@ -27,16 +27,12 @@ The vignette is the exception: it is estimated per roll, from that roll's own
 frames, at run time. Its calibration only tunes the estimator so it never gives
 up on a roll. So it is checked, and re-fitted only when the new roll fails.
 
-**What is not retrained:**
-
-| analytical stage | constants it uses |
-|---|---|
-| crop | `better_crop` |
-| inversion | `calib_on_two` |
-| film base | `default` |
-
-The NN stages keep these only as a fallback (B&W rolls, NN errors) and as the
-baseline the ADOPT verdicts compare against.
+**Nothing analytical is left to retrain:** the analytical film base and crop
+were deleted on 2026-12-04, the analytical inversion on 2026-12-05. The ADOPT
+verdicts compare against the base preset's own (adopted) models. On a roll a
+model was trained on, that is its held-out score recorded in its training
+session, as long as the roll's ground truth is unchanged since. A roll you
+re-saved is scored live again (‡ in the report).
 
 ---
 
@@ -131,7 +127,7 @@ dated default names keep that chronological. A crops-only pass therefore
 replaces the earlier crops, edited or not, but leaves the look and film base of
 the earlier session alone.
 
-All eight ground-truth rolls are in this format since 2026-12-01: the older
+Every ground-truth roll is in this format since 2026-12-01: the eight older
 ones were converted, see below. A session folder without `gt_session.json`
 still keeps the old meaning: only explicit edits count, plus the base a look
 was tuned on.
@@ -186,9 +182,19 @@ uv run python auto_negadoctor/tests/run_calibration.py --config auto_negadoctor/
 |---|---|---|---|
 | 1. vignette | `vignette_default`, method `none` | no roll rejected → **no re-fit**, the vignette stays | — |
 | | otherwise `vignette_default` re-fitted | then 0 rolls rejected | `vignette_<tag>` |
-| 2. film base | `film_base_nn_cv` (every roll whose film base was reviewed, incl. the film-base-only ones) | no roll newly wrong (> 0.02 D) and fewer wrong than the analytical search (or as few, no larger error) | `nn_base_<tag>` |
-| 3. crop | `crop_nn_cv_nn_base` | lower held-out total than the analytical crop **and** better on ¾ of the rolls (4 of 5) | `nn_crop_<tag>` |
-| 4. inversion | `inversion_nn_direct_cv_nn_base` | better than the analytical inversion on ¾ of the rolls (4 of 5) and no new clipping frames | `nn_direct_<tag>` |
+| 2. film base | `film_base_nn_cv` (every roll whose film base was reviewed, incl. the film-base-only ones) | no roll newly wrong (> 0.02 D) and fewer wrong than the baseline (or as few, no larger error) | `nn_base_<tag>` |
+| 3. crop | `crop_nn_cv_nn_base` | lower held-out total than the baseline **and** better on ¾ of the rolls | `nn_crop_<tag>` |
+| 4. B&W crop | `crop_nn_cv_nn_base_mono` — skipped when no roll is black & white with reviewed crops | judged on the B&W rolls: lower total than the baseline and better on ¾ of them | `nn_crop_bw_<tag>` (the B&W rolls' `CROP_NN_MODEL_BW`) |
+| 5. inversion | `inversion_nn_direct_cv_nn_base` (also fits the B&W look on the B&W rolls) | better than the baseline on ¾ of the rolls and no new clipping frames | `nn_direct_<tag>` |
+
+The **baseline** of every step is what the base preset does now: its model where
+it names one, so a retrain must beat the adopted model. On a roll that model was
+trained on, its live score would be in-sample, which a held-out retrain almost
+never beats. So there the baseline is the model's own held-out result for the
+roll, recorded in the session it was trained in (marked † in the reports, with
+the live number beside it). Rolls it never saw, like a new roll, are scored
+live. Since 2026-12-05; before that the chain stopped at almost every step
+after an upstream change.
 
 Every step:
 - is an ordinary recorded session in `tests/calibrations/`, listed in the Results
@@ -196,9 +202,10 @@ Every step:
 - runs on the preset the step before produced;
 - when it wins, is adopted exactly like **Results → Adopt as stage preset…**: the
   stage preset plus its model folder, and a preset with that stage swapped in —
-  `chain_<tag>_1_vignette`, `chain_<tag>_2_film_base`, `chain_<tag>_3_crop`.
+  `chain_<tag>_1_vignette`, `chain_<tag>_2_film_base`, `chain_<tag>_3_crop`,
+  `chain_<tag>_4_crop_bw`.
 
-The result of step 4 is **`chain_<tag>`**.
+The result of step 5 is **`chain_<tag>`**.
 
 **When a step doesn't win**, the chain keeps the stage the base preset already
 has, but only if nothing upstream of it changed in this run. If something
@@ -224,10 +231,28 @@ has no upstream warnings, i.e. every stage sits on what it was trained on.
   step that stopped, the base preset to the last preset made, and keep the same
   tag.
 
-**Did the new roll help?** The verdicts compare against the analytical stage, not
-against the model darktable runs now. Compare the old rolls' held-out numbers
-with the previous session of the same kind (`tests/calibrations/INDEX_<kind>.md`
-→ `report.md`). In both, each roll is scored by a model that never saw it.
+**Did the new roll help?** Each verdict compares the retrained model, held out
+roll by roll, with the model darktable runs now (the base preset's), on the
+same frames. A win therefore means it does better than what you use today. To
+see whether the new roll also helped the OLD rolls, compare their held-out
+numbers with the previous session of the same kind
+(`tests/calibrations/INDEX_<kind>.md` → `report.md`). In both, each roll is
+scored by a model that never saw it.
+
+**When a step loses, look before you override.** Find what decided the verdict
+in the session's `report.md` fold table and `results.json` per-frame records.
+On 2026-12-05 the losses were:
+- one frame (the crop: the last frame of a strip, where the film ends);
+- a borderline roll (the film base: 0.0206 D against a 0.02 D tolerance);
+- stale baselines (the inversion: a roll's ground truth was re-saved after the
+  old model was trained).
+
+To check the last one, re-run the base model's own training config on its own
+base preset: same code, same ground truth.
+
+**The disk.** A full drive kills the run mid-step ("No space left on device").
+Each retrain writes new caches (~50 MB per roll for the crop, ~300 MB for the
+inversion) into `tests/nn_cache/`, which keeps the caches of older presets too.
 
 **Budget** (from the 4-roll runs, scaled up):
 
@@ -301,8 +326,8 @@ For any other roll you still have in the old layout:
 Afterwards:
 - The next training run rebuilds its caches for these rolls, because the file
   layout changed. Results are identical.
-- The old analytical crop calibration stops counting the 6 frames cropped in
-  both folders (on 2506-1 and 2511-12-1) twice.
+- Crop training stops counting the 6 frames cropped in both folders (on 2506-1
+  and 2511-12-1) twice.
 
 **Reviewing a saved roll again:**
 1. In the calibration manager's **Ground truth** tab, select the roll. It shows
@@ -332,8 +357,11 @@ images, matched only by file name. Untick it if you only reviewed.
 - **Film base only**: you checked the base but not crops or the look. Save with
   only "I reviewed the film base" ticked. Only step 2 learns from it, but still run the whole
   chain: crop and inversion must be retrained on a new film base model.
-- **B&W roll**: the NN stages are colour-only and skip it; it keeps the
-  analytical base search and crop. Only the vignette check uses it.
+- **B&W roll**: it goes through the same chain. The film base model, trained
+  on colour rolls only, runs on it in its B&W mode. The crop step `crop_bw`
+  retrains the mono crop model with it, and the inversion step refits the
+  model's B&W prior. Both are judged held out, so they need at least 2 B&W
+  rolls.
 - **Several new rolls**: save them all, then run the chain once.
 
 ## Afterwards

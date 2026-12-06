@@ -51,10 +51,14 @@ DEFAULT_LEAK = 0.02
 
 def params_to_tensors(params_list, device=None, dtype=torch.float32):
     """List of negadoctor params dicts -> the batched tensor dict (see module doc).
-    Vectors keep only their first 3 components (the 4th is the blob's pad)."""
+    Vectors keep only their first 3 components (the 4th is the blob's pad). Dmin
+    is the one darktable divides by (nm.effective_dmin: Dmin[0] on every channel
+    for the B&W film stock), so the render needs no film_stock."""
     out = {}
     for k in VEC_KEYS:
-        out[k] = torch.tensor([[float(v) for v in p[k][:3]] for p in params_list],
+        out[k] = torch.tensor([nm.effective_dmin(p) if k == "Dmin"
+                               else [float(v) for v in p[k][:3]]
+                               for p in params_list],
                               device=device, dtype=dtype)
     for k in SCALAR_KEYS:
         out[k] = torch.tensor([float(p[k]) for p in params_list],

@@ -1,0 +1,20 @@
+{
+  "stem": "2209-3-0011",
+  "patch_corrections": {},
+  "print_overrides": {
+    "black": {
+      "applied": 0.17877841484383064,
+      "corrected": 0.3137784148438307
+    },
+    "exposure": {
+      "applied": 1.097255114404133,
+      "corrected": 0.9930089790723287
+    },
+    "gamma": {
+      "applied": 4.501953125,
+      "corrected": 4.97
+    }
+  },
+  "wb_overrides": {},
+  "patch_notes": {}
+}

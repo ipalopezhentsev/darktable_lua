@@ -15,9 +15,33 @@ from torch import nn
 import nega_model as nm
 import nega_torch as nt
 import nn_direct as nd
-import nn_model
 
 _LUMA = None
+
+
+class NegaNet(nn.Module):
+    """MLP: [Dropout] -> (Linear, LayerNorm, GELU, Dropout) x len(hidden) ->
+    Linear head initialised to ZERO (an untrained network == the prior).
+    Returns raw outputs; the caller takes tanh to get moves in [-1, 1]. (Moved
+    here from the spec-07 corrective NN's nn_model.py, 2026-12-05 — same layers,
+    same init order, so training is unchanged.) nn_direct.forward is its numpy
+    mirror (eval mode)."""
+
+    def __init__(self, n_in, n_out, hidden=(128, 64), dropout=0.2, in_dropout=0.1):
+        super().__init__()
+        layers = [nn.Dropout(in_dropout)] if in_dropout > 0 else []
+        d = n_in
+        for h in hidden:
+            layers += [nn.Linear(d, h), nn.LayerNorm(h), nn.GELU(),
+                       nn.Dropout(dropout)]
+            d = h
+        self.body = nn.Sequential(*layers)
+        self.head = nn.Linear(d, n_out)
+        nn.init.zeros_(self.head.weight)
+        nn.init.zeros_(self.head.bias)
+
+    def forward(self, x):
+        return self.head(self.body(x))
 
 
 def _luma(device, dtype):
@@ -183,7 +207,7 @@ def train_member(td, train_idx, X, prior, modes, o, weights, seed, log,
     gen.manual_seed(seed)
     rng = np.random.default_rng(seed)
     prior_t = prior_tensors(prior, dev)
-    net = nn_model.NegaNet(X.shape[-1], nd.N_OUT, o["hidden"], o["dropout"],
+    net = NegaNet(X.shape[-1], nd.N_OUT, o["hidden"], o["dropout"],
                            o["in_dropout"]).to(dev)
     ema = copy.deepcopy(net).eval()
     for p in ema.parameters():

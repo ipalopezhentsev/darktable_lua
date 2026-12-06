@@ -6,16 +6,16 @@
     denser scene are separable by the roll-relative features
   - model save/load + its kind / feature-version guards
   - process_roll_prefix / process_roll with the film_base stage's
-    FILM_BASE_NN_MODEL: the model's base replaces the analytical winner for every
-    frame's Dmin (analytical kept as provenance, session dict carries it); a
-    missing model keeps the analytical base; B&W rolls skip it; a user override
-    still wins
+    FILM_BASE_NN_MODEL: the model's base sets every frame's Dmin (the session
+    dict carries its provenance); a missing / failing model or none named fails
+    the roll (the analytical search was removed 2026-12-04) unless a base was set
+    by hand; a user override still wins; B&W rolls run its B&W mode
   - FILM_BASE_NN_MODEL in the film_base stage, and the digest rule (an unset model
     leaves the stage digest unchanged)
   - kind-aware roll discovery: the film-base-only rolls reach the film-base kinds
     and no other
   - END TO END on synthetic rolls: a film_base_nn session through the shared
-    runner (leave-one-roll-out fixes a roll the "analytical" gets wrong + final
+    runner (leave-one-roll-out fixes a roll the baseline gets wrong + final
     model + fitted_stage.json pointing at it) and the calibration manager's "Adopt
     as stage preset" installing it into a temp presets folder.
 
@@ -188,8 +188,9 @@ def test_process_roll(tmp):
     d = Path(tmp) / "proll_fb_model"
     m.save(d)
     m = fbn.FilmBaseModel.load(d)
-    cfg = an.DEFAULT_TUNING._replace(FILM_BASE_NN_MODEL="", CROP_NN_MODEL="",
-                                     INVERSION_NN_MODEL="")
+    # the default preset's NN crop + direct inversion stay (a roll without
+    # either fails)
+    cfg = an.DEFAULT_TUNING._replace(FILM_BASE_NN_MODEL="")
     with tempfile.TemporaryDirectory() as rt:
         paths = _make_roll(rt, ORANGE_TINT, n=3, w=240, h=180)
         ana = an.process_roll_prefix(paths, {}, cfg=cfg)
@@ -205,9 +206,10 @@ def test_process_roll(tmp):
         check("the prefix's base = the model's prediction",
               np.allclose(pre["winner_rgb"], want["winner_rgb"], rtol=1e-12)
               and pre["winner_stem"] == want["winner_stem"], f"{pre['winner_rgb']}")
-        check("the analytical winner is kept as provenance",
-              nn["analytical"]["stem"] == ana["winner_stem"]
-              and np.allclose(nn["analytical"]["winner_rgb"], ana["winner_rgb"]))
+        check("no per-frame candidates, no analytical provenance (the search was "
+              "removed 2026-12-04)",
+              "analytical" not in nn
+              and all(f.get("base") is None for f in pre["frames"]), sorted(nn))
         check("no frame keeps its NN pixels", all("_fbn" not in f for f in pre["frames"]))
         frames, roll = an.process_roll(paths, {}, cfg=cfg._replace(
             FILM_BASE_NN_MODEL=str(d)), prep=pre)
@@ -225,29 +227,53 @@ def test_process_roll(tmp):
         check("a user override still wins (auto_base = the NN's)",
               ro["winner_rgb"] == ovr["winner_rgb"]
               and ro["auto_base"]["stem"] == want["winner_stem"])
-        bad = an.process_roll_prefix(paths, {}, cfg=cfg._replace(
-            FILM_BASE_NN_MODEL="no_such_model"))
-        check("a missing model keeps the analytical base (+ says why)",
-              bad["winner_rgb"] == ana["winner_rgb"] and bad["base_nn"].get("error"))
-        plain = an.process_roll_prefix(paths, {}, cfg=cfg)
-        check("no model: no base_nn, analytical unchanged",
-              plain["base_nn"] is None and plain["winner_rgb"] == ana["winner_rgb"])
+        bad_cfg = cfg._replace(FILM_BASE_NN_MODEL="no_such_model")
+        bad = an.process_roll_prefix(paths, {}, cfg=bad_cfg)
+        check("a missing model: no film base (no analytical fallback), says why",
+              bad["winner_stem"] is None and bad["base_nn"].get("error"))
+        bf, broll = an.process_roll(paths, {}, cfg=bad_cfg, prep=bad)
+        check("...and the roll's frames error with that reason",
+              broll is None and all("NN film base" in (f.get("error") or "")
+                                    for f in bf), [f.get("error") for f in bf][:1])
+        check("no model: no film base (nothing analytical)",
+              ana["base_nn"] is None and ana["winner_stem"] is None)
+        nf, nroll = an.process_roll(paths, {}, cfg=cfg, prep=ana)
+        check("...and the roll fails saying the stage names no model",
+              nroll is None and all("names no film-base model" in (f.get("error") or "")
+                                    for f in nf), [f.get("error") for f in nf][:1])
+        hand = an.process_roll(paths, {}, cfg=cfg, base_override=ovr)[1]
+        check("...unless a film base was set by hand",
+              hand is not None and hand["winner_rgb"] == ovr["winner_rgb"])
     with tempfile.TemporaryDirectory() as rt:
         paths = _make_roll(rt, BW_TINT, n=3, w=240, h=180)
         pre = an.process_roll_prefix(paths, {}, cfg=cfg._replace(FILM_BASE_NN_MODEL=str(d)))
-        check("B&W roll: grey base kept, model skipped",
-              pre["bw"] and pre["base_nn"].get("skipped"))
+        bn = pre["base_nn"] or {}
+        check("B&W roll: the model picks the base too (B&W mode)",
+              pre["bw"] and "rgb_norm" in bn and bn.get("bw") is True
+              and pre["winner_rgb"] == list(bn["winner_rgb"]), bn)
+        m = fbn.get_model(str(d))
+        fps = [fbn.frame_pixels(an._get_loaded(f)[1], f["exposure_factor"])
+               for f in pre["frames"] if not f.get("error")]
+        cells = fbn.roll_cells(fps)
+        raw, _p, _n = m.predict_cells(cells, bias=False)
+        bwc, _p, _n = m.predict_cells(cells, bw=True)
+        check("B&W mode applies the learned bias as its channel mean only",
+              np.allclose(bwc, raw - m.bias.mean()))
+        check("film_type: colour statistic says B&W here",
+              fbn.film_type(cells)[0] is True)
 
 
 def test_schema_field():
     print("FILM_BASE_NN_MODEL in the film_base stage + the digest rule:")
-    cfg = tuning.load("default")
-    check("older presets load with the analytical default", cfg.FILM_BASE_NN_MODEL == "")
+    flat0 = tuning.to_mapping(tuning.load("default"))
+    flat0.pop("FILM_BASE_NN_MODEL")
+    cfg = tuning.from_mapping(flat0)
+    check("a preset without it loads with '' (no model)", cfg.FILM_BASE_NN_MODEL == "")
     check("it belongs to the film_base stage",
           tuning.STAGE_OF["FILM_BASE_NN_MODEL"] == "film_base")
-    stored = json.loads((Path(tuning.PRESETS_DIR) / "stages" / "crop"
-                         / "nn_crop_30Nov2026.json").read_text())
-    rec = stored["_meta"]["upstream"]["film_base"]["digest"]
+    # the film_base digest nn_crop_30Nov2026 recorded (2026-11-30, before the
+    # field existed; that stage preset was deleted 2026-12-05 as superseded)
+    rec = "44136fa355b3678a"
     check("an UNSET model leaves the stage digest as recorded before the field existed",
           tuning.stage_digest(cfg, "film_base") == rec,
           f"{tuning.stage_digest(cfg, 'film_base')} vs {rec}")
@@ -320,8 +346,9 @@ BASES = {"R1": [1.2, 0.66, 0.38], "R2": [0.8, 0.42, 0.26], "R3": [1.0, 0.6, 0.30
 
 
 def _synth_datasets():
-    """Four synthetic rolls in film_base_nn_dataset's format; the 'analytical'
-    base is right on three and picks a denser scene colour on R3."""
+    """Four synthetic rolls in film_base_nn_dataset's format; the baseline base
+    is right on three and picks a denser scene colour on R3 (stored under the
+    dataset's older 'analytical_*' keys, which the trainer still reads)."""
     out = {}
     for i, (rid, base) in enumerate(BASES.items()):
         pix, stems, facs = synth_roll(np.asarray(base), n=5, seed=10 + i)
@@ -360,7 +387,7 @@ def test_end_to_end(tmp):
     try:
         res = json.loads((session / "results.json").read_text())
         agg = res["aggregate"]
-        check("held-out: the roll the analytical gets wrong is fixed, none breaks",
+        check("held-out: the roll the baseline gets wrong is fixed, none breaks",
               agg["base_wrong_rolls"] == 1 and agg["wrong_rolls"] == 0
               and agg["new_wrong_rolls"] == 0,
               json.dumps({k: agg[k] for k in ("wrong_rolls", "base_wrong_rolls",
@@ -429,8 +456,10 @@ def _manager_adopt(session, tmp):
               cfg.FILM_BASE_NN_MODEL == "fb_synth"
               and info["stages"]["film_base"]["ref"] == "fb_synth")
         groups = [(g[0], g[1]) for g in ui._stage_groups()]
-        check("manager lists film_base_nn right after film_base (2a)",
-              any(k == "film_base_nn" and lbl.startswith("2a.") for k, lbl in groups),
+        check("manager numbers film_base_nn as the film_base stage (2.); the "
+              "retired analytical film_base kind is listed as history",
+              any(k == "film_base_nn" and lbl.startswith("2. ") for k, lbl in groups)
+              and any(k == "film_base" and lbl.startswith("✕ ") for k, lbl in groups),
               [g[1][:24] for g in ui._stage_groups()])
         ui.kind_cb.setCurrentText("film_base_nn")
         ui._on_kind_selected()

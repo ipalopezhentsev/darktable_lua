@@ -1305,6 +1305,26 @@ class _SortItem(QtWidgets.QTreeWidgetItem):
             return str(a) < str(b)
 
 
+class _GapWheelFilter(QtCore.QObject):
+    """ItemTable helper: routes a wheel over the open row gap's widget to the
+    row it expands (ItemTable.on_row_wheel)."""
+
+    def __init__(self, table):
+        super().__init__(table)
+        self._table = table
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QtCore.QEvent.Wheel:
+            t = self._table
+            gap = t._gap
+            if gap is None or gap[0].parent() is None:
+                return False
+            if t._row_wheel(getattr(gap[0].parent(), "iid", None), ev):
+                ev.accept()
+                return True
+        return False
+
+
 class ItemTable(QtWidgets.QTreeWidget):
     """The right-panel item table: flat rows keyed by an iid string, per-tag
     foreground colours (``tag_configure``), header-click sort by each row's
@@ -1419,6 +1439,14 @@ class ItemTable(QtWidgets.QTreeWidget):
         if item is not None:
             self.scrollToItem(item)
 
+    def restore_scroll(self, value):
+        """Scroll back to `value` after a rebuild. clear() reset the view to the
+        top and the scroll range is updated lazily, so lay the rows out first
+        (else the value is clamped to the emptied table's range)."""
+        self.doItemsLayout()
+        self.verticalScrollBar().setValue(int(value))
+        self._place_gap()
+
     def bbox(self, iid):
         """(x, y, w, h) of the row in THIS widget's coordinates (header
         included), or None when the row is scrolled out of view."""
@@ -1458,6 +1486,7 @@ class ItemTable(QtWidgets.QTreeWidget):
         gap.setFirstColumnSpanned(True)
         item.setExpanded(True)
         self._gap = (gap, widget)
+        self._watch_gap_wheel(widget)
         if ensure_visible:
             self.scrollToItem(gap)
         self._place_gap()
@@ -1489,6 +1518,47 @@ class ItemTable(QtWidgets.QTreeWidget):
     def updateGeometries(self):
         super().updateGeometries()
         self._place_gap()
+
+    def wheelEvent(self, e):
+        """``on_row_wheel(iid, CanvasEvent)`` (optional attribute) gets a wheel
+        turned over a row first — or over the editor of that row's open row
+        gap (except its sliders, which take the wheel themselves) — ; a truthy
+        return consumes it (e.g. negadoctor steps the selected print param),
+        else the table scrolls as usual."""
+        item = self.itemAt(e.position().toPoint())
+        if self._gap is not None and item is self._gap[0]:
+            item = item.parent()        # the gap's empty spacer row
+        if self._row_wheel(getattr(item, "iid", None), e):
+            e.accept()
+            return
+        super().wheelEvent(e)
+
+    def _row_wheel(self, iid, e):
+        """Offer wheel event `e` over row `iid` to on_row_wheel; True = used."""
+        hook = getattr(self, "on_row_wheel", None)
+        if hook is None or iid is None or not e.angleDelta().y():
+            return False
+        m = e.modifiers()
+        pos = e.position()
+        ev = CanvasEvent(x=pos.x(), y=pos.y(),
+                         shift=bool(m & Qt.ShiftModifier),
+                         ctrl=bool(m & Qt.ControlModifier),
+                         alt=bool(m & Qt.AltModifier),
+                         delta=e.angleDelta().y())
+        return bool(hook(iid, ev))
+
+    def _watch_gap_wheel(self, widget):
+        """A wheel over the open gap's widget — its labels / value / buttons —
+        counts as one over the row it expands (Qt doesn't propagate it up to
+        the table). Sliders keep their own wheel handling."""
+        if getattr(self, "_gap_wheel_filter", None) is None:
+            self._gap_wheel_filter = _GapWheelFilter(self)
+        for w in [widget, *widget.findChildren(QtWidgets.QWidget)]:
+            if isinstance(w, QtWidgets.QAbstractSlider):
+                continue
+            if not w.property("_gap_wheel_watched"):
+                w.setProperty("_gap_wheel_watched", True)
+                w.installEventFilter(self._gap_wheel_filter)
 
     def scrollContentsBy(self, dx, dy):
         super().scrollContentsBy(dx, dy)
@@ -1543,11 +1613,13 @@ class _NoteEdit(QtWidgets.QLineEdit):
 
 
 THUMB_ROLE = Qt.UserRole + 1
+THUMB_MARK_ROLE = Qt.UserRole + 2   # a colour: frame + caption of a marked row
 
 
 class _ThumbDelegate(QtWidgets.QStyledItemDelegate):
     """Paints one thumbnail row: the bitmap fitted (aspect kept) and centred in
-    a box as wide as the list, the stem underneath, selection highlighted."""
+    a box as wide as the list, the caption underneath, selection highlighted. A
+    row with a THUMB_MARK_ROLE colour gets a frame + caption in that colour."""
 
     def __init__(self, view, max_size):
         super().__init__(view)
@@ -1582,7 +1654,11 @@ class _ThumbDelegate(QtWidgets.QStyledItemDelegate):
         else:
             p.setPen(qcolor("#808080"))
             p.drawText(box, int(Qt.AlignCenter), "…")
-        p.setPen(qcolor("white" if sel else "#cccccc"))
+        mark = index.data(THUMB_MARK_ROLE)
+        if mark:
+            p.setPen(QtGui.QPen(qcolor(mark), 2))
+            p.drawRect(box.adjusted(1, 1, -1, -1))
+        p.setPen(qcolor(mark or ("white" if sel else "#cccccc")))
         p.setFont(option.font)
         txt = QtCore.QRect(r.x() + 2, box.bottom() + 2, r.width() - 4,
                            r.bottom() - box.bottom() - 2)
@@ -1866,7 +1942,8 @@ class DebugUIBase:
         # Defer all post-UI work so the window skeleton appears immediately.
         self.after(0, self._populate_thumb_list)
         if self.images:
-            self.after(150, self._load_image_by_idx, 0)
+            self.after(150, lambda: self._load_image_by_idx(
+                self.initial_image_index()))
 
     # ------------------------------------------------------------------
     # Timers / lifecycle helpers
@@ -2020,6 +2097,7 @@ class DebugUIBase:
         nav = QtWidgets.QMenu("Navigate", menubar)
         self.menu_command(nav, "Next image", lambda: self._nav_image(+1), "Space")
         self.menu_command(nav, "Previous image", lambda: self._nav_image(-1), "B")
+        self.extend_navigate_menu(nav)
         menubar.addMenu(nav)
 
         helpm = QtWidgets.QMenu("Help", menubar)
@@ -2029,6 +2107,34 @@ class DebugUIBase:
 
     def extend_view_menu(self, view):
         """Feature-specific items prepended to the shared View menu (optional)."""
+
+    def extend_navigate_menu(self, nav):
+        """Feature-specific items appended to the shared Navigate menu (optional)."""
+
+    def initial_image_index(self):
+        """Index of the image a loaded session opens on (default: the first)."""
+        return 0
+
+    def thumb_row_text(self, img_dict):
+        """Caption of an image's thumbnail-strip row (default: its stem). A
+        feature whose caption depends on state calls refresh_thumb_captions()
+        after that state changes."""
+        return img_dict["stem"]
+
+    def thumb_row_mark(self, img_dict):
+        """A colour that frames an image's thumbnail + tints its caption (e.g.
+        the frame a roll-wide value comes from), or None (default)."""
+        return None
+
+    def refresh_thumb_captions(self):
+        """Re-apply thumb_row_text() / thumb_row_mark() to every thumbnail row."""
+        for item, img_dict in zip(self.lb_rows, self.images):
+            text = self.thumb_row_text(img_dict)
+            if item.text() != text:
+                item.setText(text)
+            mark = self.thumb_row_mark(img_dict)
+            if item.data(THUMB_MARK_ROLE) != mark:
+                item.setData(THUMB_MARK_ROLE, mark)
 
     def build_feature_menus(self, menubar):
         """Feature-specific menu cascades, inserted after View (optional).
@@ -2865,6 +2971,9 @@ class DebugUIBase:
     #   _histogram_pixels()  -> Nx3 uint8 subset to histogram (and the place to
     #       set self._clip_stats for the optional clip spikes). Default: every
     #       pixel of _display_rgb_array().
+    #   _histogram_mono()    -> True for a MONOCHROME frame (e.g. negadoctor's
+    #       black & white rolls): one grey LUMA curve instead of R/G/B, and the
+    #       pipette reads one luma value. Default False.
     # ------------------------------------------------------------------
 
     HIST_BINS = 128
@@ -2905,15 +3014,26 @@ class DebugUIBase:
         arr = self._display_rgb_array()
         return None if arr is None else arr.reshape(-1, 3)
 
+    def _histogram_mono(self):
+        """Hook: True when the displayed frame is monochrome (one luma curve +
+        a luma pipette instead of R/G/B)."""
+        return False
+
+    # Rec.601 luma of the displayed (sRGB-encoded) pixels — the mono readouts
+    _MONO_W = (0.299, 0.587, 0.114)
+
     def _refresh_histogram(self):
         """Recompute the per-channel histogram from _histogram_pixels() and
-        redraw it. Safe to call before the panel exists (it just skips drawing)."""
+        redraw it (one luma curve when _histogram_mono()). Safe to call before the
+        panel exists (it just skips drawing)."""
         self._hist_data = None
         px = self._histogram_pixels()
         if px is not None and len(px):
             hists = []
-            for c in range(3):
-                h, _e = np.histogram(px[:, c], bins=self.HIST_BINS, range=(0, 255))
+            chans = ([px[:, :3].astype(np.float64) @ np.asarray(self._MONO_W)]
+                     if self._histogram_mono() else [px[:, c] for c in range(3)])
+            for v in chans:
+                h, _e = np.histogram(v, bins=self.HIST_BINS, range=(0, 255))
                 hists.append(h.astype(np.float64))
             peak = max(float(h.max()) for h in hists)
             if peak > 0:
@@ -2940,9 +3060,10 @@ class DebugUIBase:
                           text=("—" if self.show_histogram else "(hidden)"),
                           fill="#666666", font=("Courier", 8))
             return
-        colors = ("#ff6666", "#66dd66", "#7799ff")
+        colors = (("#d8d8d8",) if len(data) == 1
+                  else ("#ff6666", "#66dd66", "#7799ff"))
         n = self.HIST_BINS
-        for ch in range(3):
+        for ch in range(len(data)):
             pts = []
             for i in range(n):
                 px = 2 + (w - 4) * i / (n - 1)
@@ -3013,6 +3134,11 @@ class DebugUIBase:
         if rgb is None:
             c.create_text(6, h / 2, anchor="w", text="pixel  —", fill="#888888",
                           font=("Courier", 8))
+            return
+        if self._histogram_mono():
+            lum = int(round(sum(wt * v for wt, v in zip(self._MONO_W, rgb))))
+            c.create_text(6, h / 2, anchor="w", text=f"L {lum:>3}", fill="#d8d8d8",
+                          font=("Courier", 8, "bold"))
             return
         r, g, b = rgb
         seg = (w - 8) / 3.0
@@ -3523,7 +3649,10 @@ class DebugUIBase:
     def _make_thumb_row(self, i, img_dict):
         """Add the thumbnail-strip row for image index i (placeholder thumb;
         the bitmap is filled in later by the batch loader or _stream_thumb)."""
-        item = QtWidgets.QListWidgetItem(img_dict["stem"])
+        item = QtWidgets.QListWidgetItem(self.thumb_row_text(img_dict))
+        mark = self.thumb_row_mark(img_dict)
+        if mark:
+            item.setData(THUMB_MARK_ROLE, mark)
         self.lb_list.addItem(item)
         self.lb_rows.append(item)
         self.lb_photos.append(None)   # placeholder; filled in lazily
@@ -3670,7 +3799,7 @@ class DebugUIBase:
             table_host = panel(BG_PANEL, spacing=2)
             table_host.setMinimumHeight(90)
             footer_host = panel(BG_PANEL, spacing=2)
-            footer_host.setMinimumHeight(160)
+            footer_host.setMinimumHeight(self.ITEM_FOOTER_MIN_H)
             vpaned.addWidget(table_host)
             vpaned.addWidget(footer_host)
             vpaned.setStretchFactor(0, 0)
@@ -3681,6 +3810,7 @@ class DebugUIBase:
             table_parent = parent
             footer_host = None
         self.item_table_parent = table_parent
+        self.item_footer_host = footer_host
         tlay = table_parent.layout()
 
         # Optional feature section ABOVE the item table (no-op by default).
@@ -3710,24 +3840,45 @@ class DebugUIBase:
             self.build_item_panel_footer(footer_host)
 
     def _populate_items_list(self):
-        """Rebuild the item table for the current image."""
+        """Rebuild the item table for the current image. A rebuild of the SAME
+        image keeps the table's scroll position: an edit re-populates the table,
+        and the row being edited (e.g. an expanded slider row near the end) must
+        not jump out of view. A different image starts at the top."""
+        tree = self.item_tree
+        same = getattr(self, "_items_list_idx", None) == self.current_idx
+        keep = tree.verticalScrollBar().value() if same else 0
+        self._items_list_idx = self.current_idx
         self._syncing_selection = True
         try:
-            self.item_tree.clear_rows()
+            tree.clear_rows()
             self.item_list_data = {}
             self.item_list_header.setText(self.item_panel_header_text())
             n_rows = 0
             for row in self.item_rows():
-                item = self.item_tree.add_row(row["iid"], row["values"], row["tag"])
+                item = tree.add_row(row["iid"], row["values"], row["tag"])
                 item.sort_keys = row.get("sort", {})
                 self.item_list_data[row["iid"]] = row
                 n_rows += 1
         finally:
             self._syncing_selection = False
+        self.on_item_rows_rebuilt()
         # Keep the table just tall enough for its rows when a feature footer
         # shares the panel, so the footer claims the remaining vertical space.
         if self.HAS_ITEM_PANEL_FOOTER and n_rows:
             self._fit_item_table_height(n_rows)
+        tree.restore_scroll(keep)
+
+    def on_item_rows_rebuilt(self):
+        """Hook: the item table's rows were just rebuilt (before the table is
+        re-fitted and its scroll position restored) — e.g. re-open an inline
+        editor row (ItemTable.open_row_gap) on the rebuilt row."""
+
+    def _refit_item_table(self):
+        """Re-fit the table / footer split now (e.g. the footer's content was
+        shown or hidden) without rebuilding the rows."""
+        n = self.item_tree.topLevelItemCount()
+        if self.HAS_ITEM_PANEL_FOOTER and n:
+            self._fit_item_table_height(n)
 
     def _sort_column(self, col):
         """Sort the item table by column id `col` (as a header click would:
@@ -3746,8 +3897,33 @@ class DebugUIBase:
         total = sum(sizes)
         if total <= 0:
             return
-        top = max(90, min(total - 160, want))
+        foot = self.item_footer_height()
+        host = getattr(self, "item_footer_host", None)
+        if foot is None:
+            # the footer takes everything the table leaves (and window growth)
+            if host is not None:
+                host.setMinimumHeight(self.ITEM_FOOTER_MIN_H)
+            vp.setStretchFactor(0, 0)
+            vp.setStretchFactor(1, 1)
+            top = max(90, min(total - self.ITEM_FOOTER_MIN_H, want))
+        else:
+            # a footer with little to show: the TABLE takes the rest (and window
+            # growth), so its rows don't scroll beside an empty footer
+            foot = max(1, int(foot))
+            if host is not None:
+                host.setMinimumHeight(foot)
+            vp.setStretchFactor(0, 1)
+            vp.setStretchFactor(1, 0)
+            top = max(90, total - foot)
         vp.setSizes([top, total - top])
+
+    ITEM_FOOTER_MIN_H = 160     # the footer pane's minimum height (px)
+
+    def item_footer_height(self):
+        """Hook: the height (px) the item-panel footer needs when it has little
+        to show (its content hidden) — the table then gets all the rest. None
+        (default) = the footer takes whatever the table leaves."""
+        return None
 
     def item_tree_extra_height(self):
         """Pixels the table pane needs ABOVE/BELOW the tree (labels, button)."""

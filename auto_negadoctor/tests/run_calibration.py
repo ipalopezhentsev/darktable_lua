@@ -6,27 +6,25 @@ pieces: the per-kind EVALUATORS (the metric), roll discovery, the parallel map, 
 per-kind cosmetics, and the `--review` debug-UI hook — wired through a
 `runner.CalibrationAdapter`.
 
-Four optimizer KINDS (+ the inversion_nn trainer), each with its own metric and
+One optimizer KIND + the NN trainers (film_base_nn, crop_nn,
+inversion_nn_direct) + the retrain_chain pipeline, each with its own metric and
 history index (INDEX_<kind>.md), listed in PIPELINE order:
 
   vignette   per roll: did fit_vignette_profile produce a valid fit? + its residual.
-  film_base  per roll: density error of the chosen global film base vs the
-             APPROVED base (your override, else the inversion GT session's
-             stored winner); zero when every roll is within base_tol_d.
-  crop       total OVER-TRIM (fraction of frame area of content the detected crop
-             removed inside the user's hand-drawn rect); containment is a HARD
-             constraint.
-  inversion  median histogram EMD between the algorithm's RENDER and the user's
-             GT-param render over the content crop; rendered hard-clip is a HARD
-             constraint.
 
-TUNING ORDER = pipeline order: vignette, then film_base (measured on vignette-
-corrected frames), then crop (needs the base), then inversion. RECORD-ONLY: the
-runner never edits auto_negadoctor.py; the user adopts fitted values by hand.
+The analytical `film_base` and `crop` kinds were removed with their code
+(2026-12-04), the analytical `inversion` kind and spec 07's corrective
+`inversion_nn` with the analytical inversion (2026-12-05): the film base, the crop
+and the inversion are NN stages (film_base_nn / crop_nn / inversion_nn_direct).
+Their old configs and sessions stay under tests/calibrations/ as history
+(`NegaAdapter.retired_kinds`).
+TUNING ORDER = pipeline order: vignette, film base, crop, inversion.
+RECORD-ONLY: the runner never edits auto_negadoctor.py; the user adopts fitted
+values by hand.
 
 Run (evaluate the current algorithm, no search):
   uv run python auto_negadoctor/tests/run_calibration.py \
-      --config .../configs/inversion_default.json --method none
+      --config .../configs/vignette_default.json --method none
 Run a fit:           ... --method coordinate_descent
 Review a session:    ... --review <session_dir> [roll_id]
 """
@@ -40,9 +38,6 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-
-import numpy as np
-import cv2
 
 TESTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS_DIR.parent.parent))   # repo root -> common
@@ -73,9 +68,6 @@ def _apply_base_preset_from_argv(argv):
                 except (OSError, ValueError):
                     pass
     if name:
-        if str(name).startswith("nn:"):
-            raise SystemExit(f"base preset {name!r}: an NN model can't be a base for "
-                             "constant fitting — name its tuning preset instead")
         os.environ["NEGA_PRESET"] = str(name)
 
 
@@ -86,7 +78,6 @@ import auto_negadoctor as an          # noqa: E402
 import nega_model as nm               # noqa: E402
 import run_quality_tests as rqt       # noqa: E402
 import calibration_registry as reg    # noqa: E402
-import nn_spec                        # noqa: E402  (torch-free)
 import crop_nn                        # noqa: E402  (torch-free: the NN crop stage)
 import nn_direct                      # noqa: E402  (torch-free: the direct NN inversion)
 import film_base_nn                   # noqa: E402  (torch-free: the NN film base)
@@ -115,30 +106,22 @@ def _map_frames_prep(roll_id, label, fn, items):
 METRIC_NAME = {
     retrain_chain.KIND: "each step's own held-out verdict — a step is adopted when "
                         "it wins (see the steps' sessions)",
-    "crop": "crop_overtrim_area_fraction (containment HARD unless "
-            "containment_weight set -> soft overtrim + W*undertrim)",
-    "inversion": "histogram_emd_total (render vs GT-render, picture-vs-picture)",
     "vignette": "vignette_fit_rejected_count + median_residual",
-    "film_base": "sum over rolls of the global film base's density error beyond "
-                 "base_tol_d vs the APPROVED base (your override, else the "
-                 "inversion GT session's stored winner)",
-    "inversion_nn": "histogram_emd_total of the NN-CORRECTED render vs GT-render "
-                    "(the inversion metric + pixels; with cross-validation every "
-                    "frame is scored by a model that never saw its roll)",
     "crop_nn": "crop objective of the NN crop vs your hand-drawn crop: over-trim "
                "+ W*under-trim (frame-area fractions; the crop kind's soft "
-               "containment), vs the base preset's analytical crop; with "
+               "containment), vs the base preset's own crop (its model); with "
                "cross-validation every frame is scored by a model that never saw "
                "its roll",
     "film_base_nn": "the film_base metric for the NN film base (the base COLOUR "
                     "picked from all frames' colours): sum over rolls of the "
                     "density error beyond base_tol_d vs your approved base, vs the "
-                    "base preset's analytical film base; with cross-validation "
+                    "base preset's own film base (its model); with cross-validation "
                     "every roll is scored by a model that never saw it",
     "inversion_nn_direct": "histogram_emd_total of the DIRECT NN's render (params "
-                           "predicted from the negative alone) vs GT-render — the "
-                           "inversion metric + pixels; with cross-validation every "
-                           "frame is scored by a model that never saw its roll",
+                           "predicted from the negative alone) vs your edit's "
+                           "render, picture vs picture over your crop; with "
+                           "cross-validation every frame is scored by a model that "
+                           "never saw its roll",
 }
 
 
@@ -147,8 +130,8 @@ METRIC_NAME = {
 # ---------------------------------------------------------------------------
 
 def discover_image_rolls(roll_ids=None):
-    """Rolls with local TIFFs (every kind derives what it needs from them — crop &
-    inversion render, vignette captures its envelope). Optionally filtered."""
+    """Rolls with local TIFFs (every kind derives what it needs from them — the
+    trainers' datasets, the vignette's envelope). Optionally filtered."""
     rolls = rqt.discover_rolls()
     if roll_ids:
         want = set(roll_ids)
@@ -159,9 +142,8 @@ def discover_image_rolls(roll_ids=None):
 # The ground truth each kind needs (rqt.roll_gt_kinds: what a roll's sessions
 # reviewed). None = no ground truth: the vignette needs only the TIFFs, so it
 # checks every roll.
-KIND_GT = {"vignette": None, "film_base": "film_base", "film_base_nn": "film_base",
-           "crop": "crop", "crop_nn": "crop", "inversion": "look",
-           "inversion_nn": "look", "inversion_nn_direct": "look"}
+KIND_GT = {"vignette": None, "film_base_nn": "film_base", "crop_nn": "crop",
+           "inversion_nn_direct": "look"}
 
 
 def kind_gt(kind):
@@ -188,421 +170,6 @@ def discover_kind_rolls(kind, roll_ids=None):
 # Per-kind evaluators. Each returns an `evaluate(overrides) -> result` closure plus
 # the rolls it loaded; result = {objective, per_frame, per_roll, aggregate}.
 # ---------------------------------------------------------------------------
-
-def _crop_containment_weight(tolerances):
-    """How hard the crop objective punishes leaving film border outside the user
-    rect. None (the key absent) keeps the original HARD rule (+BIG_PENALTY per
-    violating frame). A NUMBER switches to a symmetric soft penalty: objective =
-    overtrim_total + W * undertrim_total (both frame-area fractions)."""
-    w = tolerances.get("containment_weight")
-    return None if w is None else float(w)
-
-
-def make_crop_evaluator(rolls, tolerances, fit_params=()):
-    """Crop detection runs on the per-frame buffer + the global-base dmin, neither of
-    which depends on the crop constants. We prep those ONCE and also precompute
-    detect_content_crop's heavy trial-INVARIANT pixel math (`_crop_fields`) so per
-    trial only the cheap `_crop_decide` runs (reads every fittable crop constant)."""
-    prepped, prep_secs = [], {}
-    nrolls = len(rolls)
-    for i, roll in enumerate(rolls, 1):
-        t0 = time.perf_counter()
-        print(f"[prep {i}/{nrolls}] roll {roll['id']}: analysing "
-              f"{len(roll['images'])} frame(s)…", flush=True)
-        frames, _ = an.process_roll(roll["images"], roll["exif"],
-                                    progress=_proc_cb(roll["id"]))
-        by_stem = {fr["stem"]: fr for fr in frames if not fr.get("error")}
-        prep_items = []
-        if rqt.gt_manifest_digest(roll["fixtures"]):
-            # a saved GT session (untouched = approved): one verdict per frame,
-            # hand-drawn or the approved auto crop (rqt._load_gt_crops)
-            for stem, rect in rqt._load_gt_crops(roll["fixtures"]).items():
-                fr = by_stem.get(stem)
-                if fr and "border" in fr:
-                    prep_items.append((stem, fr, {"corrected": rect}))
-        else:
-            # legacy rolls: every hand-drawn crop of every session, as the
-            # recorded crop sessions were scored (a frame cropped in two
-            # sessions counts twice)
-            crop_fix = [f for f in roll["fixtures"]
-                        if (json.loads(f.read_text()).get("crop_correction") or {})
-                        .get("corrected")]
-            for f in crop_fix:
-                data = json.loads(f.read_text())
-                crop = data["crop_correction"]
-                stem = data.get("stem") or f.name.replace("_annotations.json", "")
-                fr = by_stem.get(stem)
-                if fr and "border" in fr:
-                    prep_items.append((stem, fr, crop))
-
-        def _prep_one(item):
-            stem, fr, crop = item
-            try:
-                enc_f, lin = an.load_frame(fr["path"], fr.get("vignette"))
-            except Exception:
-                return None
-            return stem, {"fields": an._crop_fields(lin, fr["dmin"]),
-                          "width": fr["width"], "height": fr["height"],
-                          "crop": crop["corrected"]}
-
-        done = _map_frames_prep(roll["id"], "crop", _prep_one, prep_items)
-        cache = {stem: c for stem, c in done}
-        prepped.append({"id": roll["id"], "cache": cache})
-        prep_secs[roll["id"]] = round(time.perf_counter() - t0, 2)
-        print(f"[prep {i}/{nrolls}] roll {roll['id']}: {len(cache)} crop frame(s) "
-              f"ready in {prep_secs[roll['id']]}s", flush=True)
-
-    items = [(roll["id"], stem, c) for roll in prepped
-             for stem, c in roll["cache"].items()]
-    cw = _crop_containment_weight(tolerances)
-
-    def evaluate(overrides):
-        cfg = reg.to_tuning(overrides)   # immutable per-trial config (no globals)
-
-        def _one(it):
-            rid, stem, c = it
-            border = an._crop_decide(c["fields"], cfg)
-            rec = rqt.crop_overtrim(border, c["crop"], c["width"], c["height"])
-            return dict(rec, roll=rid, stem=stem)
-
-        per_frame = _eval_frames(items, _one)
-        viols = [r for r in per_frame if not r["contained"]]
-        overtrim = [r["overtrim_area"] for r in per_frame]
-        undertrim = [r["undertrim_area"] for r in per_frame]
-        if cw is None:                       # HARD containment (original rule)
-            objective = sum(overtrim) + BIG_PENALTY * len(viols)
-        else:                                # soft, area-weighted containment
-            objective = sum(overtrim) + cw * sum(undertrim)
-        aggregate = {
-            "total_overtrim_area": sum(overtrim),
-            "median_overtrim_area": _median(overtrim),
-            "max_overtrim_area": max(overtrim) if overtrim else 0.0,
-            "total_undertrim_area": sum(undertrim),
-            "max_undertrim_area": max(undertrim) if undertrim else 0.0,
-            "containment_violations": len(viols),
-            "containment_weight": cw,
-            "n_frames": len(per_frame),
-        }
-        per_roll = _per_roll_summary(per_frame, "overtrim_area")
-        return {"objective": objective, "per_frame": per_frame,
-                "per_roll": per_roll, "aggregate": aggregate}
-
-    return evaluate, prep_secs
-
-
-# ---------------------------------------------------------------------------
-# OPTIONAL calibration downsampling (inversion only). The per-trial param
-# re-derivation (stage B1/B2 in the full path; tune_print_params in the fast
-# path) is the slow part and is memory-bandwidth bound, so running it on a
-# buffer downsampled Nx makes each trial ~Nx cheaper. Vignette + film base stay
-# at full resolution (computed once in the prefix; their params are fractions /
-# a colour, resolution-independent), the full path's content crop is computed
-# once at full res and scaled down, and the EMD that scores each trial is still
-# measured on the FULL-res buffer — only the params are derived on fewer pixels.
-# Measured effect on roll 2506-1 at 2x: per-trial ~2.7x faster, params drift
-# within GT tolerances (exposure ~0.01, wb ~0.01), median per-frame EMD shift
-# ~4%. ALWAYS re-validate the fitted preset at full res before adopting it.
-# OFF (factor None/1) => byte-identical to the previous behavior.
-# ---------------------------------------------------------------------------
-
-def _downsample_lin(arr, factor):
-    """Area-resample a linear working buffer by `factor` (the faithful analog of a
-    smaller darktable export). factor in (None, 1) -> the array unchanged."""
-    if not factor or factor == 1:
-        return arr
-    h, w = arr.shape[:2]
-    nw, nh = max(1, int(round(w / factor))), max(1, int(round(h / factor)))
-    return cv2.resize(np.asarray(arr, np.float32), (nw, nh),
-                      interpolation=cv2.INTER_AREA)
-
-
-def _scale_border(border, w_src, w_dst):
-    """Scale a (l, t, r, b) crop from a w_src-wide grid to a w_dst-wide grid."""
-    s = w_dst / w_src
-    return tuple(int(round(v * s)) for v in border)
-
-
-def _down_prefix(prefix, factor):
-    """A copy of a process_roll_prefix result with every frame's decoded buffer +
-    film-base rect downsampled by `factor`; the roll-wide vignette + global film
-    base (winner_rgb/winner_factor — a colour + a scalar) stay at full res, and a
-    precomputed content crop (`_crop_cache`, an.attach_crop_cache) is the FULL-res
-    crop scaled onto the small grid. The per-trial process_roll(prep=...) then
-    runs stage B1/B2 on the small buffers. factor None/1 -> the prefix unchanged
-    (no copy)."""
-    if not factor or factor == 1:
-        return prefix
-    new = dict(prefix)
-    frames = []
-    for fr in prefix["frames"]:
-        g = dict(fr)
-        loaded = fr.get("_loaded")
-        if not fr.get("error") and loaded is not None:
-            enc_f, lin = loaded
-            lin_d = _downsample_lin(lin, factor)
-            enc_d = (_downsample_lin(enc_f, factor) if enc_f.any()
-                     else np.zeros_like(lin_d))
-            g["_loaded"] = (enc_d, lin_d)
-            g["width"], g["height"] = lin_d.shape[1], lin_d.shape[0]
-            if fr.get("base") and fr["base"].get("rect"):
-                x, y, w, h = fr["base"]["rect"]
-                g["base"] = dict(fr["base"], rect=[
-                    int(round(x / factor)), int(round(y / factor)),
-                    max(1, int(round(w / factor))), max(1, int(round(h / factor)))])
-            cc = fr.get("_crop_cache")
-            if cc:
-                # the FULL-res crop (= production's), scaled onto the small grid
-                w_src = cc["shape"][1]
-                extra = dict(cc["extra"])
-                if "border_analytical" in extra:
-                    extra["border_analytical"] = list(_scale_border(
-                        extra["border_analytical"], w_src, lin_d.shape[1]))
-                g["_crop_cache"] = dict(
-                    cc, shape=lin_d.shape[:2], extra=extra,
-                    border=_scale_border(cc["border"], w_src, lin_d.shape[1]))
-        frames.append(g)
-    new["frames"] = frames
-    return new
-
-
-def _inversion_result(per_frame, clip_budget):
-    """Common aggregate/objective for both inversion paths (median histogram EMD; a
-    frame clipping past the budget adds BIG_PENALTY)."""
-    totals = [r["total"] for r in per_frame]
-    n_clip = sum(1 for r in per_frame if r["clip"] > clip_budget)
-    objective = (_median(totals) if totals else BIG_PENALTY) \
-        + BIG_PENALTY * n_clip
-    aggregate = {
-        "median_total": _median(totals),
-        "median_luma": _median([r["luma"] for r in per_frame]),
-        "median_color": _median([r["color"] for r in per_frame]),
-        "median_hi999": _median([r["hi999"] for r in per_frame]),
-        "max_clip": max((r["clip"] for r in per_frame), default=0.0),
-        "frames_over_clip_budget": n_clip,
-        "clip_budget": clip_budget,
-        "n_frames": len(per_frame),
-    }
-    return {"objective": objective, "per_frame": per_frame,
-            "per_roll": _per_roll_summary(per_frame, "total"),
-            "aggregate": aggregate}
-
-
-def _clip_frac(lin, border, params):
-    """Hard-clip fraction of the rendered production params over the content crop."""
-    l, t, r, b = border
-    h, w = lin.shape[:2]
-    s = max(1, int(round(w * an.PRINT_TUNE_SUBSAMPLE_FRAC)))
-    region = lin[t:h - b:s, l:w - r:s].reshape(-1, 3)
-    if region.size == 0:
-        return 0.0
-    out = nm.render_negadoctor(region, params)
-    return float(np.mean((out >= rqt.CLIP_OUT_THR).any(axis=1)))
-
-
-def make_inversion_evaluator(rolls, tolerances, fit_params=()):
-    """Picture-vs-picture histogram EMD between the algorithm's render and the user's
-    GT-param render. Dispatches FAST (print-tune-only) vs FULL (any wb/picker param).
-
-    tolerances["downsample"] (optional int): re-derive params per trial on a buffer
-    downsampled this many times — ~Nx faster trials, params drift slightly, EMD
-    still measured full-res (see _downsample_lin and the section comment)."""
-    clip_budget = float(tolerances.get("clip_max_frac", rqt.CLIP_MAX_FRAC))
-    downsample = int(tolerances.get("downsample") or 1)
-    fast = set(fit_params) <= set(reg.PRINT_TUNE_PARAMS)
-    if fast:
-        return _make_inversion_fast(rolls, clip_budget, downsample)
-    return _make_inversion_full(rolls, clip_budget, fit_params, downsample)
-
-
-def _make_inversion_fast(rolls, clip_budget, downsample=1):
-    prepped, prep_secs = [], {}
-    nrolls = len(rolls)
-    for i, roll in enumerate(rolls, 1):
-        t0 = time.perf_counter()
-        print(f"[prep {i}/{nrolls}] roll {roll['id']}: analysing "
-              f"{len(roll['images'])} frame(s)…", flush=True)
-        frames, _ = an.process_roll(roll["images"], roll["exif"],
-                                    progress=_proc_cb(roll["id"]))
-        gt = rqt._load_ground_truth(roll["fixtures"])
-        gt_base = rqt._load_gt_base(roll["fixtures"])
-        gt_crops = rqt._load_gt_crops(roll["fixtures"])
-        by_stem = {fr["stem"]: fr for fr in frames if not fr.get("error")}
-        prep_items = [(stem, by_stem[stem], g) for stem, g in gt.items()
-                      if by_stem.get(stem) and "params" in by_stem[stem]
-                      and by_stem[stem].get("border")]
-
-        def _prep_one(item):
-            stem, fr, g = item
-            try:
-                enc_f, lin = an.load_frame(fr["path"], fr.get("vignette"))
-            except Exception:
-                return None
-            # The picture is SCORED over the user's hand-drawn crop (photo
-            # content only); the algorithm itself still tunes inside its own
-            # auto border, exactly as in production.
-            sb = rqt.score_border(fr, gt_crops.get(stem), lin.shape)
-            # GT render = FIXED stored GT-folder settings + annotations (the
-            # candidate render varies per trial). Trial-invariant: built once.
-            gt_f = rqt._render_crop_rows(
-                lin, sb, rqt.gt_params_for_frame(fr, g, gt_base.get(stem)))
-            if gt_f is None:
-                return None
-            # tune_print_params runs per trial; downsample the buffer it sees
-            # (the wb/pickers are full-res-derived above and unchanged). The EMD
-            # render below still uses the full-res `lin`/score border.
-            lin_tune = _downsample_lin(lin, downsample)
-            border_tune = (_scale_border(fr["border"], lin.shape[1],
-                                         lin_tune.shape[1])
-                           if downsample > 1 else fr["border"])
-            return stem, {
-                "lin": lin, "border": sb, "dmin": fr["dmin"],
-                "d_max": fr["d_max"], "offset": fr["offset"],
-                "wb_low": fr["wb_low"], "wb_high": fr["wb_high"],
-                "picked_min": fr["picked_min"], "picked_max": fr["picked_max"],
-                # GT histogram is FIXED (GT params are fixed) -> hoist it OUT of
-                # the per-trial loop: precompute the B side once here.
-                "gt_stats": nm.histogram_b_stats(gt_f, rqt.HIST_BINS),
-                "lin_tune": lin_tune, "border_tune": border_tune,
-            }
-
-        done = _map_frames_prep(roll["id"], "GT", _prep_one, prep_items)
-        cache = {stem: c for stem, c in done}
-        prepped.append({"id": roll["id"], "cache": cache})
-        prep_secs[roll["id"]] = round(time.perf_counter() - t0, 2)
-        print(f"[prep {i}/{nrolls}] roll {roll['id']}: {len(cache)} GT frame(s) "
-              f"ready in {prep_secs[roll['id']]}s", flush=True)
-
-    items = [(roll["id"], stem, c) for roll in prepped
-             for stem, c in roll["cache"].items()]
-
-    def evaluate(overrides):
-        cfg = reg.to_tuning(overrides)   # immutable per-trial config (no globals)
-
-        def _one(it):
-            rid, stem, c = it
-            p = an.make_params(c["dmin"], c["d_max"], c["offset"],
-                               c["wb_low"], c["wb_high"],
-                               c["picked_min"], c["picked_max"], cfg=cfg)
-            tuned, _info = an.tune_print_params(c["lin_tune"], p, c["border_tune"],
-                                                c["dmin"], cfg=cfg)
-            prod_f = rqt._render_crop_rows(c["lin"], c["border"], tuned)
-            if prod_f is None:
-                return None
-            d = nm.histogram_distance_to(prod_f, c["gt_stats"])
-            # clip is measured over the SAME scoring region as the histogram
-            # (the tuner's own info["clip"] is over its auto border, which may
-            # include an inverted-white holder strip)
-            return {"roll": rid, "stem": stem,
-                    "total": d["total"], "luma": d["luma"],
-                    "color": d["color"], "hi999": abs(d["hi999"]),
-                    "clip": _clip_frac(c["lin"], c["border"], tuned)}
-
-        return _inversion_result(_eval_frames(items, _one), clip_budget)
-
-    return evaluate, prep_secs
-
-
-def _make_inversion_full(rolls, clip_budget, fit_params=(), downsample=1):
-    """Stage-B1 params (wb / pickers) reshape the analysis, so the pipeline is re-run
-    per trial. The roll-wide vignette + film-base PREFIX is computed ONCE and reused.
-
-    When `downsample` > 1 the per-trial process_roll runs on a downsampled copy of
-    the prefix (stage B1/B2 on ~Nx fewer pixels), while the prefix itself
-    (vignette + film base) and the EMD scoring buffers stay full-res."""
-    leaked = set(fit_params) & set(reg.BASE_PREFIX_PARAMS)
-    assert not leaked, (
-        f"inversion cannot fit the vignette/film-base PREFIX constants {sorted(leaked)} "
-        "— they are computed once per session, never calibrated by inversion")
-    prepped, prep_secs = [], {}
-    nrolls = len(rolls)
-    for i, roll in enumerate(rolls, 1):
-        t0 = time.perf_counter()
-        print(f"[prep {i}/{nrolls}] roll {roll['id']} (full path): analysing "
-              f"{len(roll['images'])} frame(s)…", flush=True)
-        prefix = an.process_roll_prefix(roll["images"], roll["exif"],
-                                        progress=_proc_cb(roll["id"]),
-                                        cfg=an.DEFAULT_TUNING)
-        frames, _ = an.process_roll(roll["images"], roll["exif"],
-                                    cfg=an.DEFAULT_TUNING, prep=prefix)
-        # The content crop is trial-INVARIANT here (inversion fits no crop
-        # constant; vignette + film base are this fixed prefix): compute it ONCE
-        # (full res, = production's crop) and let every trial's stage B1 reuse it.
-        # process_roll recomputes it itself if a trial's crop key ever differs.
-        n_crop = an.attach_crop_cache(prefix, frames, an.DEFAULT_TUNING)
-        gt = rqt._load_ground_truth(roll["fixtures"])
-        gt_base = rqt._load_gt_base(roll["fixtures"])
-        gt_crops = rqt._load_gt_crops(roll["fixtures"])
-        by_stem = {fr["stem"]: fr for fr in frames if not fr.get("error")}
-        prep_items = [(stem, by_stem[stem], g) for stem, g in gt.items()
-                      if by_stem.get(stem) and "params" in by_stem[stem]
-                      and by_stem[stem].get("border")]
-
-        def _prep_one(item):
-            stem, fr, g = item
-            try:
-                enc_f, lin = an.load_frame(fr["path"], fr.get("vignette"))
-            except Exception:
-                return None
-            # scored over the user's hand-drawn crop (see rqt.score_border)
-            sb = rqt.score_border(fr, gt_crops.get(stem), lin.shape)
-            # GT render = FIXED stored GT-folder settings + annotations (the
-            # candidate render varies per trial). Trial-invariant: built once.
-            gt_f = rqt._render_crop_rows(
-                lin, sb, rqt.gt_params_for_frame(fr, g, gt_base.get(stem)))
-            if gt_f is None:
-                return None
-            return stem, {"lin": lin, "border": sb,
-                          "gt_stats": nm.histogram_b_stats(gt_f, rqt.HIST_BINS)}
-
-        done = _map_frames_prep(roll["id"], "GT", _prep_one, prep_items)
-        cache = {stem: c for stem, c in done}
-        # the per-trial process_roll reuses a (optionally downsampled) prefix; the
-        # full-res prefix is no longer needed once its copy is built (it is GC'd).
-        prepped.append({"id": roll["id"], "images": roll["images"],
-                        "exif": roll["exif"], "cache": cache,
-                        "prefix": _down_prefix(prefix, downsample)})
-        prep_secs[roll["id"]] = round(time.perf_counter() - t0, 2)
-        ds_note = (f" (B1/B2 buffers downsampled {downsample}x)"
-                   if downsample > 1 else "")
-        print(f"[prep {i}/{nrolls}] roll {roll['id']}: {len(cache)} GT frame(s) "
-              f"ready in {prep_secs[roll['id']]}s. NOTE: full path re-runs only "
-              f"stage B1/B2 per trial — vignette + film base + the content crop "
-              f"({n_crop} frame(s)) computed ONCE{ds_note}.",
-              flush=True)
-
-    def _one(it):
-        rid, stem, c, params = it
-        prod_f = rqt._render_crop_rows(c["lin"], c["border"], params)
-        if prod_f is None:
-            return None
-        d = nm.histogram_distance_to(prod_f, c["gt_stats"])
-        return {"roll": rid, "stem": stem,
-                "total": d["total"], "luma": d["luma"],
-                "color": d["color"], "hi999": abs(d["hi999"]),
-                "clip": _clip_frac(c["lin"], c["border"], params)}
-
-    def evaluate(overrides):
-        cfg = reg.to_tuning(overrides)   # immutable per-trial config (no globals)
-        per_frame = []
-        # When this trial is ALREADY running in a parallel optimizer worker
-        # (cmaes/random/spsa), process_roll must not spawn its own per-frame pool
-        # on top — that nests P trials * 8 workers and thrashes the memory bus
-        # (_eval_frames already serializes itself the same way via _trial_local).
-        ctx = (an.serial_frames() if getattr(runner._trial_local, "serial", False)
-               else contextlib.nullcontext())
-        with ctx:
-            for roll in prepped:
-                frames, _ = an.process_roll(roll["images"], roll["exif"], cfg=cfg,
-                                            prep=roll["prefix"])
-                by_stem = {fr["stem"]: fr for fr in frames if not fr.get("error")}
-                items = [(roll["id"], stem, c, by_stem[stem]["params"])
-                         for stem, c in roll["cache"].items()
-                         if by_stem.get(stem) and "params" in by_stem[stem]]
-                per_frame += _eval_frames(items, _one)
-        return _inversion_result(per_frame, clip_budget)
-
-    return evaluate, prep_secs
-
 
 def _vignette_result(per_frame):
     residuals = [r["residual"] for r in per_frame
@@ -679,8 +246,9 @@ def make_vignette_evaluator(rolls, tolerances, fit_params=()):
 
         def evaluate(overrides):
             cfg = reg.to_tuning(overrides)
-            # See _make_inversion_full: keep the per-frame envelope re-fold serial
-            # when this trial is itself a parallel optimizer worker.
+            # Keep the per-frame envelope re-fold serial when this trial is
+            # itself a parallel optimizer worker (cmaes / random / spsa): nesting
+            # P trials x 8 workers thrashes the memory bus.
             ctx = (an.serial_frames()
                    if getattr(runner._trial_local, "serial", False)
                    else contextlib.nullcontext())
@@ -695,148 +263,8 @@ def make_vignette_evaluator(rolls, tolerances, fit_params=()):
     return evaluate, prep_secs
 
 
-# ---------------------------------------------------------------------------
-# FILM BASE — the roll-wide Dmin, judged against each roll's APPROVED base.
-# ---------------------------------------------------------------------------
-
-FILM_BASE_TOL_D = 0.02      # tolerances.base_tol_d: a roll's base counts as right
-                            # within this density error (D, worst channel). Same-
-                            # region sampling noise is <0.005 D; a wrong region on
-                            # the reference rolls is 0.1-0.7 D.
-FILM_BASE_DOWNSAMPLE = 2    # fit.downsample default for this kind: the base search
-                            # is resolution-invariant (fractions); 2x = same picks on
-                            # every reference roll, 1/4 the RAM of the frame cache,
-                            # ~3x faster trials. fit.downsample 1 = production-exact.
-FILM_BASE_MISSING_D = 1.0   # error charged when a trial finds no base on a roll
-
-
-_density_error = rqt.density_error     # the film_base metric (shared with film_base_nn)
-
-
-def _gt_base_now(gt, fr, lin):
-    """The approved base re-measured on the current vignette-corrected frame
-    (rqt.gt_film_base_now). -> (rgb_norm, how)."""
-    if fr is None:
-        return gt["rgb_norm"], "stored"
-    return rqt.gt_film_base_now(gt, fr["exposure_factor"], lin)
-
-
-def make_film_base_evaluator(rolls, tolerances, fit_params=()):
-    """Per roll: the global film base the search picks under the trial's BASE_*
-    constants vs the roll's APPROVED base (rqt._load_gt_film_base: your explicit
-    global-base override, else the stored winner of the inversion GT session).
-    A roll is right when the worst-channel density error is <= base_tol_d.
-
-    Objective = sum over rolls of max(0, error - base_tol_d): ZERO when every roll
-    is right, so on the plateau of equally-right settings nothing moves — a
-    constant only changes when some roll needs it to (e.g. a new roll whose base
-    is wrong at the current value). Run `grid` over one constant to see its whole
-    right-on-every-roll range.
-
-    Prep (trial-invariant): the roll's vignette (under the base preset — the
-    upstream stage) + every frame decoded, vignette-corrected, downsampled
-    (fit.downsample, default FILM_BASE_DOWNSAMPLE) and cached; the GT base is
-    re-measured on its full-res frame. Per trial only find_film_base_candidate +
-    choose_global_base run (frame-parallel)."""
-    tol_d = float(tolerances.get("base_tol_d", FILM_BASE_TOL_D))
-    ds = int(tolerances.get("downsample") or FILM_BASE_DOWNSAMPLE)
-    prepped, prep_secs = [], {}
-    nrolls = len(rolls)
-    for i, roll in enumerate(rolls, 1):
-        t0 = time.perf_counter()
-        gt = rqt._load_gt_film_base(roll["fixtures"])
-        if gt is None:
-            print(f"[prep {i}/{nrolls}] roll {roll['id']}: SKIP — no inversion GT "
-                  "session (no approved film base)", flush=True)
-            continue
-        print(f"[prep {i}/{nrolls}] roll {roll['id']}: decoding "
-              f"{len(roll['images'])} frame(s); approved base = {gt['source']} "
-              f"{gt['stem']} ({gt['session']})…", flush=True)
-        prefix = an.process_roll_prefix(roll["images"], roll["exif"],
-                                        progress=_proc_cb(roll["id"]),
-                                        cfg=an.DEFAULT_TUNING)
-        bw = bool(prefix.get("bw"))
-        items, gt_now, how = [], None, "stored"
-        for fr in prefix["frames"]:
-            if fr.get("error"):
-                continue
-            enc, lin = an._get_loaded(fr)
-            if fr["stem"] == gt["stem"]:
-                gt_now, how = _gt_base_now(gt, fr, lin)
-            lin_d = _downsample_lin(lin, ds)
-            enc_d = _downsample_lin(enc, ds) if enc.any() else None
-            items.append((roll["id"], {"stem": fr["stem"], "lin": lin_d, "enc": enc_d,
-                                       "factor": fr["exposure_factor"], "bw": bw}))
-            fr.pop("_loaded", None)            # free the full-res decode now
-        if gt_now is None:
-            gt_now = gt["rgb_norm"]
-        stored_vs_now = _density_error(gt_now, gt["rgb_norm"])
-        prepped.append({"id": roll["id"], "items": items, "gt": gt,
-                        "gt_norm": gt_now, "gt_how": how,
-                        "gt_drift": stored_vs_now})
-        prep_secs[roll["id"]] = round(time.perf_counter() - t0, 2)
-        drift = (f"; stored vs re-measured {stored_vs_now:.3f} D (the vignette "
-                 "changed since that session)" if stored_vs_now > tol_d else "")
-        print(f"[prep {i}/{nrolls}] roll {roll['id']}: {len(items)} frame(s) cached "
-              f"at 1/{ds} res in {prep_secs[roll['id']]}s; GT base {how}{drift}",
-              flush=True)
-
-    all_items = [it for r in prepped for it in r["items"]]
-
-    def evaluate(overrides):
-        cfg = reg.to_tuning(overrides)
-
-        def _one(it):
-            rid, c = it
-            lin = c["lin"]
-            enc = c["enc"] if c["enc"] is not None else np.zeros_like(lin)
-            win = max(int(round(lin.shape[1] * cfg.BASE_WIN_FRAC)), 3)
-            return rid, {"stem": c["stem"], "exposure_factor": c["factor"],
-                         "base": an.find_film_base_candidate(lin, enc, win, cfg,
-                                                             bw=c["bw"])}
-
-        by_roll = {}
-        for rid, fr in _eval_frames(all_items, _one):
-            by_roll.setdefault(rid, []).append(fr)
-        per_frame = []
-        for r in prepped:
-            stem, rgb, fac = an.choose_global_base(by_roll.get(r["id"], []), cfg)
-            rect = None
-            if stem is None:
-                err = FILM_BASE_MISSING_D
-            else:
-                err = _density_error([v / fac for v in rgb], r["gt_norm"])
-                h, w = r["items"][0][1]["lin"].shape[:2]
-                rect = rqt._norm_rect(next(f["base"]["rect"] for f in by_roll[r["id"]]
-                                           if f["stem"] == stem), w, h)
-            per_frame.append({
-                "roll": r["id"], "stem": stem or "(none)",
-                "error_d": round(err, 4), "right": err <= tol_d,
-                "gt_stem": r["gt"]["stem"], "gt_source": r["gt"]["source"],
-                "gt_value": r["gt_how"],
-                "winner_rect_frac": [round(v, 4) for v in rect] if rect else None})
-        errs = [p["error_d"] for p in per_frame]
-        objective = sum(max(0.0, e - tol_d) for e in errs)
-        aggregate = {"wrong_rolls": sum(1 for p in per_frame if not p["right"]),
-                     "n_rolls": len(per_frame),
-                     "max_error_d": max(errs) if errs else 0.0,
-                     "median_error_d": _median(errs),
-                     "base_tol_d": tol_d, "downsample": ds}
-        per_roll = {p["roll"]: {"n": 1, "winner": p["stem"], "error_d": p["error_d"],
-                                "right": p["right"], "approved": p["gt_stem"],
-                                "approved_source": p["gt_source"]}
-                    for p in per_frame}
-        return {"objective": objective, "per_frame": per_frame,
-                "per_roll": per_roll, "aggregate": aggregate}
-
-    return evaluate, prep_secs
-
-
 EVALUATORS = {
     "vignette": make_vignette_evaluator,
-    "film_base": make_film_base_evaluator,
-    "crop": make_crop_evaluator,
-    "inversion": make_inversion_evaluator,
 }
 
 
@@ -845,31 +273,21 @@ EVALUATORS = {
 # ---------------------------------------------------------------------------
 
 def _worst_key(kind):
-    return {"crop": ("overtrim_area", True),
-            "inversion": ("total", True),
-            "inversion_nn": ("total", True),
-            "inversion_nn_direct": ("total", True),
+    return {"inversion_nn_direct": ("total", True),
             "crop_nn": ("cost", True),
             "vignette": ("residual", True),
-            "film_base": ("error_d", True),
             "film_base_nn": ("error_d", True)}[kind]
 
 
 def _headline(kind, agg):
-    if kind == "crop":
-        cw = agg.get("containment_weight")
-        tail = (f"viol {agg['containment_violations']} (HARD)" if cw is None
-                else f"undertrim {runner._fmt(agg.get('total_undertrim_area', 0.0))} "
-                     f"(W={runner._fmtv(cw)}, viol {agg['containment_violations']})")
-        return f"overtrim {runner._fmt(agg['total_overtrim_area'])} " + tail
-    if kind == "inversion":
-        return (f"EMD {runner._fmt(agg['median_total'])} "
-                f"clip {agg['frames_over_clip_budget']}")
-    if kind in ("inversion_nn", "inversion_nn_direct"):
+    if kind == "inversion_nn_direct":
         v = f" {agg['verdict']}" if agg.get("verdict") else ""
+        hb = agg.get("base_heldout_rolls")
+        note = (f"; baseline in-sample on {len(hb)} roll(s) — the verdict used "
+                "their held-out results" if hb else "")
         return (f"EMD {runner._fmt(agg['median_base_total'])}->"
                 f"{runner._fmt(agg['median_total'])} ({agg['scored']}; "
-                f"{agg['frames_improved']}/{agg['n_frames']} better) "
+                f"{agg['frames_improved']}/{agg['n_frames']} better{note}) "
                 f"clip {agg['frames_over_clip_budget']}{v}")
     if kind == "crop_nn":
         v = f" {agg['verdict']}" if agg.get("verdict") else ""
@@ -889,16 +307,14 @@ def _headline(kind, agg):
                 f"{runner._fmt(agg['median_error_d'])} D, max "
                 f"{runner._fmt(agg['base_max_error_d'])}->"
                 f"{runner._fmt(agg['max_error_d'])} D{v}")
-    if kind == "film_base":
-        return (f"wrong {agg['wrong_rolls']}/{agg['n_rolls']} rolls, "
-                f"max err {runner._fmt(agg['max_error_d'])} D "
-                f"(tol {runner._fmt(agg['base_tol_d'])})")
     return (f"rejected {agg['rejected_rolls']} "
             f"resid {runner._fmt(agg['median_residual'])}")
 
 
 def _review_payload(kind, fr, roll_meta):
-    """The kind-specific result the debug UI's R toggle swaps (live vs fitted)."""
+    """The kind-specific result the debug UI's R toggle swaps (live vs fitted).
+    `kind` is the REVIEW kind: crop (a crop_nn session), vignette, else inversion
+    (an inversion_nn_direct / film_base_nn session: the params)."""
     if kind == "crop":
         return {"border": list(fr["border"])}
     if kind == "vignette":
@@ -906,12 +322,11 @@ def _review_payload(kind, fr, roll_meta):
     return {"params": fr["params"], "params_hex": fr["params_hex"]}  # inversion
 
 
-def _review_run(kind, roll, cfg, progress=None, model=None):
-    """Run the pipeline once with `cfg` (+ an optional NN `model`) and return
-    {stem: payload} + roll_meta. `progress(done, total)` (optional) is forwarded
-    to process_roll."""
+def _review_run(kind, roll, cfg, progress=None):
+    """Run the pipeline once with `cfg` and return {stem: payload} + roll_meta.
+    `progress(done, total)` (optional) is forwarded to process_roll."""
     frames, roll_meta = an.process_roll(roll["images"], roll["exif"], progress,
-                                        cfg=cfg, model=model)
+                                        cfg=cfg)
     out = {}
     for fr in frames:
         if fr.get("error") or "params" not in fr or not fr.get("border"):
@@ -966,6 +381,9 @@ def build_roll_review(session_dir, roll_id, review_dir, progress=None):
     config = json.loads((session / "config.json").read_text())
     results = json.loads((session / "results.json").read_text())
     kind = config["kind"]
+    if kind in NegaAdapter.retired_kinds:
+        raise ValueError(f"a {kind} session can't be reviewed: the kind was "
+                         f"retired — {NegaAdapter.retired_kinds[kind]}")
     fitted = results.get("fitted") or {}
     rolls = discover_kind_rolls(kind, [roll_id] if roll_id else config["rolls"])
     if not rolls:
@@ -986,41 +404,23 @@ def build_roll_review(session_dir, roll_id, review_dir, progress=None):
                 progress(lo + (hi - lo) * done / total)
         return cb if progress else None
 
-    # An inversion_nn session reviews exactly like inversion (its per-frame payload
-    # is params): FITTED = its model's corrected params on top of the model's base
-    # preset (or that base alone when the session trained no final model). So does
-    # a film_base session: its fitted base reaches the picture through the params.
-    # A crop_nn session reviews like crop: FITTED = the base preset with its crop
+    # A crop_nn session reviews the crop: FITTED = the base preset with its crop
     # stage switched to the session's model.
     # An inversion_nn_direct session reviews like inversion: FITTED = the base
     # preset with its inversion stage switched to the session's model. A
     # film_base_nn session likewise, with its film_base stage switched.
-    ui_kind = ("inversion" if kind in ("inversion_nn", "inversion_nn_direct",
-                                       "film_base", "film_base_nn")
+    ui_kind = ("inversion" if kind in ("inversion_nn_direct", "film_base_nn")
                else "crop" if kind == "crop_nn" else kind)
     live_payloads, live_frames, _ = _review_run(ui_kind, roll, an.DEFAULT_TUNING,
                                                 _phase(0, 48))
-    if kind == "inversion_nn":
-        model, base_cfg = None, an.DEFAULT_TUNING
-        try:
-            import nn_model
-            model = nn_model.NNModel.load(session)
-            base_cfg = an._tuning.load(nn_spec.base_source(model.path))
-        except FileNotFoundError:
-            print("This inversion_nn session has no final model (cross-validation "
-                  "without cv_final_fit) — FITTED shows the analytical base.")
-            base_cfg = an._tuning.load(
-                (config.get("fit") or {}).get("base_preset") or an.DEFAULT_PRESET)
-        fit_payloads, frames, roll_meta = _review_run(ui_kind, roll, base_cfg,
-                                                      _phase(50, 98), model)
-    elif kind == "inversion_nn_direct":
+    if kind == "inversion_nn_direct":
         base_cfg = an.DEFAULT_TUNING
         if (session / "model" / "model.json").is_file():
             base_cfg = base_cfg._replace(INVERSION_NN_MODEL=str(session / "model"))
         else:
             print("This inversion_nn_direct session has no final model (cross-"
-                  "validation without cv_final_fit) — FITTED shows the analytical "
-                  "inversion.")
+                  "validation without cv_final_fit) — FITTED shows the base "
+                  "preset's inversion.")
         fit_payloads, frames, roll_meta = _review_run(ui_kind, roll, base_cfg,
                                                       _phase(50, 98))
     elif kind == "film_base_nn":
@@ -1029,7 +429,7 @@ def build_roll_review(session_dir, roll_id, review_dir, progress=None):
             base_cfg = base_cfg._replace(FILM_BASE_NN_MODEL=str(session / "model"))
         else:
             print("This film_base_nn session has no final model (cross-validation "
-                  "without cv_final_fit) — FITTED shows the analytical film base.")
+                  "without cv_final_fit) — FITTED shows the base preset's film base.")
         fit_payloads, frames, roll_meta = _review_run(ui_kind, roll, base_cfg,
                                                       _phase(50, 98))
     elif kind == "crop_nn":
@@ -1038,7 +438,7 @@ def build_roll_review(session_dir, roll_id, review_dir, progress=None):
             base_cfg = base_cfg._replace(CROP_NN_MODEL=str(session / "model"))
         else:
             print("This crop_nn session has no final model (cross-validation "
-                  "without cv_final_fit) — FITTED shows the analytical crop.")
+                  "without cv_final_fit) — FITTED shows the base preset's crop.")
         fit_payloads, frames, roll_meta = _review_run(ui_kind, roll, base_cfg,
                                                       _phase(50, 98))
     else:
@@ -1081,6 +481,11 @@ def review_session(session_dir, roll_id=None):
     on the build before the window appears."""
     session = Path(session_dir)
     config = json.loads((session / "config.json").read_text())
+    if config.get("kind") in NegaAdapter.retired_kinds:
+        print(f"This {config['kind']} session can't be reviewed: the kind was "
+              f"retired — {NegaAdapter.retired_kinds[config['kind']]}. Its "
+              "report.md / results.json stay as history.")
+        return None
     rolls = config.get("rolls") or []
     if not rolls:
         print("This session has no rolls to review.")
@@ -1107,30 +512,6 @@ def review_session(session_dir, roll_id=None):
 # ---------------------------------------------------------------------------
 # Adapter — the negadoctor surface the shared runner drives
 # ---------------------------------------------------------------------------
-
-FILM_BASE_GUIDE = TESTS_DIR.parent / "docs" / "calibration_film_base.md"
-
-
-def _film_base_docs():
-    """The calibration manager's help for the film_base kind."""
-    try:
-        guide = FILM_BASE_GUIDE.read_text(encoding="utf-8")
-    except OSError:
-        guide = ""
-    return {
-        "tolerances": {
-            "base_tol_d": "A roll's global film base counts as RIGHT when its "
-                          "worst-channel density error vs your approved base is "
-                          f"at most this (D). Default {FILM_BASE_TOL_D}: same-region "
-                          "sampling noise is <0.005 D, a wrong region 0.1–0.7 D."},
-        "toggles": {
-            "downsample": "FILM BASE: the resolution the frames are cached at for "
-                          f"the base search (default {FILM_BASE_DOWNSAMPLE} = half "
-                          "size: same picks, 1/4 the RAM, ~3x faster). 1 = exactly "
-                          "what production does — use it to confirm a result."},
-        "guide": guide,
-    }
-
 
 class NegaAdapter(runner.CalibrationAdapter):
     registry = reg
@@ -1171,10 +552,8 @@ class NegaAdapter(runner.CalibrationAdapter):
         # fit.base_preset by _apply_base_preset_from_argv, else "default")
         return an.DEFAULT_PRESET
 
-    # -- the NN inversion TRAINER kind (specs/07_nn_inversion.md) ----------
-    trainers = {"inversion_nn": lambda rolls, config, session_dir, log:
-                _train_nn(rolls, config, session_dir, log),
-                # the NN crop stage (specs/08_nn_crop.md)
+    # -- the TRAINER kinds: one per NN stage ---------------------------------
+    trainers = {# the NN crop stage (specs/08_nn_crop.md)
                 "crop_nn": lambda rolls, config, session_dir, log:
                 _train_crop_nn(rolls, config, session_dir, log),
                 # the direct NN inversion (specs/09_nn_inversion_direct.md)
@@ -1183,32 +562,39 @@ class NegaAdapter(runner.CalibrationAdapter):
                 # the NN film base (specs/10_nn_film_base.md)
                 "film_base_nn": lambda rolls, config, session_dir, log:
                 _train_film_base_nn(rolls, config, session_dir, log)}
-    trainer_methods = {"inversion_nn": nn_spec.method_params(),
-                       "crop_nn": crop_nn.method_params(),
+    trainer_methods = {"crop_nn": crop_nn.method_params(),
                        "inversion_nn_direct": nn_direct.method_params(),
                        "film_base_nn": film_base_nn.method_params()}
-    tolerance_fields = {"inversion_nn": nn_spec.tolerance_fields(),
-                        "crop_nn": crop_nn.tolerance_fields(),
+    tolerance_fields = {"crop_nn": crop_nn.tolerance_fields(),
                         "inversion_nn_direct": nn_direct.tolerance_fields(),
-                        "film_base_nn": film_base_nn.tolerance_fields(),
-                        "film_base": [("base_tol_d", float)]}
+                        "film_base_nn": film_base_nn.tolerance_fields()}
     # crop_nn trains a model the CROP stage selects (CROP_NN_MODEL): its sessions
     # record base preset + upstream and write fitted_stage.json like a stage kind
     # (inversion_nn_direct likewise for the INVERSION stage: INVERSION_NN_MODEL)
     # (film_base_nn likewise for the FILM_BASE stage: FILM_BASE_NN_MODEL)
     trainer_stage = {"crop_nn": "crop", "inversion_nn_direct": "inversion",
                      "film_base_nn": "film_base"}
+    # the analytical film-base search + content crop were deleted 2026-12-04, the
+    # analytical inversion (and spec 07's NN that corrected it) 2026-12-05; their
+    # old configs / sessions stay listed as history in the manager
+    retired_kinds = {
+        "film_base": "the analytical film-base search was deleted 2026-12-04 "
+                     "(film_base_nn replaces it)",
+        "crop": "the analytical content crop was deleted 2026-12-04 "
+                "(crop_nn replaces it)",
+        "inversion": "the analytical inversion was deleted 2026-12-05 "
+                     "(inversion_nn_direct replaces it)",
+        "inversion_nn": "spec 07's NN corrected the analytical inversion, deleted "
+                        "2026-12-05 (inversion_nn_direct replaces both)"}
     # the PIPELINE kind retrain_chain: vignette (re-fit only if needed) -> NN film
     # base -> NN crop -> direct NN inversion, each step on the preset the step
     # before produced (tests/retrain_chain.py, docs/adding_a_gt_roll.md)
     pipelines = {retrain_chain.KIND: lambda config: retrain_chain.run_config(config)}
     pipeline_methods = {retrain_chain.KIND: retrain_chain.METHODS}
     docs = {retrain_chain.KIND: retrain_chain.calibration_docs(),
-            "inversion_nn": nn_spec.calibration_docs(),   # the manager's help
             "crop_nn": crop_nn.calibration_docs(),
             "inversion_nn_direct": nn_direct.calibration_docs(),
-            "film_base_nn": film_base_nn.calibration_docs(),
-            "film_base": _film_base_docs()}
+            "film_base_nn": film_base_nn.calibration_docs()}
     # the manager's pipeline-stage headers (kinds() order = processing order)
     stage_notes = {
         retrain_chain.KIND: "the whole NN pipeline in order — vignette check → NN "
@@ -1216,24 +602,20 @@ class NegaAdapter(runner.CalibrationAdapter):
                             "trained on the previous one's result, adopted when it "
                             "wins",
         "vignette": "lens + backlight falloff, estimated per roll (runs first)",
-        "film_base": "roll-wide film base (Dmin), on vignette-corrected frames",
-        "film_base_nn": "NN alternative to the analytical film base: the base "
-                        "COLOUR picked from all frames' colours, learned from your "
-                        "approved bases (a film_base stage preset selects the model)",
-        "crop": "content rectangle; classifies rebate/leak against the film base",
-        "crop_nn": "NN alternative to the analytical crop, learned from your "
-                   "hand-drawn crops (a crop stage preset selects the model)",
-        "inversion": "the picture: pickers, white balance, print tune",
-        "inversion_nn": "NN corrections on top of the inversion result",
-        "inversion_nn_direct": "NN alternative to the analytical inversion: params "
-                               "straight from the negative + film base + crop (an "
-                               "inversion stage preset selects the model)",
+        "film_base_nn": "the roll-wide film base (Dmin): its COLOUR picked from all "
+                        "frames' colours by a network learned from your approved "
+                        "bases (a film_base stage preset selects the model)",
+        "crop_nn": "the content crop: a network learned from your hand-drawn "
+                   "crops (a crop stage preset selects the model)",
+        "inversion_nn_direct": "the picture: every negadoctor param straight from "
+                               "the negative + film base + crop, by a network "
+                               "learned from your edits (an inversion stage preset "
+                               "selects the model)",
     }
 
     def kinds(self):
         # pipeline order, each trainer right after the stage it belongs to
-        order = ["vignette", "film_base", "film_base_nn", "crop", "crop_nn",
-                 "inversion", "inversion_nn", "inversion_nn_direct"]
+        order = ["vignette", "film_base_nn", "crop_nn", "inversion_nn_direct"]
         ks = super().kinds()
         return [k for k in order if k in ks] + [k for k in ks if k not in order]
 
@@ -1265,6 +647,25 @@ class NegaAdapter(runner.CalibrationAdapter):
     def gt_edit_argv(self, session_dir):
         return [str(TESTS_DIR.parent / "debug_ui.py"), str(session_dir)]
 
+    def gt_signature(self):
+        # A save adds a session folder (the roll folder's mtime moves) or a roll
+        # folder (the rolls folder's); an in-place edit rewrites files inside a
+        # session folder (its mtime). Directory mtimes only — no file reads.
+        root = rqt.ROLLS_DIR
+        sig = []
+        try:
+            sig.append(("", root.stat().st_mtime_ns))
+            for d in sorted(p for p in root.iterdir() if p.is_dir()):
+                sig.append((d.name, d.stat().st_mtime_ns))
+                sig += [(f"{d.name}/{s.name}", s.stat().st_mtime_ns)
+                        for s in sorted(p for p in d.iterdir() if p.is_dir())]
+        except OSError:
+            return None
+        return tuple(sig)
+
+    def gt_session_info(self, session_dir):
+        return gt_session_text(session_dir)
+
     def default_base_label(self, kind, method=None):
         if kind == retrain_chain.KIND:
             return retrain_chain.default_base_label(method)
@@ -1273,8 +674,6 @@ class NegaAdapter(runner.CalibrationAdapter):
         return self.base_preset()
 
     def fittable(self, kind):
-        if kind == "inversion_nn":
-            return nn_spec.fittable()
         if kind in ("crop_nn", "inversion_nn_direct", "film_base_nn",
                     retrain_chain.KIND):
             return {}            # a trained model / a pipeline: no constants to fit
@@ -1299,14 +698,138 @@ def _train_nn_direct(rolls, config, session_dir, log):
     return nn_direct_train.train(rolls, config, session_dir, log)
 
 
-def _train_nn(rolls, config, session_dir, log):
-    """The inversion_nn trainer (lazy: torch is only needed when it runs)."""
+_GT_MODEL_FIELDS = (("film base", "FILM_BASE_NN_MODEL"), ("crop", "CROP_NN_MODEL"),
+                    ("crop B&W", "CROP_NN_MODEL_BW"),
+                    ("inversion", "INVERSION_NN_MODEL"))
+
+
+def _counted(counter):
+    """'a (3), b (1)' — most frequent first; a single value without a count."""
+    items = counter.most_common()
+    if len(items) == 1:
+        return str(items[0][0])
+    return ", ".join(f"{k} ({n})" for k, n in items)
+
+
+def gt_session_text(session_dir):
+    """The Ground truth tab's description of ONE session folder: its manifest
+    (saved when / from where / what was reviewed), the preset + models its frames
+    were analysed with (baked into each *_debug_nega.json), the film type and
+    film base, what the annotations edit, and which newer session of the roll
+    overrides it for which kinds (the last session by name wins per kind)."""
+    import collections
+    d = Path(session_dir)
+    lines = [f"Session {d.name}"]
+    presets_dir = TESTS_DIR.parent / "presets"
+
+    def row(label, value):
+        lines.append(f"  {label + ':':<17}{value}")
+
+    man = {}
     try:
-        import nn_train
-    except ImportError as e:
-        raise SystemExit("the inversion_nn kind needs the optional torch stack — "
-                         f"run `uv sync --group nn` ({e})")
-    return nn_train.train(rolls, config, session_dir, log)
+        man = json.loads((d / rqt.GT_MANIFEST).read_text())
+    except (OSError, ValueError):
+        man = {}
+    if man:
+        saved = str(man.get("saved", "?")).replace("T", " ")
+        row("saved", saved)
+        if man.get("from"):
+            row("from", man["from"])
+        if man.get("converted_from"):
+            row("converted", "from " + ", ".join(man["converted_from"]))
+        row("reviewed", ", ".join(sorted(man.get("reviewed") or [])) or "nothing")
+    else:
+        lines.append("  legacy session (no gt_session.json): only explicit edits "
+                     "are ground truth")
+
+    presets, models, film, winners, overrides, base_models, inv_models = (
+        collections.Counter() for _i in range(7))
+    n_debug = 0
+    for f in sorted(d.glob("*_debug_nega.json")):
+        try:
+            fr = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        n_debug += 1
+        presets[fr.get("preset") or "(not recorded)"] += 1
+        const = fr.get("constants") or {}
+        for label, field in _GT_MODEL_FIELDS:
+            if const.get(field):
+                models[(label, const[field])] += 1
+        film["B&W" if fr.get("bw") else "colour"] += 1
+        fb = fr.get("film_base") or {}
+        if fb.get("global_winner_stem"):
+            winners[fb["global_winner_stem"]] += 1
+        ovr = fb.get("base_override") or {}
+        if ovr.get("source_stem"):
+            overrides[ovr["source_stem"]] += 1
+        if isinstance(fb.get("nn"), dict) and fb["nn"].get("model"):
+            base_models[fb["nn"]["model"]] += 1
+        inv = fr.get("inversion_nn") or {}
+        if isinstance(inv, dict) and (inv.get("model") or inv.get("model_ref")):
+            inv_models[inv.get("model") or inv.get("model_ref")] += 1
+
+    n_ann = len(list(d.glob("*_annotations.json")))
+    row("frames", f"{n_debug} analysed, {n_ann} annotation files"
+        + (f", {man['edited']} edited when saved" if "edited" in man else ""))
+    if n_debug:
+        row("preset", _counted(collections.Counter({
+            n + ("" if n.startswith("(") or (presets_dir / f"{n}.json").is_file()
+                 else " (deleted since)"): c for n, c in presets.items()})))
+        for label, _field in _GT_MODEL_FIELDS:
+            names = collections.Counter({m: n for (lab, m), n in models.items()
+                                         if lab == label})
+            if names:
+                row(f"{label} model", _counted(names))
+        if inv_models and not any(lab == "inversion" for lab, _m in models):
+            row("inversion model", _counted(inv_models))
+        row("film", _counted(film))
+        base = _counted(winners) if winners else "(not recorded)"
+        if overrides:
+            base += f"  — set by hand from {_counted(overrides)}"
+        elif base_models:
+            base += f"  — NN {_counted(base_models)}"
+        row("film base", f"frame {base}")
+
+    edits = collections.Counter()
+    for f in sorted(d.glob("*_annotations.json")):
+        try:
+            a = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        if a.get("crop_correction"):
+            edits["crop"] += 1
+        if a.get("print_overrides") or a.get("wb_overrides"):
+            edits["look (print / wb)"] += 1
+        pc = a.get("patch_corrections") or {}
+        if "film_base" in pc:
+            edits["film-base patch"] += 1
+        if "highlights" in pc:
+            edits["highlights patch"] += 1
+        if a.get("global_base"):
+            edits["global film base set here"] += 1
+        if a.get("patch_notes"):
+            edits["notes"] += 1
+    row("edits", ", ".join(f"{k} {n}" for k, n in edits.items())
+        or "none — every frame approved as shown")
+
+    # newer sessions of the same roll win per reviewed kind
+    roll = d.parent
+    mine = set(man.get("reviewed") or []) if man else None
+    later = [s for s in sorted(p for p in roll.iterdir() if p.is_dir())
+             if s.name > d.name and any(s.glob("*_annotations.json"))]
+    if mine is not None and later:
+        beaten = []
+        for s in later:
+            rev = rqt.gt_session_reviewed(s)
+            hit = sorted(mine & rev) if rev is not None else []
+            if hit:
+                beaten.append(f"{s.name} ({', '.join(hit)})")
+        if beaten:
+            row("overridden by", "; ".join(beaten) + " (newer)")
+    elif later == []:
+        row("newest", "yes — it wins for what it reviewed")
+    return "\n".join(lines)
 
 
 ADAPTER = NegaAdapter()

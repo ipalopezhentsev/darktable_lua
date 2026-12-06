@@ -7,8 +7,10 @@
     network output reproduces it), in both tone modes
   - model save/load + its kind / feature-version guards
   - process_roll with the inversion stage's INVERSION_NN_MODEL: the model's params
-    replace the analytical ones (kept as params_analytical, provenance in the
-    session dict), B&W rolls and a missing model keep the analytical inversion
+    ARE the inversion (provenance in the session dict); no model named, a model
+    that can't load, or a B&W roll under a model without a B&W prior FAILS the
+    roll (the analytical inversion was removed 2026-12-05); inversion=False stops
+    after crop + Dmin (the trainers' dataset path)
   - the inversion stage's INVERSION_NN_MODEL constant (a `str` schema field)
   - END TO END on a synthetic two-roll dataset: an inversion_nn_direct session
     through the shared runner (leave-one-roll-out + final model +
@@ -91,7 +93,6 @@ def test_numpy_matches_torch():
         return
     import torch
     import nn_direct_net as net
-    import nn_model
     rng = np.random.default_rng(0)
     for tone in nd.TONE_MODES:
         for gray in (True, False):
@@ -110,7 +111,7 @@ def test_numpy_matches_torch():
             err = max(float(np.abs(want[k] - got[k].numpy()).max()) for k in want)
             check(f"decode tone={tone} wb_gray={gray}: max |numpy - torch| < 1e-12",
                   err < 1e-12, f"{err:.2e}")
-    m = nn_model.NegaNet(nd.N_FEATURES, nd.N_OUT, (16, 8), 0.3, 0.2).double().eval()
+    m = net.NegaNet(nd.N_FEATURES, nd.N_OUT, (16, 8), 0.3, 0.2).double().eval()
     with torch.no_grad():
         for p in m.parameters():
             p.add_(torch.randn_like(p) * 0.3)
@@ -225,8 +226,18 @@ def test_process_roll(tmp):
     m = nd.DirectModel.load(d)
     with tempfile.TemporaryDirectory() as rt:
         paths = _make_roll(rt, ORANGE_TINT, n=3, w=240, h=180)
-        cfg = an.DEFAULT_TUNING._replace(CROP_NN_MODEL="", INVERSION_NN_MODEL="")
-        ana, _r = an.process_roll(paths, {}, cfg=cfg)
+        cfg = an.DEFAULT_TUNING._replace(INVERSION_NN_MODEL="")   # NN base + crop
+        none, r0 = an.process_roll(paths, {}, cfg=cfg)
+        check("no INVERSION_NN_MODEL: the roll fails, saying why",
+              r0 is None and all("names no direct NN model" in (f.get("error") or "")
+                                 for f in none), [f.get("error") for f in none][:1])
+        pre, rpre = an.process_roll(paths, {}, cfg=cfg, inversion=False)
+        okp = [f for f in pre if not f.get("error")]
+        check("inversion=False: crop + Dmin without any inversion model, no params",
+              rpre is not None and len(okp) == 3
+              and all(f.get("border") and f.get("dmin") and "params" not in f
+                      and "_loaded" not in f for f in okp),
+              [sorted(f) for f in okp][:1])
         frames, roll = an.process_roll(paths, {}, cfg=cfg._replace(
             INVERSION_NN_MODEL=str(d)))
         ok = [f for f in frames if not f.get("error")]
@@ -242,35 +253,138 @@ def test_process_roll(tmp):
             want, _i = m.predict_frame(lins[f["stem"]], f["border"], f["dmin"], ctx, ratio)
             same &= all(np.allclose(want[k], f["params"][k], atol=1e-12) for k in want)
         check("params = the model's prediction (roll context included)", same)
-        a_by = {f["stem"]: f for f in ana}
-        check("params_analytical = the analytical inversion",
-              all(f["params_analytical"] == a_by[f["stem"]]["params"] for f in ok))
+        check("crop + Dmin are the inversion=False ones (the trainers see "
+              "production's inputs)",
+              [(f["border"], f["dmin"]) for f in ok]
+              == [(f["border"], f["dmin"]) for f in okp])
         check("params_hex encodes the model's params",
               all(f["params_hex"] == nm.encode_negadoctor_params(f["params"]) for f in ok))
         sd = an.frame_session_dict(ok[0], roll)
-        check("session dict carries inversion_nn + params_analytical",
-              sd.get("inversion_nn", {}).get("model") == d.name
-              and sd.get("params_analytical") == ok[0]["params_analytical"])
+        inv = sd.get("inversion_nn", {})
+        check("session dict carries inversion_nn + what the UI re-runs it with",
+              inv.get("model") == d.name and inv.get("model_ref") == str(d)
+              and np.allclose(inv.get("roll_ctx"), ctx)
+              and "params_analytical" not in sd, inv)
+        # the debug UI: a crop correction re-runs THIS model on the new crop
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        import debug_ui as dbg
+        from common.debug_ui_base import ensure_app
+        ensure_app()
+        sess = Path(tmp) / "ui_session"
+        sess.mkdir()
+        an.write_debug_sessions(frames, roll, sess, wall_time_s=1.0,
+                                cfg=cfg._replace(INVERSION_NN_MODEL=str(d)))
+        ui = dbg.NegadoctorDebugUI(str(sess))
+        try:
+            img = ui.images[0]
+            f0 = next(f for f in ok if f["stem"] == img["stem"])
+            W, H = img["width"], img["height"]
+            rect = [20, 15, W - 50, H - 40]
+            ui.annotations[img["stem"]]["crop_correction"] = rect
+            got = ui._corrected_params(img)
+            cb = (20, 15, W - 20 - (W - 50), H - 15 - (H - 40))
+            r0 = (f0["exposure_factor"] / roll["winner_factor"]
+                  if roll["winner_factor"] and f0.get("exposure_factor") else 1.0)
+            want, _i = m.predict_frame(np.asarray(ui._neg_lin(img), np.float32), cb,
+                                       f0["dmin"], ctx, r0)
+            check("debug UI: a crop correction re-runs the frame's NN on that crop",
+                  got is not None and all(np.allclose(want[k], got[k], atol=1e-9)
+                                          for k in ("black", "exposure", "gamma",
+                                                    "wb_high", "wb_low")),
+                  {k: (got or {}).get(k) for k in ("black", "exposure")})
+        finally:
+            ui.root.close()
         bad, _r = an.process_roll(paths, {}, cfg=cfg._replace(
             INVERSION_NN_MODEL="no_such_model"))
-        check("a missing model keeps the analytical inversion (+ says why)",
-              all(f["params"] == a_by[f["stem"]]["params"] and f["inversion_nn"].get("error")
-                  for f in bad if not f.get("error")))
+        check("a missing model fails the roll (no silent analytical fallback)",
+              _r is None and all("NN model can't load" in (f.get("error") or "")
+                                 for f in bad), [f.get("error") for f in bad][:1])
+    # without a B&W prior the model can't invert a B&W roll: it fails
     with tempfile.TemporaryDirectory() as rt:
         paths = _make_roll(rt, BW_TINT, n=3, w=240, h=180)
         frames, roll = an.process_roll(paths, {}, cfg=an.DEFAULT_TUNING._replace(
-            CROP_NN_MODEL="", INVERSION_NN_MODEL=str(d)))
-        ok = [f for f in frames if not f.get("error")]
-        check("B&W roll: analytical kept (film_stock 0), model skipped",
-              roll.get("bw") and ok and all(f["params"]["film_stock"] == 0
-                                            and f["inversion_nn"].get("skipped")
-                                            for f in ok))
+            INVERSION_NN_MODEL=str(d)))
+        check("B&W roll, model without a B&W prior: the roll fails, saying why",
+              roll is None and all("has no B&W prior" in (f.get("error") or "")
+                                   for f in frames),
+              [f.get("error") for f in frames][:1])
+    # a model WITH a B&W prior runs its B&W mode
+    dbw = Path(tmp) / "proll_model_bw"
+    m.save(dbw)
+    meta = json.loads((dbw / nd.META_FILE).read_text())
+    meta["prior_bw"] = {k: (np.asarray(v).tolist()) for k, v in m.prior.items()}
+    (dbw / nd.META_FILE).write_text(json.dumps(meta))
+    m = nd.DirectModel.load(dbw)
+    for tint, label in ((BW_TINT, "tinted"), (np.array([0.45, 0.45, 0.45],
+                                                         np.float32), "neutral")):
+        with tempfile.TemporaryDirectory() as rt:
+            paths = _make_roll(rt, tint, n=3, w=240, h=180)
+            frames, roll = an.process_roll(paths, {}, cfg=an.DEFAULT_TUNING._replace(
+                INVERSION_NN_MODEL=str(dbw)))
+            ok = [f for f in frames if not f.get("error")]
+            stock = nm.bw_film_stock(ok[0]["dmin"])[0] if ok else None
+            check(f"B&W roll ({label}): the model's B&W mode runs (neutral wb, "
+                  f"film_stock {stock}, no analytical inversion)",
+                  roll.get("bw") and ok and stock == (1 if label == "tinted" else 0)
+                  and all(f["inversion_nn"].get("bw")
+                          and f["params"]["film_stock"] == stock
+                          and np.allclose(f["params"]["wb_high"], 1.0, atol=1e-4)
+                          and np.allclose(f["params"]["wb_low"], 1.0, atol=1e-4)
+                          and "params_analytical" not in f for f in ok))
+            same = True
+            for f in ok:
+                lin = an.load_frame(f["path"], f.get("vignette"))[1]
+                ratio = (f["exposure_factor"] / roll["winner_factor"]
+                         if roll["winner_factor"] and f.get("exposure_factor") else 1.0)
+                ctx = np.zeros(nd.N_SUMMARY)      # the B&W mode reads no context
+                want, _i = m.predict_frame(
+                    lin, f["border"], f["dmin"], ctx, ratio, bw=True,
+                    film_stock=stock,
+                    bw_wb=(f["params"]["wb_low"], f["params"]["wb_high"]))
+                same &= all(np.allclose(want[k], f["params"][k], atol=1e-12)
+                            for k in want)
+            check(f"B&W roll ({label}): params = the model's B&W prediction", same)
+
+
+def test_bw_prior():
+    print("B&W mode + fit_bw_prior:")
+    m = random_model(seed=7)
+    rng = np.random.default_rng(3)
+    lins = [np.clip(rng.uniform(0.05, 0.4, (60, 90, 3)).astype(np.float32)
+                    * np.float32([1.0, 1.0, 1.0]), 1e-4, None) for _ in range(4)]
+    dmin = [0.45, 0.45, 0.45]
+    border = (2, 2, 2, 2)
+    ctx = np.zeros(nd.N_SUMMARY)
+    outs = [m.predict_frame(lin, border, dmin, ctx, 1.0, bw=True, film_stock=0)[0]
+            for lin in lins]
+    ins = [nd.frame_inputs(lin, border, dmin, ctx) for lin in lins]
+    check("B&W mode ignores the network (= the prior with g = 0)",
+          all(np.allclose(o["exposure"], nd.to_params(nd.decode(
+              np.zeros((1, nd.N_OUT)), a[None], m.prior, m.modes, s[None], bw=True),
+              0, dmin)["exposure"]) for o, (_f, a, s) in zip(outs, ins)))
+    anchors = np.stack([a for _f, a, _s in ins])
+    samples = np.stack([s for _f, _a, s in ins])
+    pb = nd.fit_bw_prior(outs, anchors, samples, modes=m.modes)
+    want = {k: float(np.asarray(m.prior[k])) for k in
+            ("D_max", "offset", "gamma", "soft_clip", "tone_lo", "tone_hi")}
+    check("fit_bw_prior recovers the prior that made those params",
+          all(abs(pb[k] - v) < 1e-6 for k, v in want.items()),
+          {k: (round(pb[k], 6), round(v, 6)) for k, v in want.items()})
+    m.prior_bw = {k: np.asarray(v, np.float64) for k, v in
+                  dict(pb, tone_hi=pb["tone_hi"] - 0.05).items()}
+    o2 = m.predict_frame(lins[0], border, dmin, ctx, 1.0, bw=True, film_stock=0)
+    check("a model's prior_bw drives its B&W mode",
+          o2[1]["bw"] == "B&W prior" and o2[0]["exposure"] != outs[0]["exposure"])
 
 
 def test_schema_field():
     print("INVERSION_NN_MODEL in the inversion stage:")
     cfg = tuning.load("default")
-    check("older presets load with the analytical default", cfg.INVERSION_NN_MODEL == "")
+    check("the default preset names a direct model", bool(cfg.INVERSION_NN_MODEL))
+    old = tuning.to_mapping(cfg)
+    old.pop("INVERSION_NN_MODEL")
+    check("an older preset without the field loads with \"\" (no model: the roll "
+          "then fails)", tuning.from_mapping(old).INVERSION_NN_MODEL == "")
     check("it belongs to the inversion stage",
           tuning.STAGE_OF["INVERSION_NN_MODEL"] == "inversion")
     c2 = tuning.from_mapping(dict(tuning.to_mapping(cfg), INVERSION_NN_MODEL="mymodel"))
@@ -284,8 +398,8 @@ def test_schema_field():
 def _synth_datasets():
     """Two 'rolls' x 8 frames in nn_direct_dataset's format. GT = a fixed
     decision-space setting (so per-frame black/exposure/wb still vary with each
-    frame's densities); the 'analytical' baseline is the GT with gamma x1.3 and
-    black +0.08 — the model must beat it."""
+    frame's densities); the baseline (the base preset's own inversion) is the GT
+    with gamma x1.3 and black +0.08 — the model must beat it."""
     import nn_direct_dataset as ndd
     out = {}
     for r, rid in enumerate(("R1", "R2")):
@@ -343,7 +457,7 @@ def test_end_to_end(tmp):
     try:
         res = json.loads((session / "results.json").read_text())
         agg = res["aggregate"]
-        check("held-out NN beats the off-taste analytical baseline",
+        check("held-out NN beats the off-taste baseline",
               agg["median_total"] < agg["median_base_total"],
               f"{agg['median_base_total']:.4f} -> {agg['median_total']:.4f}")
         check("final model written", (session / "model" / nd.META_FILE).is_file())
@@ -411,8 +525,8 @@ def _manager_adopt(session, tmp):
               cfg.INVERSION_NN_MODEL == "direct_synth"
               and info["stages"]["inversion"]["ref"] == "direct_synth")
         groups = [(g[0], g[1]) for g in ui._stage_groups()]
-        check("manager lists inversion_nn_direct after inversion_nn (4b)",
-              any(k == "inversion_nn_direct" and lbl.startswith("4b.")
+        check("manager numbers inversion_nn_direct by its stage (4.)",
+              any(k == "inversion_nn_direct" and lbl.startswith("4.")
                   for k, lbl in groups), [g[1][:24] for g in ui._stage_groups()])
     finally:
         nd.STAGE_DIR = o_stage
@@ -428,6 +542,7 @@ def main():
     test_numpy_matches_torch()
     test_resolution_invariance()
     test_prior_fit()
+    test_bw_prior()
     test_schema_field()
     with tempfile.TemporaryDirectory() as tmp:
         test_model_io(tmp)

@@ -7,11 +7,13 @@ into the shared runner as a TRAINER of the `film_base` stage). Methods:
             of the selected rolls. With `cross_validate`, first LEAVE-ONE-ROLL-OUT:
             per held-out roll, fit everything (feature scaling, the networks, the
             bias) on the OTHER rolls only and score the held-out roll against the
-            base preset's analytical film base -> the ADOPT / DON'T verdict. The
+            base preset's own film base (its model; where it names none there
+            is no baseline base: every roll counts wrong) -> the ADOPT / DON'T
+            verdict. The
             final model (trained on ALL rolls) is written when not cross-validating,
             or with `cv_final_fit`.
   evaluate  score a saved model (`model` = name / folder / session) — or, with no
-            model, the analytical film base alone — on the selected rolls. No torch.
+            model, the baseline film base alone — on the selected rolls. No torch.
 
 Scoring is the film_base kind's metric: per roll, the worst-channel density error
 (D) of the chosen base vs your approved base; a roll is right within base_tol_d;
@@ -180,14 +182,14 @@ def build_model(rolls, o, log=print, tag=""):
 # ---------------------------------------------------------------------------
 
 def score_roll(ds, model, tol):
-    """One roll's record: the NN base (model; None = analytical only) and the
-    analytical base, both vs the approved base."""
+    """One roll's record: the NN base (model; None = the baseline only) and the
+    baseline base (the base preset's own film base), both vs the approved base."""
     gt = ds["gt_norm"]
-    an_norm = ds.get("analytical_norm")
+    an_norm = ds.get("baseline_norm", ds.get("analytical_norm"))
     berr = rqt_density(an_norm, gt) if an_norm else 1.0
     rec = {"roll": ds["roll"], "stem": ds["gt"]["stem"],
            "gt_source": ds["gt"]["source"], "gt_value": ds["gt_how"],
-           "analytical_stem": ds.get("analytical_stem"),
+           "analytical_stem": ds.get("baseline_stem", ds.get("analytical_stem")),
            "base_error_d": round(berr, 4), "base_right": berr <= tol,
            "gt_norm": [round(float(v), 4) for v in gt],
            "analytical_norm": [round(float(v), 4) for v in an_norm] if an_norm else None}
@@ -225,8 +227,49 @@ def _summ(recs, tol):
     }
 
 
+def _hb():
+    import heldout_baseline
+    return heldout_baseline
+
+
+def _heldout_baselines(recs, base_preset, tol, gt_now=None):
+    """Where the base preset's film-base model was TRAINED on a roll, replace the
+    roll's (in-sample) baseline error with that model's own held-out error for
+    the roll, recorded in its training session (heldout_baseline) — unless the
+    approved base changed since (another frame / source): the model then never
+    learned this target, so its live score is already a held-out one — or its
+    ground truth changed otherwise (`gt_now`, heldout_baseline.stale_reason).
+    Returns [(roll, session, live error)]."""
+    cfg = an._tuning.load(base_preset)
+    if not cfg.FILM_BASE_NN_MODEL:
+        return []
+    try:
+        m = fbn.get_model(cfg.FILM_BASE_NN_MODEL)
+    except (OSError, ValueError, KeyError):
+        return []
+    sess, rec = _hb().recorded(m, "film_base_nn")
+    subs = []
+    for r in recs:
+        old = rec.get(r["roll"])
+        if old is None or old.get("error_d") is None:
+            continue
+        if (old.get("stem"), old.get("gt_source")) != (r["stem"], r["gt_source"]):
+            continue
+        why = _hb().stale_reason(old, r["roll"], (gt_now or {}).get(r["roll"]), m)
+        if why:
+            r["base_stale"] = f"{sess}: {why}"
+            continue
+        live = r["base_error_d"]
+        r["base_error_d_insample"] = live
+        r["base_error_d"] = float(old["error_d"])
+        r["base_right"] = r["base_error_d"] <= tol
+        r["base_from"] = sess
+        subs.append((r["roll"], sess, f"{live:.4f} D"))
+    return subs
+
+
 def verdict_of(agg):
-    """ADOPT when no roll the analytical film base gets right goes wrong, and the
+    """ADOPT when no roll the baseline film base gets right goes wrong, and the
     model gets fewer rolls wrong — or as few, with no larger total excess error
     and no larger median error."""
     adopt = agg["new_wrong_rolls"] == 0 and (
@@ -240,13 +283,14 @@ def verdict_of(agg):
 
 
 def _table(md, recs):
-    md.append("| roll | approved base | analytical (frame) | analytical err | NN err "
+    md.append("| roll | approved base | baseline (frame) | baseline err | NN err "
               "| NN cluster weight |")
     md.append("|---|---|---|---|---|---|")
     for r in recs:
         md.append(f"| {r['roll']} | {r['gt_source']} {r['stem']} | "
                   f"{r.get('analytical_stem') or '-'} | {r['base_error_d']:.4f}"
-                  f"{'' if r['base_right'] else ' ✗'} | {r['error_d']:.4f}"
+                  f"{'' if r['base_right'] else ' ✗'}"
+                  f"{' †' if r.get('base_from') else ''} | {r['error_d']:.4f}"
                   f"{'' if r['right'] else ' ✗'} | {r.get('mass', '-')} |")
     md.append("")
 
@@ -271,8 +315,8 @@ def train(rolls, config, session_dir=None, log=print):
         ds = film_base_nn_dataset.load_roll(r, o["base_preset"], log)
         prep_by_roll[r["id"]] = round(time.perf_counter() - t0, 2)
         if ds["bw"]:
-            log(f"[film-base-nn] roll {r['id']}: B&W — not used (the NN film base "
-                "is colour-only; B&W keeps the grey base search)")
+            log(f"[film-base-nn] roll {r['id']}: B&W — not used (the network "
+                "trains on colour rolls; B&W rolls run it in its B&W mode)")
             continue
         if not ds.get("gt") or ds.get("gt_norm") is None:
             log(f"[film-base-nn] roll {r['id']}: no approved film base (no session "
@@ -282,6 +326,7 @@ def train(rolls, config, session_dir=None, log=print):
     if not data:
         raise ValueError("no colour roll with an approved film base")
     prep_s = round(time.perf_counter() - t_prep, 2)
+    gt_now = _hb().gt_digests(rolls, "film_base_nn")   # stale-baseline check
     ids = [d["roll"] for d in data]
     log(f"[film-base-nn] {len(data)} roll(s) with an approved base: {', '.join(ids)}")
 
@@ -289,7 +334,8 @@ def train(rolls, config, session_dir=None, log=print):
     obj_init = _summ(base_recs, tol)["objective"]
     md = [f"## NN film base — {method}{' + leave-one-roll-out CV' if cv else ''}\n",
           f"- base preset: `{o['base_preset']}` (its vignette corrects the frames; "
-          "its analytical film base is the baseline)",
+          "its own film base — its model; none where it names none, every roll "
+          "then counts wrong — is the baseline)",
           f"- network: hidden {o['hidden'] or 'none (linear)'}, ensemble "
           f"{o['ensemble']}; {fbn.N_FEATURES} features per colour cell "
           f"({fbn.CELL_D:g} D cubes, frames at {fbn.CANON_W} px wide)",
@@ -310,7 +356,8 @@ def train(rolls, config, session_dir=None, log=print):
                       "were in its training set).\n")
         else:
             recs = base_recs
-            md.append("No model given — evaluated the ANALYTICAL film base alone.\n")
+            md.append("No model given — evaluated the base preset's own film base "
+                      "(its film-base model).\n")
     elif method == "train":
         if cv:
             if len(data) < 2:
@@ -323,17 +370,27 @@ def train(rolls, config, session_dir=None, log=print):
                 m = build_model(tr, o, log, f" fold {k}")
                 n_nets += o["ensemble"]
                 r = score_roll(held, m, tol)
+                r["gt_digest"] = gt_now.get(held["roll"])
                 recs.append(r)
                 log(f"[film-base-nn] fold {k}: {held['roll']} error "
-                    f"{r['base_error_d']:.4f} D (analytical) -> {r['error_d']:.4f} "
+                    f"{r['base_error_d']:.4f} D (baseline) -> {r['error_d']:.4f} "
                     "D (NN)")
+            # on rolls the base model was trained on, its baseline is its own
+            # held-out result (heldout_baseline), not an in-sample score
+            subs = _heldout_baselines(recs, o["base_preset"], tol, gt_now)
+            for roll, sess, live in subs:
+                log(f"[film-base-nn] {roll}: baseline = the base model's held-out "
+                    f"result from {sess} (live in-sample {live})")
+            extra["folds"] = recs
             agg_cv = _summ(recs, tol)
             verdict = verdict_of(agg_cv)
             md.append("### Leave-one-roll-out (each roll scored by a model that "
                       "never saw it)\n")
             _table(md, recs)
+            md += _hb().note_lines(subs)
+            md += _hb().stale_lines(recs)
             md.append(f"**Verdict: {'ADOPT' if verdict['adopt'] else 'DO NOT ADOPT'}**"
-                      f" — wrong rolls {agg_cv['base_wrong_rolls']} (analytical) -> "
+                      f" — wrong rolls {agg_cv['base_wrong_rolls']} (baseline) -> "
                       f"{agg_cv['wrong_rolls']} (NN), newly wrong "
                       f"{agg_cv['new_wrong_rolls']}; median error "
                       f"{agg_cv['base_median_error_d']:.4f} -> "
@@ -398,7 +455,7 @@ def train(rolls, config, session_dir=None, log=print):
                 f"radius={o['mode_radius']:g}, bias={o['bias']}, "
                 f"base={o['base_preset']})")
     else:
-        desc = f"evaluate({o['model'] or 'analytical'}, base={o['base_preset']})"
+        desc = f"evaluate({o['model'] or 'baseline'}, base={o['base_preset']})"
     out = {
         "method_desc": desc,
         "prep_seconds": prep_s, "prep_seconds_by_roll": prep_by_roll,

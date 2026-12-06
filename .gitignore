@@ -13,6 +13,7 @@ auto_negadoctor/tests/fixtures/rolls/**/*.tif
 auto_negadoctor/tests/fixtures/rolls/**/debug_report.txt
 .claude/settings.local.json
 
-# NN inversion training cache (auto_negadoctor/tests/nn_dataset.py) — ~1.3 GB,
-# rebuilt automatically from the roll TIFFs + annotations; safe to delete.
+# NN training caches (auto_negadoctor/tests/*_dataset.py: crop/, direct/,
+# film_base/) — GBs, rebuilt automatically from the roll TIFFs + annotations;
+# safe to delete.
 auto_negadoctor/tests/nn_cache/

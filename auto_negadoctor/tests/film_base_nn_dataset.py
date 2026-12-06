@@ -2,8 +2,9 @@
 specs/10_nn_film_base.md).
 
 Per roll: the upstream stage (vignette) runs under the base preset exactly as in
-production (`process_roll_prefix`, with the preset's FILM_BASE_NN_MODEL forced off
-so the analytical film base is the baseline), every frame's pixels go through
+production (`process_roll_prefix`; the base preset's OWN film base is the
+baseline — its FILM_BASE_NN_MODEL where it names one, else none: the
+analytical search was removed 2026-12-04), every frame's pixels go through
 `film_base_nn.frame_pixels` and the roll's colour cells through
 `film_base_nn.roll_cells` — the same code a darktable run uses, so training
 inputs are inference inputs. The target is the roll's APPROVED film base
@@ -36,16 +37,16 @@ import auto_negadoctor as an          # noqa: E402
 import film_base_nn as fbn            # noqa: E402
 import run_quality_tests as rqt       # noqa: E402
 
-DATASET_VERSION = 1
+DATASET_VERSION = 2          # 2: baseline = the base preset's own film base
 CACHE_DIR = TESTS_DIR / "nn_cache" / "film_base"
 UPSTREAM = ("vignette", "film_base")   # stages whose values shape the data
 ARRAYS = ("X", "m", "cnt", "pair_cell", "pair_frame", "pair_cnt")
 
 
 def _base_cfg(preset):
-    """The preset's values with its film-base model OFF: the baseline the model
-    must beat is that preset's ANALYTICAL film base."""
-    return an._tuning.load(preset)._replace(FILM_BASE_NN_MODEL="")
+    """The preset's values: the baseline the model must beat is that preset's OWN
+    film base (its model where it names one, else none)."""
+    return an._tuning.load(preset)
 
 
 def _label(preset):
@@ -59,6 +60,11 @@ def _cache_key(roll, preset):
     h.update(f"ds{DATASET_VERSION}|feat{fbn.FEATURE_VERSION}".encode())
     for s in UPSTREAM:
         h.update(f"{s}:{an._tuning.stage_digest(cfg, s)}".encode())
+    if cfg.FILM_BASE_NN_MODEL:
+        # the baseline model's files (a retrained model may keep its name)
+        md = fbn.resolve_model_dir(cfg.FILM_BASE_NN_MODEL)
+        for f in (fbn.META_FILE, fbn.WEIGHTS_FILE):
+            h.update((md / f).read_bytes())
     exif = Path(roll["dir"]) / "exif_params.txt"
     if exif.is_file():
         h.update(exif.read_bytes())
@@ -99,10 +105,10 @@ def build_roll(roll, preset, log=print):
         fr.pop("_loaded", None)
     out = {"roll": roll["id"], "bw": bool(pre["bw"]), "stems": stems,
            "factors": factors, "gt": gt, "gt_norm": gt_now, "gt_how": how,
-           "analytical_stem": pre["winner_stem"],
-           "analytical_norm": ([float(v) / pre["winner_factor"]
-                                for v in pre["winner_rgb"]]
-                               if pre["winner_stem"] else None)}
+           "baseline_stem": pre["winner_stem"],
+           "baseline_norm": ([float(v) / pre["winner_factor"]
+                              for v in pre["winner_rgb"]]
+                             if pre["winner_stem"] else None)}
     if pix:
         cells = fbn.roll_cells(pix)
         out.update({k: cells[k] for k in ARRAYS})
