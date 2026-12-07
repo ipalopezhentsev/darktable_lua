@@ -19,6 +19,10 @@ folders only; the real fixtures are never touched):
     debug UI on a roll's newest session (refreshing when it closes)
   - the debug UI command writes the same files (dialog patched) and reports
     check_gt_rolls' summary
+  - a saved session re-opened in the debug UI: Ground truth → "Save as new
+    ground-truth session…" writes what the window shows (edits + a preset
+    switch's re-baked settings) as a new session of the roll, puts the opened
+    one back byte for byte, and the window then edits the new one
 Run: uv run python tests/test_add_gt_roll.py
 """
 import json
@@ -338,6 +342,148 @@ def test_film_base_only(tmp):
         agr.ROLLS_DIR = o_r
 
 
+def test_new_session_files(tmp):
+    print("a saved session saved again as a NEW session (files):")
+    src = fake_session(Path(tmp) / "dt_resave", roll="2607-1")
+    rolls = Path(tmp) / "rolls_resave"
+    agr.save_gt_roll(src, "2607-1", "gt_2026-12-01_1000", reviewed=["crop", "look"],
+                     rolls_dir=rolls, log=quiet)
+    roll = rolls / "2607-1"
+    old = roll / "gt_2026-12-01_1000"
+    check("a saved session is recognised, a darktable temp folder is not",
+          agr.gt_session_roll(old) == (roll.resolve(), old.name)
+          and agr.gt_session_roll(src) is None)
+    legacy = roll / "correct-crops"
+    legacy.mkdir()
+    check("a legacy session (no gt_session.json) under the rolls folder too",
+          agr.gt_session_roll(legacy, rolls_dir=rolls) == (roll.resolve(), "correct-crops")
+          and agr.session_reviewed(legacy) is None)
+    legacy.rmdir()
+    check("its reviewed kinds read back", agr.session_reviewed(old) == ["crop", "look"],
+          agr.session_reviewed(old))
+    before = {p.name: p.read_bytes() for p in old.iterdir()}
+    snap = agr.snapshot_session(old)
+    # the window edits the opened session in place: a marking, a re-baked
+    # settings file (a preset switch), a marking file made since, the report
+    (old / "DSC_0003_annotations.json").write_text(json.dumps(
+        {"stem": "DSC_0003", "crop_correction": {"corrected": [0.2, 0.2, 0.6, 0.6]}}))
+    (old / "DSC_0001_debug_nega.json").write_text(json.dumps(
+        debug_json("DSC_0001", border=(10, 10, 10, 10), winner=True)))
+    (old / "DSC_0009_annotations.json").write_text("{}")
+    (old / "debug_report.txt").write_text("report")
+    res = agr.save_gt_session_as(old, "gt_2026-12-07_1530",
+                                 reviewed=["crop", "film_base", "look"], log=quiet)
+    new = roll / "gt_2026-12-07_1530"
+    man = json.loads((new / agr.MANIFEST).read_text())
+    check("the new session holds what the window shows",
+          json.loads((new / "DSC_0003_annotations.json").read_text())
+          .get("crop_correction") is not None
+          and json.loads((new / "DSC_0001_debug_nega.json").read_text())["border"]
+          == [10, 10, 10, 10])
+    check("only the roll's frames (a stray marking without settings is left out)",
+          not (new / "DSC_0009_annotations.json").exists()
+          and len(list(new.glob("*_debug_nega.json"))) == 3)
+    check("its manifest: the ticked kinds, where it came from, 3 frames all edited",
+          man["reviewed"] == ["crop", "film_base", "look"]
+          and man["from"] == "2607-1/gt_2026-12-01_1000"
+          and man["frames"] == 3 and man["edited"] == 3
+          and res["from"] == "gt_2026-12-01_1000", man)
+    n = agr.restore_session(old, snap)
+    after = {p.name: p.read_bytes() for p in old.iterdir() if p.name != "debug_report.txt"}
+    check("the opened session is put back byte for byte (the report left alone)",
+          after == before and (old / "debug_report.txt").exists() and n == 3, n)
+    check("an unchanged folder: nothing to put back", agr.restore_session(old, snap) == 0)
+    det = rqt._gt_crops_detail(fixtures(roll))
+    check("the ground truth now comes from the new session (it sorts last)",
+          det["DSC_0003"]["session"] == new.name
+          and det["DSC_0003"]["rect"] == [0.2, 0.2, 0.6, 0.6], det["DSC_0003"])
+    check("refused: an existing session name", "exists already" in (raises(
+        lambda: agr.save_gt_session_as(old, new.name, log=quiet)) or ""))
+    check("refused: a folder that isn't a saved session", "not a saved" in (raises(
+        lambda: agr.save_gt_session_as(src, "gt_x", log=quiet)) or ""))
+    check("refused: a bad name", "letters, digits" in (raises(
+        lambda: agr.save_gt_session_as(old, "a b", log=quiet)) or ""))
+
+
+def _menu_texts(menubar):
+    out = []
+
+    def walk(menu):
+        for a in menu.actions():
+            out.append(a.text())
+            if a.menu():
+                walk(a.menu())
+    walk(menubar)
+    return out
+
+
+def test_debug_ui_new_session(tmp):
+    print("debug UI on a saved session: Ground truth -> Save as new ground-truth session…:")
+    from PySide6 import QtWidgets
+    import debug_ui
+    rolls = Path(tmp) / "UR"                   # test_debug_ui_command's roll
+    old = rolls / "2604-05-2" / "gt_ui"
+    before = {p.name: p.read_bytes() for p in old.iterdir()}
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])  # noqa: F841
+    ui = debug_ui.NegadoctorDebugUI(str(old))
+    saved = (agr.ROLLS_DIR, rqt.ROLLS_DIR)
+    agr.ROLLS_DIR, rqt.ROLLS_DIR = rolls, rolls
+    shown, errors, asked = [], [], []
+    o_i, o_c = QtWidgets.QMessageBox.information, QtWidgets.QMessageBox.critical
+    QtWidgets.QMessageBox.information = staticmethod(lambda *a, **k: shown.append(a[2]))
+    QtWidgets.QMessageBox.critical = staticmethod(lambda *a, **k: errors.append(a[2]))
+    new_name = "gt_2099-01-01_0000"
+    ui._gt_new_session_dialog = lambda roll, o, rev: (asked.append((roll, o, rev))
+                                                      or (new_name, ["crop", "look"]))
+    new = rolls / "2604-05-2" / new_name
+    try:
+        items = _menu_texts(ui.root.menuBar())
+        check("the menu offers it (and not the darktable-only save)",
+              "Save as new ground-truth session…" in items
+              and "Save as ground-truth roll…" not in items, [t for t in items if "Save" in t])
+        s0, s1 = ui.images[0]["stem"], ui.images[1]["stem"]
+        ui.annotations[s1]["crop_correction"] = [20, 20, 180, 140]
+        ui._auto_save(s1)                       # edits save into the opened session…
+        ui.images[0]["params"]["gamma"] = 9.5   # …and so does a preset switch
+        ui._session_switched = True
+        ui._save_as_new_gt_session()
+        check("dialog: the roll, the opened session, its reviewed kinds",
+              asked == [("2604-05-2", "gt_ui", ["crop", "film_base", "look"])], asked)
+        check("no error box", not errors, errors)
+        check("the new session: every frame's files + gt_session.json",
+              len(list(new.glob("*_annotations.json"))) == 3
+              and len(list(new.glob("*_debug_nega.json"))) == 3
+              and json.loads((new / "gt_session.json").read_text())["reviewed"]
+              == ["crop", "look"])
+        check("…holding the edit and the re-baked settings",
+              json.loads((new / f"{s1}_annotations.json").read_text())
+              .get("crop_correction") is not None
+              and json.loads((new / f"{s0}_debug_nega.json").read_text())
+              ["params"]["gamma"] == 9.5)
+        check("the opened session is back as it was",
+              {p.name: p.read_bytes() for p in old.iterdir()} == before)
+        check("the window now edits the new session (title too)",
+              Path(ui.session_dir) == new and new_name in ui.root.windowTitle(),
+              ui.root.windowTitle())
+        report = shown[0] if shown else ""
+        check("the message says so + the roll summary",
+              "gt_ui is back as it was" in report and f"now edits {new_name}" in report
+              and "ROLL 2604-05-2" in report, report[:300])
+        ui.annotations[s0]["crop_correction"] = [5, 5, 200, 160]
+        ui._auto_save(s0)
+        check("a later edit goes to the new session only",
+              json.loads((new / f"{s0}_annotations.json").read_text())
+              .get("crop_correction") is not None
+              and {p.name: p.read_bytes() for p in old.iterdir()} == before)
+    finally:
+        agr.ROLLS_DIR, rqt.ROLLS_DIR = saved
+        QtWidgets.QMessageBox.information, QtWidgets.QMessageBox.critical = o_i, o_c
+        ui.root.close()
+    check("closing writes into the new session, not the opened one",
+          (new / "debug_report.txt").is_file()
+          and {p.name: p.read_bytes() for p in old.iterdir()} == before)
+
+
 def test_debug_ui_command(tmp):
     print("debug UI: Ground truth -> Save as ground-truth roll…:")
     import auto_negadoctor as an
@@ -358,6 +504,9 @@ def test_debug_ui_command(tmp):
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])  # noqa: F841
     import debug_ui
     ui = debug_ui.NegadoctorDebugUI(str(sess))
+    check("a darktable temp folder is no saved session: no 'Save as new …'",
+          ui._gt_session_snapshot is None
+          and "Save as new ground-truth session…" not in _menu_texts(ui.root.menuBar()))
     stem = ui.images[0]["stem"]
     ui.annotations[stem]["crop_correction"] = [10, 10, 200, 150]
     ui._auto_save(stem)
@@ -398,7 +547,9 @@ def main():
         test_manager_gt_tab(tmp)
         test_legacy_then_saved(tmp)
         test_film_base_only(tmp)
+        test_new_session_files(tmp)
         test_debug_ui_command(tmp)
+        test_debug_ui_new_session(tmp)      # re-opens test_debug_ui_command's roll
     print()
     if FAILURES:
         print(f"FAILED ({len(FAILURES)}): {', '.join(FAILURES)}")

@@ -185,7 +185,7 @@ uv run python auto_negadoctor/tests/run_calibration.py --config auto_negadoctor/
 | 2. film base | `film_base_nn_cv` (every roll whose film base was reviewed, incl. the film-base-only ones) | no roll newly wrong (> 0.02 D) and fewer wrong than the baseline (or as few, no larger error) | `nn_base_<tag>` |
 | 3. crop | `crop_nn_cv_nn_base` | lower held-out total than the baseline **and** better on ¾ of the rolls | `nn_crop_<tag>` |
 | 4. B&W crop | `crop_nn_cv_nn_base_mono` — skipped when no roll is black & white with reviewed crops | judged on the B&W rolls: lower total than the baseline and better on ¾ of them | `nn_crop_bw_<tag>` (the B&W rolls' `CROP_NN_MODEL_BW`) |
-| 5. inversion | `inversion_nn_direct_cv_nn_base` (also fits the B&W look on the B&W rolls) | better than the baseline on ¾ of the rolls and no new clipping frames | `nn_direct_<tag>` |
+| 5. inversion | `inversion_nn_direct_cv_nn_base` (also fits the B&W look on the B&W rolls) | better than the baseline on ¾ of the rolls and no new clipping frames (the B&W look has its own ¾ verdict on the B&W rolls: when it loses, the new model gets the base model's B&W look, so B&W rolls keep theirs) | `nn_direct_<tag>` |
 
 The **baseline** of every step is what the base preset does now: its model where
 it names one, so a retrain must beat the adopted model. On a roll that model was
@@ -254,14 +254,19 @@ base preset: same code, same ground truth.
 Each retrain writes new caches (~50 MB per roll for the crop, ~300 MB for the
 inversion) into `tests/nn_cache/`, which keeps the caches of older presets too.
 
-**Budget** (from the 4-roll runs, scaled up):
+**Budget** (chain 06Dec2026: 12 rolls, 7 colour + 4 B&W with crop and look ground
+truth): **about 4.5 hours** in all.
 
 | step | time |
 |---|---|
-| vignette check | under 1 min |
+| vignette check | ~5 min |
 | NN film base | ~5 min |
-| NN crop | ~35 min |
-| direct NN inversion | ~10 min |
+| NN crop (colour: 7 folds × ~8.5 min) | ~75 min |
+| NN crop for B&W rolls (the mono model holds out every crop roll: 11 folds × ~13.5 min) | ~2 h 50 min |
+| direct NN inversion | ~15 min |
+
+Each new crop roll adds a fold to both crop steps, and every fold trains on more
+frames.
 
 `tests/nn_cache/` holds the training caches, per roll for each base preset trained
 on: about 0.3 GB for the inversion, 55 MB for the crop and 10 MB for the film base.
@@ -341,9 +346,25 @@ Afterwards:
 Without the manager, the same thing from a terminal:
 `uv run python auto_negadoctor/debug_ui.py <roll>/<session>`.
 
-Don't switch the debug UI's preset dropdown while reviewing. It re-saves every
-frame's stored settings under that preset, so your look edits then sit on the
-new analysis. Only do it on purpose.
+Don't switch the debug UI's preset dropdown while reviewing in place. It
+re-saves every frame's stored settings under that preset, so your look edits
+then sit on the new analysis. Only do it on purpose, and then better as a new
+session (below).
+
+**Saving a new session instead** (keeps the old one), e.g. to move a roll's
+ground truth onto the current preset while keeping your edits:
+1. Open the roll from the **Ground truth** tab as above.
+2. Pick the preset in the dropdown (darktable's active one is `chain_06Dec2026`
+   as of 2026-12-07). Your edits stay. Every value you never edited now comes
+   from that preset.
+3. Review the frames and fix what's wrong.
+4. **Ground truth → Save as new ground-truth session…**: name and "I reviewed"
+   ticks as in step 2, pre-ticked like the session you opened.
+
+The old session goes back to exactly how it was when you opened the window. The
+window then keeps editing the new session, so later edits and the close go
+there. The new session's name sorts last, so it's the roll's ground truth now.
+Run `retrain_chain` afterwards.
 
 Closing writes a `debug_report.txt` into the folder; git ignores it.
 

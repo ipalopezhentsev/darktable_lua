@@ -447,6 +447,14 @@ class NegadoctorDebugUI(DebugUIBase):
     # ------------------------------------------------------------------
 
     def __init__(self, session_dir):
+        # A saved ground-truth session opened for editing (the manager's Ground
+        # truth tab): remember its files as they are NOW, before anything writes,
+        # so "Save as new ground-truth session…" can put it back afterwards.
+        self._gt_session_snapshot = None
+        if not (self.run_mode or self.apply_mode) and session_dir:
+            agr = self._add_gt_roll()
+            if agr.gt_session_roll(session_dir) is not None:
+                self._gt_session_snapshot = agr.snapshot_session(session_dir)
         super().__init__(session_dir)
         # Run mode (Lua launches --run): the full UI is already built and shown
         # (empty); analyze the roll on a background thread and stream each frame
@@ -1784,6 +1792,10 @@ class NegadoctorDebugUI(DebugUIBase):
         if self.run_mode:
             gt = self.menu_cascade(menubar, "Ground truth")
             cmd(gt, "Save as ground-truth roll…", self._save_as_gt_roll)
+        elif getattr(self, "_gt_session_snapshot", None) is not None:
+            # a saved ground-truth session (the manager's Ground truth tab)
+            gt = self.menu_cascade(menubar, "Ground truth")
+            cmd(gt, "Save as new ground-truth session…", self._save_as_new_gt_session)
 
     def extend_help_menu(self, helpm):
         self.menu_command(helpm, "Marker legend…", self._show_legend)
@@ -2362,23 +2374,36 @@ class NegadoctorDebugUI(DebugUIBase):
                 self._auto_save(stem)
 
     # -- Ground truth → Save as ground-truth roll… (docs/adding_a_gt_roll.md) ----
-    def _gt_roll_dialog(self, guess):
+    @staticmethod
+    def _add_gt_roll():
+        """tests/add_gt_roll.py (the ground-truth saving), imported on demand."""
+        tests = str(Path(__file__).resolve().parent / "tests")
+        if tests not in sys.path:
+            sys.path.insert(0, tests)
+        import add_gt_roll
+        return add_gt_roll
+
+    def _gt_roll_dialog(self, guess, fixed_roll=False, reviewed=None,
+                        title="Save as ground-truth roll", intro_text=None):
         """Ask roll id / session folder / what was reviewed. Returns
-        (roll_id, session_name, reviewed kinds) or None."""
+        (roll_id, session_name, reviewed kinds) or None. `fixed_roll`: the roll
+        id is shown, not asked; `reviewed`: the kinds ticked at first (all)."""
         from PySide6 import QtWidgets
-        import add_gt_roll as agr
+        agr = self._add_gt_roll()
         dlg = QtWidgets.QDialog(self.root)
-        dlg.setWindowTitle("Save as ground-truth roll")
+        dlg.setWindowTitle(title)
         form = QtWidgets.QFormLayout(dlg)
-        intro = QtWidgets.QLabel(
+        intro = QtWidgets.QLabel(intro_text or (
             "Copies this session's markings (+ the settings shown) and hard-links "
             "its TIFF exports + EXIF into the calibration fixtures. Then run the "
             "calibration manager's config retrain_chain.\n\n"
             "Tick what you REVIEWED in this session: for those, a frame you didn't "
-            "touch counts as correct exactly as shown.")
+            "touch counts as correct exactly as shown."))
         intro.setWordWrap(True)
         form.addRow(intro)
         roll_edit = QtWidgets.QLineEdit(guess or "")
+        if fixed_roll:
+            roll_edit.setReadOnly(True)
         form.addRow("roll id", roll_edit)
         sess_edit = QtWidgets.QLineEdit(agr.default_session_name())
         form.addRow("session folder", sess_edit)
@@ -2386,7 +2411,7 @@ class NegadoctorDebugUI(DebugUIBase):
         for kind, text in (("film_base", "film base"), ("crop", "crops"),
                            ("look", "look (wb + print)")):
             boxes[kind] = QtWidgets.QCheckBox(f"I reviewed the {text}")
-            boxes[kind].setChecked(True)
+            boxes[kind].setChecked(reviewed is None or kind in reviewed)
             form.addRow(boxes[kind])
         where = QtWidgets.QLabel()
 
@@ -2441,6 +2466,73 @@ class NegadoctorDebugUI(DebugUIBase):
             return
         QtWidgets.QMessageBox.information(
             self.root, "Save as ground-truth roll",
+            "\n".join(lines) + "\n\n" + report + "\n\nNext: calibration manager → "
+            "Configs → retrain_chain → Enqueue (docs/adding_a_gt_roll.md).")
+
+    def _gt_new_session_dialog(self, roll_id, old_session, reviewed):
+        """The "Save as new ground-truth session" dialog. Returns
+        (session_name, reviewed kinds) or None."""
+        got = self._gt_roll_dialog(
+            roll_id, fixed_roll=True, reviewed=reviewed,
+            title="Save as new ground-truth session",
+            intro_text=(
+                f"Saves what this window shows as a NEW session of roll {roll_id}. "
+                f"{old_session} goes back to how it was when you opened it; this "
+                "window then edits the new session.\n\n"
+                "Tick what you REVIEWED: for those, a frame you didn't touch counts "
+                "as correct exactly as shown."))
+        return (got[1], got[2]) if got else None
+
+    def _save_as_new_gt_session(self):
+        """Ground truth → Save as new ground-truth session… (a saved session
+        opened from the manager's Ground truth tab): write what the window shows
+        as a new session of the same roll, put the opened session back as it was
+        when the window opened, and keep editing the new one."""
+        from PySide6 import QtWidgets
+        agr = self._add_gt_roll()
+        title = "Save as new ground-truth session"
+        if not self.images or self._gt_session_snapshot is None:
+            return
+        if getattr(self, "_reanalyzing", False):
+            QtWidgets.QMessageBox.information(
+                self.root, title, "Wait for the re-analysis to finish first.")
+            return
+        src = Path(self.session_dir)
+        roll_dir, old = agr.gt_session_roll(src)
+        # the on-disk session must be what the screen shows (as on close)
+        if getattr(self, "_session_switched", False):
+            self._persist_active_session(self._current_preset_label)
+        self._auto_save(self.images[self.current_idx]["stem"])
+        got = self._gt_new_session_dialog(roll_dir.name, old,
+                                          agr.session_reviewed(src))
+        if not got:
+            return
+        name, reviewed = got
+        lines = []
+        try:
+            res = agr.save_gt_session_as(src, name, reviewed=reviewed,
+                                         stems=[im["stem"] for im in self.images],
+                                         log=lines.append)
+        except Exception as e:   # noqa: BLE001
+            QtWidgets.QMessageBox.critical(self.root, title, str(e))
+            return
+        new = Path(res["session"])
+        try:
+            agr.restore_session(src, self._gt_session_snapshot)
+            lines.append(f"{old} is back as it was when you opened it.")
+        except Exception as e:   # noqa: BLE001
+            lines.append(f"! could not put {old} back as it was: {e}")
+        # from here on this window edits the new session
+        self.session_dir = self.export_dir = str(new)
+        self._gt_session_snapshot = agr.snapshot_session(new)
+        self._update_title()
+        lines.append(f"This window now edits {new.name}.")
+        try:
+            report = agr.check_text(roll_dir.name)
+        except Exception as e:   # noqa: BLE001
+            report = f"(no roll summary: {e})"
+        QtWidgets.QMessageBox.information(
+            self.root, title,
             "\n".join(lines) + "\n\n" + report + "\n\nNext: calibration manager → "
             "Configs → retrain_chain → Enqueue (docs/adding_a_gt_roll.md).")
 
@@ -4241,25 +4333,18 @@ class NegadoctorDebugUI(DebugUIBase):
             return cached[1]
         title = None
         try:
-            here = Path(sd).resolve()
-            rolls = (Path(__file__).resolve().parent
-                     / "tests" / "fixtures" / "rolls")
-            rel = here.relative_to(rolls).parts
-            if len(rel) >= 2:
-                title = f"{rel[0]} · {rel[1]}"
-            elif rel:
-                title = rel[0]
-        except (ValueError, OSError):
-            pass
-        if title is None:
-            try:
-                tests = str(Path(__file__).resolve().parent / "tests")
-                if tests not in sys.path:
-                    sys.path.insert(0, tests)
-                import add_gt_roll as agr
-                title = agr.guess_roll_id(sd)
-            except Exception:   # noqa: BLE001 — a title must never break the UI
-                title = None
+            agr = self._add_gt_roll()
+            got = agr.gt_session_roll(sd)          # a saved ground-truth session
+            if got is not None:
+                title = f"{got[0].name} · {got[1]}"
+            else:
+                try:
+                    rel = Path(sd).resolve().relative_to(agr.ROLLS_DIR.resolve()).parts
+                    title = rel[0] if rel else None   # a roll folder itself
+                except ValueError:
+                    title = agr.guess_roll_id(sd)
+        except Exception:   # noqa: BLE001 — a title must never break the UI
+            title = None
         self._roll_title_cache = (sd, title)
         return title
 

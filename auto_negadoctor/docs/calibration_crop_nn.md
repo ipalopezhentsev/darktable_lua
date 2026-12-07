@@ -52,8 +52,8 @@ both sides follow today's rules.
 
 1. Use the bundled config **`crop_nn_cv_nn_base`**: method `train`,
    *cross-validate* and *cv final fit* both ticked, base preset
-   `chain_05Dec2026b` (the NN film base the crop reads against comes from it).
-2. Run it (about 15 minutes on the GPU for 4 rolls).
+   `chain_06Dec2026` (the NN film base the crop reads against comes from it).
+2. Run it (about 15 minutes on the GPU for 4 rolls; ~75 minutes for the 7 colour crop rolls of 2026-12-07).
    - **Cross-validation** trains one model per roll *without* that roll and
      scores it there. That is the honest estimate for a new roll.
    - **Verdict: ADOPT** when the network beats the base preset's own crop on at

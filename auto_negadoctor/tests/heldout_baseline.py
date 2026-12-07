@@ -18,7 +18,9 @@ The training session is found by content: a session whose `model/` holds a
 byte-identical weights file (adopting copies the folder; model.json may be
 rewritten later — e.g. upstream digests — but the weights never are). Several
 sessions can share weights (a `bw_prior` session re-saves the same network):
-the first one holding the needed held-out results wins.
+the first one holding the needed held-out results wins. A B&W prior carried
+over from an older model is the exception: its record is in the session named
+by `bw_prior_session` (see `recorded`).
 
 A recorded result is only valid while the roll's GROUND TRUTH is unchanged: the
 user re-saved 2510-11-1 after nn_direct_01Dec2026 was trained, and the verdict
@@ -146,9 +148,17 @@ def recorded(model, key, bw=False):
     key: the trainer's results key — "crop_nn" (folds: objective …),
     "nn_direct" (folds: median_total, over_clip; bw=True: the B&W prior's
     folds) or "film_base_nn" (one record per roll: error_d, right, stem,
-    gt_source)."""
+    gt_source).
+
+    A B&W prior CARRIED over from an older model (its own retrain lost the B&W
+    verdict; since 2026-12-07) names the session its held-out result is in,
+    `bw_prior_session`: the sessions holding this model's weights recorded the
+    prior that was NOT written."""
     meta = getattr(model, "meta", None) or {}
-    for s in training_sessions(getattr(model, "path", None)):
+    sessions = training_sessions(getattr(model, "path", None))
+    if key == "nn_direct" and bw and meta.get("bw_prior_session"):
+        sessions = [CALIB_DIR / meta["bw_prior_session"]]
+    for s in sessions:
         res = _results(s)
         if key == "nn_direct" and bw:
             nd = res.get("nn_direct") or {}

@@ -1,6 +1,6 @@
 {
   "vignette": "vignette_05Dec2026",
   "film_base": "nn_base_05Dec2026",
-  "crop": "nn_crop_05Dec2026b",
-  "inversion": "nn_direct_05Dec2026b"
+  "crop": "nn_crop_bw_06Dec2026",
+  "inversion": "nn_direct_06Dec2026"
 }

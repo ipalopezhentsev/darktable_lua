@@ -1,11 +1,11 @@
 {
   "kind": "inversion_nn_direct",
   "rolls": [],
-  "comment": "B&W look (prior_bw) for an existing direct model (`model`; default darktable's current nn_direct_05Dec2026b), fitted on the black & white GT rolls; leave-one-B&W-roll-out vs the base preset's own B&W inversion. The colour part of the model is unchanged. Base = darktable's active preset.",
+  "comment": "B&W look (prior_bw) for an existing direct model (`model`; default darktable's current nn_direct_06Dec2026), fitted on the black & white GT rolls; leave-one-B&W-roll-out vs the base preset's own B&W inversion. The colour part of the model is unchanged. Base = darktable's active preset.",
   "fit": {
     "method": "bw_prior",
     "cross_validate": true,
-    "base_preset": "chain_05Dec2026b",
-    "model": "nn_direct_05Dec2026b"
+    "base_preset": "chain_06Dec2026",
+    "model": "nn_direct_06Dec2026"
   }
 }

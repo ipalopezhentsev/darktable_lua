@@ -1,0 +1,74 @@
+{
+  "base": "chain_05Dec2026b",
+  "tag": "06Dec2026",
+  "steps": [
+    {
+      "step": "vignette",
+      "title": "vignette (check; re-fit only when a roll is rejected)",
+      "base": "chain_05Dec2026b",
+      "config": "vignette_default",
+      "sessions": [
+        "2026-12-06_231526_vignette_08"
+      ],
+      "verdict": "rejected rolls 0, median residual 0.010950000000000001",
+      "action": "kept: every roll's vignette fits \u2014 no re-fit needed"
+    },
+    {
+      "step": "film_base",
+      "title": "NN film base",
+      "base": "chain_05Dec2026b",
+      "config": "film_base_nn_cv",
+      "sessions": [
+        "2026-12-06_232139_film_base_nn_05"
+      ],
+      "verdict": "Verdict: DO NOT ADOPT \u2014 wrong rolls 1 (baseline) -> 1 (NN), newly wrong 0; median error 0.0054 -> 0.0039 D; max 0.0206 -> 0.0213 D.",
+      "action": "NOT adopted \u2014 kept film_base 'nn_base_05Dec2026' (it still sits on the upstream it was trained on)"
+    },
+    {
+      "step": "crop",
+      "title": "NN crop",
+      "base": "chain_05Dec2026b",
+      "config": "crop_nn_cv_nn_base",
+      "sessions": [
+        "2026-12-07_003715_crop_nn_14"
+      ],
+      "verdict": "Verdict:DO NOT ADOPT \u2014 NN better on 3/7 held-out rolls (needs 6); total held-out objective 2.4330 vs baseline 2.5779 (-6%).",
+      "action": "NOT adopted \u2014 kept crop 'nn_crop_05Dec2026b' (it still sits on the upstream it was trained on)"
+    },
+    {
+      "step": "crop_bw",
+      "title": "NN crop for B&W rolls (mono)",
+      "base": "chain_05Dec2026b",
+      "config": "crop_nn_cv_nn_base_mono",
+      "sessions": [
+        "2026-12-07_032845_crop_nn_15"
+      ],
+      "verdict": "Verdict:ADOPT \u2014 NN better on 3/4 held-out B&W rolls (needs 3); total held-out objective 4.3722 vs baseline 4.6427 (-6%).",
+      "action": "ADOPTED as stage preset nn_crop_bw_06Dec2026 -> preset chain_06Dec2026_4_crop_bw",
+      "stage_preset": "nn_crop_bw_06Dec2026",
+      "preset": "chain_06Dec2026_4_crop_bw",
+      "warnings": [
+        "inversion 'nn_direct_05Dec2026b' was calibrated on crop 'nn_crop_05Dec2026b', but here crop is 'nn_crop_bw_06Dec2026' (different values)"
+      ]
+    },
+    {
+      "step": "inversion",
+      "title": "direct NN inversion",
+      "base": "chain_06Dec2026_4_crop_bw",
+      "config": "inversion_nn_direct_cv_nn_base",
+      "sessions": [
+        "2026-12-07_034324_inversion_nn_direct_09"
+      ],
+      "verdict": "Verdict: ADOPT \u2014 NN better than the baseline inversion on 6/7 held-out rolls (needs 6), 0 new frame(s) over the clip budget (needs 0). Mean held-out \u0394 -0.0096.",
+      "action": "ADOPTED as stage preset nn_direct_06Dec2026 -> preset chain_06Dec2026",
+      "stage_preset": "nn_direct_06Dec2026",
+      "preset": "chain_06Dec2026"
+    }
+  ],
+  "final": "chain_06Dec2026",
+  "warnings": [],
+  "activated": null,
+  "status": "done",
+  "last_preset": "chain_06Dec2026",
+  "wall_seconds": 16131.95
+}

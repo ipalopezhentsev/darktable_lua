@@ -422,8 +422,10 @@ What differs for B&W (`bw=True`, resolved from `prep["bw"]`):
   - **The fourth roll (1905-1, retrain chain 05Dec2026b):** B&W prior held out on 4 rolls
     **3/4** — ADOPTED by the verdict (1905-1 0.0506 → 0.0418, 2209-3 0.0250 → 0.0233,
     2306-07-1 0.0156 → 0.0146; 2308-10-1 0.0187 → 0.0192) → `nn_direct_05Dec2026b` in
-    `chain_05Dec2026b` (darktable's since 2026-12-06). The mono crop retrain with it
-    won 3/4 too (`nn_crop_bw_05Dec2026b`).
+    `chain_05Dec2026b` (darktable's 2026-12-06). The mono crop retrain with it
+    won 3/4 too (`nn_crop_bw_05Dec2026b`). Chain 06Dec2026's refit lost (1/4, all
+    ties), so `nn_direct_06Dec2026` (darktable's since 2026-12-07) CARRIES this
+    prior (see "Retrain chain 06Dec2026").
   - **Film base on B&W GT:** NN film base (B&W mode) vs the user's approved bases
     — level error 0.012 D (2306-07-1) / 0.001 D (2308-10-1); grey search 0.071 /
     0.030 D.
@@ -469,7 +471,8 @@ markup clears it.
 
 **Still analytical for B&W:** nothing (the analytical film base + crop were
 deleted 2026-12-04, the inversion 2026-12-05; `chain_05Dec2026`'s direct model
-carried a `prior_bw`, adopted by the user's decision at 2/3 held-out rolls; `chain_05Dec2026b`'s, since 2026-12-06, won 3/4 with 1905-1). A
+carried a `prior_bw`, adopted by the user's decision at 2/3 held-out rolls; `chain_05Dec2026b`'s, since 2026-12-06, won 3/4 with 1905-1; `chain_06Dec2026`
+carries that one over, since 2026-12-07). A
 preset whose direct model has no `prior_bw` fails B&W rolls.
 
 No Lua change was needed: `film_stock` rides in the hex blob the apply path
@@ -1178,7 +1181,23 @@ above the summary (`gt_session_text`: saved / from / reviewed, the preset —
 film type, film base, edit counts, which newer session overrides it); the tab
 re-lists itself when `fixtures/rolls/` changes (`gt_signature`, dir mtimes,
 polled every 2 s while shown). The debug UI's window title names the roll
-(`<roll> · <session>` for a GT folder). `debug_report.txt` under fixtures is git-ignored.
+(`<roll> · <session>` for a GT folder, `add_gt_roll.gt_session_roll`). `debug_report.txt` under fixtures is git-ignored.
+
+**Re-saving GT as a new session** (2026-12-07, e.g. rebasing a converted roll
+onto the active preset): such a window has **Ground truth → Save as new
+ground-truth session…** (`_save_as_new_gt_session`; shown when the opened folder
+is a saved session — `gt_session.json`, or `<rolls>/<roll>/<session>/` — and not
+run / apply mode). The window snapshots the session's JSON files on open
+(`add_gt_roll.snapshot_session`, before anything writes). The command persists a
+switched preset + the current frame, asks the session name + reviewed ticks
+(pre-ticked from the opened session's manifest), writes the new sibling session
+(`save_gt_session_as`: every frame's settings + marking + a fresh manifest with
+`from: <roll>/<old>`), puts the opened session back byte for byte
+(`restore_session`: rewrites changed files, deletes markings / settings made
+since, leaves `debug_report.txt`), then re-points the window (`session_dir`,
+snapshot, title) at the new session. Edits are absolute (`corrected`), so a
+preset switch keeps them; params a frame never overrode take the new preset's
+values, which untouched = approved then accepts.
 
 Tests: `tests/test_retrain_chain.py` (simulated sessions in a temp presets tree +
 the manager's script job) and `tests/test_add_gt_roll.py`. Keep the doc, the
@@ -1238,7 +1257,9 @@ nn_direct_05Dec2026) since 2026-12-05. The analytical inversion's stage presets
 (`stages/inversion/default`, `calib_on_two`, `calib_on_two_pca`) became value-less
 stubs too (deleted later that day), and `default_nn_base_nn_crop_and_inversion`
 was deleted. **Since 2026-12-05 only `default` + `chain_05Dec2026` ship** (see
-"Slimmed to the newest models"); since 2026-12-06 `default` + `chain_05Dec2026b` (see "Retrain chain 05Dec2026b").
+"Slimmed to the newest models"); since 2026-12-06 `default` + `chain_05Dec2026b` (see "Retrain chain 05Dec2026b");
+since 2026-12-07 also `chain_06Dec2026` (active) + its step preset
+`chain_06Dec2026_4_crop_bw` (see "Retrain chain 06Dec2026").
 
 One optimizer KIND — `vignette` — (+ the TRAINER kinds `film_base_nn` — see "NN
 film base (spec 10)" —, `crop_nn` — see "NN crop stage (spec 08)" — and
@@ -1483,7 +1504,8 @@ degenerate frame takes the roll's median crop (alone: an error).
   `default_nn_base_nn_crop_bw_mono_and_nn_direct_inversion` (+ a MONO crop model
   for B&W rolls, `nn_crop_01Dec2026_bw_mono`); since 2026-12-05 `chain_05Dec2026`
   (`nn_crop_05Dec2026`; the older crop models + presets were deleted that day);
-  since 2026-12-06 `chain_05Dec2026b` (`nn_crop_05Dec2026b` + mono `nn_crop_bw_05Dec2026b`).
+  since 2026-12-06 `chain_05Dec2026b` (`nn_crop_05Dec2026b` + mono `nn_crop_bw_05Dec2026b`);
+  since 2026-12-07 `chain_06Dec2026` (`nn_crop_05Dec2026b` + mono `nn_crop_bw_06Dec2026`).
   Judge NN-crop changes ONLY by leave-one-roll-out.
 - **Training speed (study 2026-12-01; sessions crop_nn_03…05).** The crop is the
   slow kind: ~25 min on 4 rolls vs ~7 for the direct inversion. That's 200 epochs
@@ -1644,7 +1666,8 @@ the base sits / how big it is is never asked.
   `nn_crop_01Dec2026_bw_mono`: the same colour model + `CROP_NN_MODEL_BW`; colour
   rolls byte-identical) — see "Black & white film". Intermediate training bases: `default_nn_base_and_better_crop`,
   `default_nn_base_nn_crop_and_inversion`. All of these were deleted by 2026-12-05;
-  the current model is `nn_base_05Dec2026` (in `chain_05Dec2026b` since 2026-12-06). Retrain crop_nn / inversion_nn_direct
+  the current model is `nn_base_05Dec2026` (in `chain_05Dec2026b` since 2026-12-06,
+  `chain_06Dec2026` since 2026-12-07). Retrain crop_nn / inversion_nn_direct
   after any new film base model (configs `crop_nn_cv_nn_base`,
   `inversion_nn_direct_cv_nn_base`; their dataset caches hash the film base
   model's files).
@@ -1694,7 +1717,8 @@ The user's goal: delete the analytical film base / crop / inversion. Done:
    stage presets `inversion/default`, `calib_on_two`, `calib_on_two_pca` →
    value-less stubs, deleted later that day). `process_roll(inversion=False)` returns crop + Dmin
    (+ B&W neutral wb / stock) without params — the direct trainer's dataset
-   path. `presets/default.json` = `chain_05Dec2026`'s stages (since 2026-12-06 `chain_05Dec2026b`'s). A roll without a
+   path. `presets/default.json` = `chain_05Dec2026`'s stages (since 2026-12-06 `chain_05Dec2026b`'s,
+   since 2026-12-07 `chain_06Dec2026`'s). A roll without a
    direct model (B&W: one with a `prior_bw`) FAILS. Production re-verified
    byte-identical vs the dataset caches the old code built that morning
    (colour 2511-12-1 + B&W 2209-3, 37/37 frames each: crop, Dmin, model inputs,
@@ -1746,7 +1770,7 @@ model that never saw its upstream. Lessons, now in the trainers:
 User: "I just need the newest model executing. And seamless future tuning of
 the current GTs to train the current model further." Everything not needed for
 that was deleted (git history has it):
-- **Ships** (superseded 2026-12-06 by `chain_05Dec2026b`, see "Retrain chain 05Dec2026b"): presets `default` + `chain_05Dec2026` (= `presets/active.txt`);
+- **Ships** (superseded 2026-12-06 by `chain_05Dec2026b`, 2026-12-07 by `chain_06Dec2026`; see "Retrain chain 05Dec2026b" / "06Dec2026"): presets `default` + `chain_05Dec2026` (= `presets/active.txt`);
   stages `vignette_05Dec2026`, `nn_base_05Dec2026`, `nn_crop_05Dec2026`,
   `nn_direct_05Dec2026` (each + its model folder) and the model folder
   `stages/crop/nn_crop_01Dec2026_bw_mono04Dec/` (no stage preset of its own:
@@ -1769,7 +1793,7 @@ that was deleted (git history has it):
 - **Held-out baselines still resolve:** `heldout_baseline.training_sessions` finds
   each current model's session by weights (the mono model's by scanning:
   `2026-12-04_011649_crop_nn_08`).
-- **Retraining after GT edits** = `retrain_chain` with base `chain_05Dec2026b` since 2026-12-06 (was `chain_05Dec2026`)
+- **Retraining after GT edits** = `retrain_chain` with base `chain_06Dec2026` since 2026-12-07 (2026-12-06 `chain_05Dec2026b`, before `chain_05Dec2026`)
   (plan verified: tag `05Dec2026b` today, next free date tag later). Trainers
   train from scratch on all GT rolls and must beat the current model's recorded
   held-out scores (‡ / live where the roll's GT changed). **Known stop:** the
@@ -1837,6 +1861,57 @@ Also deleted 2026-12-06 on the user's decision (superseded by
 `nn_crop_01Dec2026_bw_mono04Dec/`. The configs' base preset is now `chain_05Dec2026b`.
 Every model of it passes `model_upstream_ok`, and each one finds its training session
 (`heldout_baseline.training_sessions`).
+
+### Retrain chain 06Dec2026 (new GT rolls 2404-06-1 + 2406-07-1, 2026-12-06/07)
+
+**2404-06-1** and **2406-07-1** were film-base-only night rolls. The user re-marked
+both in full (crop + film base + look; sessions `gt_2026-12-06_1749` / `_2307`).
+Both are Sigma 50 mm scans like 2305-1. Their film base colour (log10 G/B 0.24 /
+0.22) sits with the Gold 200 rolls (0.21–0.28), not with Vision 2305-1 (0.13); the
+stock was not confirmed. Chain `2026-12-07_034324_retrain_chain_07` on
+`chain_05Dec2026b` took 269 min, the mono crop step 2 h 50 of it:
+- **vignette** kept (no roll rejected).
+- **film base** not adopted (`2026-12-06_232139_film_base_nn_05`): the same
+  borderline pattern, 2510-11-1 stays the one wrong roll (0.0206 → 0.0213 D);
+  median 0.0054 → 0.0039 D. Kept `nn_base_05Dec2026`.
+- **colour crop** not adopted (`2026-12-07_003715_crop_nn_14`): 3/7 better (6
+  needed), total held-out 2.578 → 2.433 (−6%). The new rolls −23% / −21%,
+  2512-2601-1 a small win, three Gold rolls ties within 1%, and 2305-1 lost
+  (0.332 → 0.356): the retrain crops closer (median edge error 0.25% → 0.10%)
+  but slips past the edge by 0.1–0.45% on 11 frames (1 before), and under-trim
+  weighs 5×. Kept `nn_crop_05Dec2026b`.
+- **B&W mono crop** adopted (`2026-12-07_032845_crop_nn_15`, 3/4): 2209-3 1.566 →
+  1.162, 2308-10-1 0.562 → 0.511, 2306-07-1 0.578 → 0.570 (marginal; violations
+  16 → 22), 1905-1 1.937 → 2.129 (loss) → `nn_crop_bw_06Dec2026`.
+- **inversion** adopted (`2026-12-07_034324_inversion_nn_direct_09`, colour 6/7):
+  2305-1 0.057 → 0.030, 2506-1 0.056 → 0.029, 2512-2601-1 0.063 → 0.056,
+  2511-12-1 0.039 → 0.036, 2510-11-1 0.048 → 0.047, 2404-06-1 0.038 → 0.036,
+  2406-07-1 0.0275 tie. The two new rolls undid the Gold rolls' loss of chain
+  05Dec2026b and beat even its pre-Vision scores (2506-1 0.036 there). Its B&W
+  prior LOST (1/4; all four within ±0.002, i.e. the same look on the new mono
+  crops) → `nn_direct_06Dec2026` → preset **`chain_06Dec2026`** = `presets/active.txt`
+  + `default` since 2026-12-07 (the user: activate yes; adopt the losing colour
+  crop: no). The configs' base preset is now `chain_06Dec2026` too
+  (`inversion_nn_direct_bw_prior`'s `model`: `nn_direct_06Dec2026`).
+  `chain_05Dec2026b` and its models stay (not deleted).
+
+**Bug found + fixed (2026-12-07): a losing B&W prior left the model WITHOUT one.**
+The trainer wrote `prior_bw` only when the B&W verdict passed ("NOT written: B&W
+rolls keep their current inversion"). That held while the analytical inversion
+existed, but since 2026-12-05 a model without `prior_bw` makes production
+REFUSE every B&W roll (`inversion_model_for`). The chain adopted such a model,
+so `chain_06Dec2026` broke B&W rolls as produced. Fix: `nn_direct_train.
+_carry_base_prior_bw` copies the base model's `prior_bw` (+ `bw_prior_rolls`,
+`bw_prior_upstream_digests`) into the new model and records
+`bw_prior_carried_from` + `bw_prior_session` (the session with that prior's
+held-out record). `heldout_baseline.recorded(…, bw=True)` reads that session:
+the sessions holding the new weights recorded the prior that was NOT written.
+nn_direct_06Dec2026's model.json (presets copy + session 09's `model/`) was
+patched with the helper (weights byte-identical, so `training_sessions` still
+finds session 09); it carries nn_direct_05Dec2026b's prior, record in
+`2026-12-05_235325_inversion_nn_direct_08`. Verified: `chain_06Dec2026` inverts
+B&W 2306-07-1 34/34 with print params identical to `chain_05Dec2026b`'s, colour
+2404-06-1 37/37. Test: `test_heldout_baseline.test_carried_bw_prior`.
 
 ## Known Bugs / TODOs
 

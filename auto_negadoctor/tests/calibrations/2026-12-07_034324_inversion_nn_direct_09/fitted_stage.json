@@ -1,0 +1,46 @@
+{
+  "_meta": {
+    "stage": "inversion",
+    "session": "2026-12-07_034324_inversion_nn_direct_09",
+    "created": "2026-12-07T03:28:47",
+    "rolls": [
+      "1905-1",
+      "2209-3",
+      "2305-1",
+      "2306-07-1",
+      "2308-10-1",
+      "2404-06-1",
+      "2406-07-1",
+      "2506-1",
+      "2510-11-1",
+      "2511-12-1",
+      "2512-2601-1"
+    ],
+    "objective": 0.03605771608875446,
+    "fitted": [
+      "INVERSION_NN_MODEL"
+    ],
+    "kind": "inversion_nn_direct",
+    "comment": "Retrain the NN pipeline on every ground-truth roll: vignette check (re-fit only if a roll is rejected) -> NN film base -> NN crop -> the B&W rolls' mono crop (skipped without B&W crop ground truth) -> direct NN inversion (+ its B&W prior), each step on the preset the step before produced, adopted when it wins its held-out verdict. \u2014 retrain chain 06Dec2026, step 5 (inversion) on chain_06Dec2026_4_crop_bw",
+    "base_preset": "chain_06Dec2026_4_crop_bw",
+    "upstream": {
+      "vignette": {
+        "name": "vignette_05Dec2026",
+        "digest": "3eb0b45ab56fafad"
+      },
+      "film_base": {
+        "name": "nn_base_05Dec2026",
+        "digest": "925baf8f30194b40"
+      },
+      "crop": {
+        "name": "nn_crop_bw_06Dec2026",
+        "digest": "4941cedf7ea440a6"
+      }
+    },
+    "model_dir": "model",
+    "model_field": "INVERSION_NN_MODEL"
+  },
+  "nn": {
+    "INVERSION_NN_MODEL": "2026-12-07_034324_inversion_nn_direct_09"
+  }
+}

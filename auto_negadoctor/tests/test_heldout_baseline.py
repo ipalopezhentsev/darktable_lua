@@ -230,12 +230,73 @@ def test_crop_stale_gt():
             hb.CALIB_DIR, cnt.an.crop_model_for = old_dir, old_for
 
 
+def test_carried_bw_prior():
+    print("a B&W prior carried over from the base model (its retrain lost):")
+    import nn_direct_train as ndt
+    with tempfile.TemporaryDirectory() as t:
+        calib, presets = Path(t) / "calibrations", Path(t) / "presets"
+        old_dir = hb.CALIB_DIR
+        old_cfg, old_get = ndt.nn_direct_dataset._base_cfg, ndt.nd.get_model
+        hb.CALIB_DIR = calib
+        try:
+            bw_folds = lambda v: {"nn_direct": {"bw_folds": [   # noqa: E731
+                {"roll": "C", "median_total": v, "over_clip": 0}]}}
+            # the base model's own training session: its B&W prior's record
+            _session(calib, "2026-01-01_000000_inversion_nn_direct_01", b"OLD",
+                     bw_folds(0.02))
+            prior = {"D_max": 0.6, "offset": 0.01, "gamma": 1.5, "soft_clip": 0.75}
+            base = _model(presets, "base", b"OLD",
+                          {"prior_bw": prior, "bw_prior_rolls": ["C"],
+                           "upstream_digests": {"crop": "c1"}})
+            base.name, base.prior_bw = "base", prior
+            ndt.nn_direct_dataset._base_cfg = lambda preset: types.SimpleNamespace(
+                INVERSION_NN_MODEL="base")
+            ndt.nd.get_model = lambda name: base
+            new = types.SimpleNamespace(meta={"prior": {}}, prior_bw=None)
+            src = ndt._carry_base_prior_bw(new, "some_preset")
+            check("carried from the base model", src == "base", src)
+            check("the base's prior is in the new model (meta + runtime)",
+                  new.meta.get("prior_bw") == prior and new.prior_bw is not None
+                  and float(new.prior_bw["gamma"]) == 1.5, new.meta)
+            check("it names the session of that prior's held-out record",
+                  new.meta.get("bw_prior_session")
+                  == "2026-01-01_000000_inversion_nn_direct_01", new.meta)
+            check("and the upstream that prior was fitted on",
+                  new.meta.get("bw_prior_upstream_digests") == {"crop": "c1"})
+            # the new model's own session recorded the prior that was NOT written
+            _session(calib, "2026-01-02_000000_inversion_nn_direct_02", b"NEW",
+                     bw_folds(0.05))
+            m = _model(presets, "new", b"NEW", new.meta)
+            sess, rec = hb.recorded(m, "nn_direct", bw=True)
+            check("its B&W baseline = the carried prior's record, not the losing one",
+                  sess == "2026-01-01_000000_inversion_nn_direct_01"
+                  and rec.get("C", {}).get("median_total") == 0.02, (sess, rec))
+            # the next retrain loses too: carried from the carried model
+            m.name, m.prior_bw = "new", new.prior_bw
+            ndt.nd.get_model = lambda name: m
+            again = types.SimpleNamespace(meta={}, prior_bw=None)
+            check("carried again: the original record's session is kept",
+                  ndt._carry_base_prior_bw(again, "p") == "new"
+                  and again.meta.get("bw_prior_session")
+                  == "2026-01-01_000000_inversion_nn_direct_01", again.meta)
+            ndt.nd.get_model = lambda name: base
+            base.prior_bw = None
+            base.meta = {}
+            check("a base model without a B&W prior: nothing to carry",
+                  ndt._carry_base_prior_bw(
+                      types.SimpleNamespace(meta={}, prior_bw=None), "p") is None)
+        finally:
+            hb.CALIB_DIR = old_dir
+            ndt.nn_direct_dataset._base_cfg, ndt.nd.get_model = old_cfg, old_get
+
+
 def main():
     test_recorded()
     test_crop_substitution()
     test_crop_redecide()
     test_gt_digest()
     test_crop_stale_gt()
+    test_carried_bw_prior()
     print()
     if FAILURES:
         print(f"FAILED ({len(FAILURES)}): {', '.join(FAILURES)}")

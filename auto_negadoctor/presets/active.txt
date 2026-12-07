@@ -4,11 +4,11 @@
 # Write ONE entry (the first line that isn't blank or a # comment counts),
 # exactly as the debug UI's preset dropdown shows it:
 #   default            -> presets/default.json
-#   chain_05Dec2026b   -> presets/chain_05Dec2026b.json
+#   chain_06Dec2026    -> presets/chain_06Dec2026.json
 # (The "nn: NAME" entries of spec 07's NN models were removed 2026-12-05: such
 # an entry now stops the run with a message.)
 #
 # A --preset argument or the NEGA_PRESET environment variable overrides this
 # file. Calibration and the tests never read it.
 
-chain_05Dec2026b
+chain_06Dec2026

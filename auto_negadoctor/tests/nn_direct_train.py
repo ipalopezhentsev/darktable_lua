@@ -26,9 +26,12 @@ BLACK & WHITE rolls never train the network (its inputs are colour). A B&W frame
 gets the model's B&W mode (nn_direct: the prior alone, the frame's neutralizing
 wb + film stock from the analysis); `train` also fits its `prior_bw` on the B&W
 rolls (closed form, nn_direct.fit_bw_prior) and scores it leave-one-B&W-roll-out;
-the final model carries `prior_bw` only when that verdict passes (production
-fails B&W rolls on a model without one). The B&W baseline is the base model's
-B&W mode: its `prior_bw`, or — without one — its colour prior printed B&W.
+the final model carries the new `prior_bw` only when that verdict passes. When it
+loses, B&W rolls keep their CURRENT look: the base model's `prior_bw` is carried
+into the new model (`_carry_base_prior_bw`, since 2026-12-07 — production fails
+B&W rolls on a model without one, and chain 06Dec2026 had adopted such a model).
+The B&W baseline is the base model's B&W mode: its `prior_bw`, or — without
+one — its colour prior printed B&W.
 
 Scoring = the picture metric (14-bit histogram EMD over the user's hand-drawn
 crop; clip at the clip-check stride), so numbers are comparable with the retired
@@ -384,6 +387,39 @@ def _heldout_baselines(folds, base_preset, bw=False, gt_now=None):
     return subs
 
 
+def _carry_base_prior_bw(model, base_preset):
+    """The new B&W prior lost its verdict, so it is not written. B&W rolls keep
+    their CURRENT look: the base preset's direct model's `prior_bw`, copied into
+    `model` (a model without one makes production refuse every B&W roll). Also
+    records the session holding that prior's held-out result
+    (`bw_prior_session`, read by heldout_baseline.recorded): the sessions holding
+    the new model's weights recorded the prior that was not written. Returns the
+    base model's name, or None when it has no B&W prior to carry."""
+    cfg = nn_direct_dataset._base_cfg(base_preset)
+    if not cfg.INVERSION_NN_MODEL:
+        return None
+    try:
+        base = nd.get_model(cfg.INVERSION_NN_MODEL)
+    except (OSError, ValueError, KeyError):
+        return None
+    bm = base.meta or {}
+    if base.prior_bw is None or not bm.get("prior_bw"):
+        return None
+    sess = bm.get("bw_prior_session") or _hb().recorded(base, "nn_direct", bw=True)[0]
+    carried = {
+        "prior_bw": json.loads(json.dumps(bm["prior_bw"])),
+        "bw_prior_rolls": bm.get("bw_prior_rolls"),
+        "bw_prior_carried_from": base.name,
+        "bw_prior_session": sess,
+        "bw_prior_upstream_digests": (bm.get("bw_prior_upstream_digests")
+                                      or bm.get("upstream_digests")),
+    }
+    model.meta.update({k: v for k, v in carried.items() if v is not None})
+    model.prior_bw = {k: np.asarray(v, np.float64)
+                      for k, v in carried["prior_bw"].items()}
+    return base.name
+
+
 def bw_section(data_bw, o, modes, clip_budget, cv, log, md, gt_now=None):
     """Fit + score the B&W prior on the B&W rolls. With `cv` and >= 2 B&W rolls:
     leave-one-B&W-roll-out vs the baseline B&W inversion -> verdict (better on
@@ -723,6 +759,20 @@ def train(rolls, config, session_dir=None, log=print):
                     model.meta["bw_prior_rolls"] = data_bw.roll_ids
                     model.prior_bw = {k: np.asarray(v, np.float64)
                                       for k, v in prior_bw.items()}
+                else:
+                    src = _carry_base_prior_bw(model, o["base_preset"])
+                    extra["bw"]["carried_from"] = src
+                    if src:
+                        msg = (f"the base model's B&W prior is CARRIED into this "
+                               f"model (from `{src}`, its held-out record in "
+                               f"`{model.meta.get('bw_prior_session')}`): B&W "
+                               "rolls keep exactly their current B&W look.")
+                    else:
+                        msg = ("WARNING: the base model has no B&W prior to carry "
+                               "either — this model has none, so darktable REFUSES "
+                               "every B&W roll on it.")
+                    log(f"[nn-direct] {msg}")
+                    md.append(f"- {msg}\n")
                 model.meta["bw_verdict"] = bverdict
     else:
         raise ValueError(f"unknown inversion_nn_direct method {method!r} "

@@ -6,6 +6,12 @@
 (also: the debug UI's Ground truth → "Save as ground-truth roll…", which calls
 save_gt_roll on its own session). docs/adding_a_gt_roll.md.
 
+A saved session re-opened in the debug UI (the calibration manager's Ground
+truth tab) has Ground truth → "Save as new ground-truth session…" instead:
+save_gt_session_as writes what the window shows as a new session of the same
+roll, and restore_session puts the opened one back as snapshot_session saw it
+when the window opened.
+
 UNTOUCHED = APPROVED: the session records what you reviewed in it
 (gt_session.json, default film base + crops + look). For a reviewed kind, a
 frame you didn't touch counts as correct as the UI showed it — its stored auto
@@ -122,6 +128,27 @@ def plan_save(session_dir, roll_id, session_name, reviewed=None, film_base_only=
             "reviewed": sorted(kinds)}
 
 
+def _write_session(src, sess, stems, reviewed, edited, origin):
+    """Create the session folder `sess`: every frame's settings + marking copied
+    from `src` (an empty marking for an untouched frame) + gt_session.json."""
+    sess.mkdir(parents=True)
+    for stem in stems:
+        shutil.copy2(src / f"{stem}{DBG}", sess / f"{stem}{DBG}")
+        ann = src / f"{stem}{ANN}"
+        if ann.is_file():
+            shutil.copy2(ann, sess / ann.name)
+        else:      # untouched: an empty marking, so every frame shows up
+            (sess / ann.name).write_text(json.dumps({"stem": stem}, indent=2) + "\n")
+    (sess / MANIFEST).write_text(json.dumps({
+        "reviewed": sorted(reviewed),
+        "meaning": "for each reviewed kind, a frame without an edit is approved "
+                   "as the UI showed it (its stored auto result is the ground "
+                   "truth)",
+        "saved": datetime.now().isoformat(timespec="seconds"),
+        "frames": len(stems), "edited": edited,
+        "from": origin}, indent=2) + "\n")
+
+
 def save_gt_roll(session_dir, roll_id, session_name, reviewed=None,
                  film_base_only=False, stems=None, rolls_dir=None, log=print):
     """Do it (plan_save first). Returns a summary dict."""
@@ -147,22 +174,8 @@ def save_gt_roll(session_dir, roll_id, session_name, reviewed=None,
         merged.update({k: v for k, v in new.items() if k in plan["tifs"]})
         if merged:
             (roll / name).write_text("\n".join(merged.values()) + "\n", encoding="utf-8")
-    sess.mkdir(parents=True)
-    for stem in plan["stems"]:
-        shutil.copy2(src / f"{stem}{DBG}", sess / f"{stem}{DBG}")
-        ann = src / f"{stem}{ANN}"
-        if ann.is_file():
-            shutil.copy2(ann, sess / ann.name)
-        else:      # untouched: an empty marking, so every frame shows up
-            (sess / ann.name).write_text(json.dumps({"stem": stem}, indent=2) + "\n")
-    (sess / MANIFEST).write_text(json.dumps({
-        "reviewed": plan["reviewed"],
-        "meaning": "for each reviewed kind, a frame without an edit is approved "
-                   "as the UI showed it (its stored auto result is the ground "
-                   "truth)",
-        "saved": datetime.now().isoformat(timespec="seconds"),
-        "frames": len(plan["stems"]), "edited": len(plan["edited"]),
-        "from": str(src)}, indent=2) + "\n")
+    _write_session(src, sess, plan["stems"], plan["reviewed"],
+                   len(plan["edited"]), str(src))
     out = {"roll": str(roll), "session": str(sess), "frames": len(plan["tifs"]),
            "shown": len(plan["stems"]), "edited": len(plan["edited"]),
            "reviewed": plan["reviewed"], "tifs_linked": linked,
@@ -173,6 +186,105 @@ def save_gt_roll(session_dir, roll_id, session_name, reviewed=None,
         f"{len(plan['stems']) - len(plan['edited'])} untouched = approved for "
         f"{', '.join(plan['reviewed'])}")
     return out
+
+
+# -- a saved session re-opened in the debug UI (the manager's Ground truth tab) ----
+def gt_session_roll(session_dir, rolls_dir=None):
+    """(roll folder, session name) when `session_dir` is a saved ground-truth
+    session — it holds gt_session.json, or sits at <rolls>/<roll>/<session>/
+    (a legacy one) — else None."""
+    d = Path(session_dir).resolve()
+    if (d / MANIFEST).is_file():
+        return d.parent, d.name
+    try:
+        rel = d.relative_to(Path(rolls_dir or ROLLS_DIR).resolve()).parts
+    except ValueError:
+        return None
+    return (d.parent, d.name) if len(rel) == 2 else None
+
+
+def session_reviewed(session_dir):
+    """What a saved session declares reviewed (gt_session.json), or None for a
+    legacy session / an unreadable manifest."""
+    try:
+        man = json.loads((Path(session_dir) / MANIFEST).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    rev = man.get("reviewed") if isinstance(man, dict) else None
+    return [k for k in rev if k in REVIEW_KINDS] if isinstance(rev, list) else None
+
+
+def _has_edits(path):
+    """A marking file that holds an actual edit (not just `{"stem": …}` or the
+    UI's empty containers)."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return any(v for k, v in data.items() if k != "stem") if isinstance(data, dict) else False
+
+
+def save_gt_session_as(session_dir, session_name, reviewed=None, stems=None,
+                       log=print):
+    """Save an opened ground-truth session, as it is on disk NOW, as a NEW session
+    of the same roll (<roll>/<session_name>/): every frame's settings + marking
+    and a fresh gt_session.json. The roll folder already holds the TIFFs + EXIF.
+    The source session is not touched here (the debug UI puts it back with
+    restore_session). Returns a summary dict."""
+    src = Path(session_dir)
+    got = gt_session_roll(src)
+    if got is None:
+        raise ValueError(f"{src} is not a saved ground-truth session")
+    roll, old = got
+    if not session_name or not NAME_RE.fullmatch(session_name):
+        raise ValueError(f"session folder name {session_name!r}: use letters, "
+                         "digits, _ . - only")
+    kinds = _reviewed(reviewed, False)
+    sess = roll / session_name
+    if sess.exists():
+        raise ValueError(f"{sess} exists already — pick another session name")
+    shown = sorted(p.name[:-len(DBG)] for p in src.glob(f"*{DBG}"))
+    if stems is not None:
+        shown = [s for s in shown if s in set(stems)]
+    if not shown:
+        raise ValueError(f"no *{DBG} in {src}")
+    edited = [s for s in shown if _has_edits(src / f"{s}{ANN}")]
+    _write_session(src, sess, shown, kinds, len(edited), f"{roll.name}/{old}")
+    log(f"Saved {roll.name}/{sess.name} from {old}: {len(shown)} frame(s), "
+        f"{len(edited)} edited, {len(shown) - len(edited)} untouched = approved "
+        f"for {', '.join(sorted(kinds))}")
+    return {"roll": str(roll), "session": str(sess), "from": old,
+            "frames": len(shown), "edited": len(edited), "reviewed": sorted(kinds)}
+
+
+def _is_session_file(name):
+    return name.endswith(ANN) or name.endswith(DBG) or name == MANIFEST
+
+
+def snapshot_session(session_dir):
+    """{file name: bytes} of a session folder's settings, markings and manifest,
+    to put the folder back later with restore_session."""
+    return {p.name: p.read_bytes() for p in Path(session_dir).iterdir()
+            if p.is_file() and _is_session_file(p.name)}
+
+
+def restore_session(session_dir, snap):
+    """Put a session folder's settings, markings and manifest back as
+    snapshot_session saw them: rewrite the changed files, delete the ones made
+    since. Other files (debug_report.txt) are left alone. Returns how many files
+    changed."""
+    d = Path(session_dir)
+    changed = 0
+    for p in list(d.iterdir()):
+        if p.is_file() and _is_session_file(p.name) and p.name not in snap:
+            p.unlink()
+            changed += 1
+    for name, data in snap.items():
+        p = d / name
+        if not p.is_file() or p.read_bytes() != data:
+            p.write_bytes(data)
+            changed += 1
+    return changed
 
 
 def check_text(roll_id):

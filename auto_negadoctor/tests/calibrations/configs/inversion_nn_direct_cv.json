@@ -1,12 +1,12 @@
 {
   "kind": "inversion_nn_direct",
   "rolls": [],
-  "comment": "Direct NN inversion (the swept default regime: linear, anchored tone, gray-world wb, 5 members): leave-one-roll-out verdict vs the active preset's own direct model (its recorded held-out results on the rolls it trained on) + the final model trained on all rolls. Base = the active preset chain_05Dec2026b (was default_nn_base_nn_crop_and_inversion, deleted with the analytical inversion 2026-12-05).",
+  "comment": "Direct NN inversion (the swept default regime: linear, anchored tone, gray-world wb, 5 members): leave-one-roll-out verdict vs the active preset's own direct model (its recorded held-out results on the rolls it trained on) + the final model trained on all rolls. Base = the active preset chain_06Dec2026 (was default_nn_base_nn_crop_and_inversion, deleted with the analytical inversion 2026-12-05).",
   "fit": {
     "method": "train",
     "cross_validate": true,
     "cv_final_fit": true,
-    "base_preset": "chain_05Dec2026b",
+    "base_preset": "chain_06Dec2026",
     "epochs": 60,
     "ensemble": 5,
     "hidden": "",
