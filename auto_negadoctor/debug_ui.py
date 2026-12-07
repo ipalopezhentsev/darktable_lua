@@ -1389,6 +1389,10 @@ class NegadoctorDebugUI(DebugUIBase):
             # No corrections: render the analysis params live so the
             # preview is ALWAYS a fresh algorithmic inversion.
             params = img_dict.get("params")
+        if params and not self.compare_default and not self._is_bw(img_dict):
+            # the shadows wheel follows the offset this render USES (the wheel
+            # edits the corrected look, so not while X shows the default one)
+            self._orient_shadows_wheel(params.get("offset"))
         lin = self._neg_lin(img_dict) if params else None
         if lin is None or not params:
             # nothing to render honestly (no source negative / no params) —
@@ -3617,20 +3621,30 @@ class NegadoctorDebugUI(DebugUIBase):
         if bw:
             return
         params = img_dict.get("params") or {}
-        # wb_low only acts via offset_c = wb_high*offset*wb_low, so a POSITIVE
-        # offset inverts the shadows wheel's image cast — flip the wheel mapping
-        # so dragging toward a hue still moves the shadows toward it. wb_high is
-        # unaffected (it also drives the main gain term), so highlights never flip.
         # Use the EFFECTIVE offset (a print override wins): the user can edit
         # offset to either sign in the UI, and the wheel must track its sign.
-        offset = float(self._effective_print_value("offset") or 0.0)
+        # (_apply_live_render re-orients from the offset it actually renders.)
+        self._orient_shadows_wheel(self._effective_print_value("offset"))
         for name, wheel in self.wheels.items():
-            wheel.set_invert(WB_NAME_KIND[name] == "low" and offset > 0.0)
             wb = self._effective_wb(img_dict, name)
             wheel.set_wb(wb)
             wheel.set_auto(params.get(WB_NAME_PARAM[name]))   # fixed auto pin
             self._update_wheel_readout(name, wb)
             self._fill_wb_sliders(name, wb)
+
+    def _orient_shadows_wheel(self, offset):
+        """wb_low only acts via offset_c = wb_high*offset*wb_low, so a POSITIVE
+        offset inverts the shadows wheel's image cast — flip the wheel mapping so
+        dragging toward a hue still moves the shadows toward it. wb_high is
+        unaffected (it also drives the main gain term), so highlights never flip.
+        Called with the effective offset (_sync_wheels) AND with the offset the
+        live render actually uses (_apply_live_render): a reset bias (C) or a
+        crop / film-base edit that re-runs the NN moves the rendered offset
+        without going through the offset controls, and a stale flag then turns
+        the shadows the opposite way (user-reported 2026-12-07)."""
+        for name, wheel in (getattr(self, "wheels", None) or {}).items():
+            wheel.set_invert(WB_NAME_KIND[name] == "low"
+                             and float(offset or 0.0) > 0.0)
 
     def _update_wheel_readout(self, name, wb=None):
         if not getattr(self, "wheel_readouts", None):
@@ -5037,6 +5051,10 @@ class NegadoctorDebugUI(DebugUIBase):
         if self.selected_patch in store:
             del store[self.selected_patch]
             self._auto_save(stem)
+            if self.selected_patch == "offset":
+                # back to the auto offset, possibly of the other sign: re-orient
+                # the shadows wheel now, like every other offset edit does
+                self._sync_wheels()
             self._redraw_markers()
             self._update_count_label()
             self._populate_items_list()      # repositions/updates inline slider

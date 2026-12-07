@@ -790,7 +790,16 @@ auto `params.offset`), and editing offset across zero re-syncs the wheel live
 (`_adjust_print_param` + `_apply_print_value` call `_sync_wheels` for `offset`).
 Originally the flag was read from `params.offset` only and never re-synced on
 edit, so a user-set NEGATIVE offset left the wheel stuck inverted (user-reported,
-2026-06-22). Guarded by `smoke_debug_ui` step `offset_flips_shadows_wheel`. Corrections auto-save to
+2026-06-22). **Second hole (user-reported 2026-12-07, roll 2506-1):** RESETTING a
+negative bias override (C / the slider's reset button) back to the positive auto
+bias did not re-sync, so the wheel stayed un-flipped — dragging to blue turned
+the shadows yellow, only on frames whose bias had crossed zero. Now
+`_orient_shadows_wheel(offset)` is the one place that sets the flag: `_sync_wheels`
+calls it with the effective offset, `_clear_correction` re-syncs on an offset
+reset, and `_apply_live_render` re-orients from the offset it actually RENDERS
+(a crop / film-base edit re-runs the direct NN, which can move the offset with no
+offset edit; skipped while X shows the default). Guarded by `smoke_debug_ui`
+step `offset_flips_shadows_wheel` (edit, reset, live-render paths). Corrections auto-save to
 `{stem}_annotations.json`; closing writes `debug_report.txt` (patch size
 changes + print overrides + wb wheel overrides included) for tuning.
 

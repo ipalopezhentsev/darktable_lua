@@ -296,7 +296,35 @@ def main():
             # the slider/scroll path must re-sync too (crossing zero)
             app._apply_print_value("offset", 0.01)
             assert sw.invert, "slider edit to positive offset did not flip wheel"
-            del ann["print_overrides"]["offset"]
+            # RESET (key C / the slider's reset button) back to an auto offset of
+            # the other sign re-orients it too (user-reported 2026-12-07: a
+            # negative bias override reset to a positive auto bias left the
+            # wheel un-flipped — dragging to blue turned the shadows yellow)
+            p = img["params"]
+            auto_off = p["offset"]
+            try:
+                p["offset"] = 0.01                       # positive auto bias
+                app._apply_print_value("offset", -0.01)  # negative override
+                assert not sw.invert
+                app._select_patch("offset")
+                app._clear_correction()
+                assert "offset" not in ann["print_overrides"]
+                assert sw.invert, "reset to a positive bias did not flip wheel"
+                # the live render re-orients from the offset it RENDERS (a crop /
+                # film-base edit re-runs the NN, moving it without an offset
+                # edit): plant the wrong orientation, render, compare
+                app.compare_default = False
+                app.view_negative = False
+                rendered = (app._corrected_params(img) or p)["offset"]
+                sw.set_invert(not rendered > 0.0)
+                app._apply_live_render()
+                assert sw.invert == (rendered > 0.0) and not hw.invert, \
+                    "live render did not follow the rendered offset's sign"
+            finally:
+                p["offset"] = auto_off
+                ann["print_overrides"].pop("offset", None)
+                app.reset_selection()                    # closes the slider row
+                app._populate_items_list()
             app._sync_wheels()
         step("offset_flips_shadows_wheel", offset_flips_shadows_wheel)
 
