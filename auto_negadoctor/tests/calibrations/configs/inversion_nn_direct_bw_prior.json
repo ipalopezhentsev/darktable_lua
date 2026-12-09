@@ -5,7 +5,7 @@
   "fit": {
     "method": "bw_prior",
     "cross_validate": true,
-    "base_preset": "chain_06Dec2026",
-    "model": "nn_direct_06Dec2026"
+    "base_preset": "chain_09Dec2026",
+    "model": "nn_direct_09Dec2026"
   }
 }

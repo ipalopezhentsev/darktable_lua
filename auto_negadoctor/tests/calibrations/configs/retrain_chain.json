@@ -8,6 +8,7 @@
     "start_at": "vignette",
     "stop_after": "inversion",
     "activate": 0,
+    "adopt_all": 0,
     "vignette_config": "vignette_default",
     "film_base_config": "film_base_nn_cv",
     "crop_config": "crop_nn_cv_nn_base",

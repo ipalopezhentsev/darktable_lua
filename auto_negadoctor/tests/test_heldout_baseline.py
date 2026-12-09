@@ -152,8 +152,11 @@ def test_gt_digest():
     import convert_legacy_gt as clg
     fp = {"crops": {"F1": [0.1, 0.1, 0.9, 0.9]}, "look": {"F1": {"gamma": 5.0}},
           "base": {"F1": "abc"}, "film_base": {"stem": "F1", "rgb": [1, 0.5, 0.3]}}
-    old = clg.fingerprint
+    old, old_pic = clg.fingerprint, hb._picture_part
     clg.fingerprint = lambda fixtures: fixtures
+    # the direct inversion's picture: here the "look" stands for it
+    hb._picture_part = lambda fx: {"crops": fx["crops"],
+                                   "picture": fx.get("picture", fx["look"])}
     try:
         d0 = {k: hb.gt_digest(fp, k) for k in hb.GT_PARTS}
         look = dict(fp, look={"F1": {"gamma": 5.2}})
@@ -174,8 +177,29 @@ def test_gt_digest():
         check("gt_digests skips a roll without ground-truth files",
               set(hb.gt_digests([{"id": "A", "fixtures": fp}, {"id": "B"}],
                                 "crop_nn")) == {"A"})
+        # 2026-12-09: the direct inversion's digest is of the PICTURE ("2:…")
+        d = d0["nn_direct"]
+        check("the direct inversion's digest is the picture's ('2:'), the older "
+              "formula's kept as .legacy; the others unchanged",
+              d.startswith("2:") and d.legacy and not d.legacy.startswith("2:")
+              and not d0["crop_nn"].startswith("2:")
+              and getattr(d0["crop_nn"], "legacy", None) is None, (d, d.legacy))
+        moved = dict(fp, look={"F1": {"gamma": 5.2}}, picture=fp["look"])
+        m = hb.gt_digest(moved, "nn_direct")
+        check("other edits, the same picture (a session moved onto another "
+              "preset): the same digest, only the older formula's moves",
+              m == d and m.legacy != d.legacy)
+        check("a record by the older formula is compared by it",
+              hb.stale_reason({"gt_digest": d.legacy}, "A", d) is None
+              and hb.stale_reason({"gt_digest": d.legacy}, "A", m) is not None)
+        check("a record by the picture formula is compared by it",
+              hb.stale_reason({"gt_digest": str(d)}, "A", m) is None
+              and hb.stale_reason({"gt_digest": str(d)}, "A",
+                                  hb.gt_digest(look, "nn_direct")) is not None)
+        check("…and it is stored as a plain string",
+              json.loads(json.dumps({"gt_digest": d}))["gt_digest"] == str(d))
     finally:
-        clg.fingerprint = old
+        clg.fingerprint, hb._picture_part = old, old_pic
     model = types.SimpleNamespace(meta={"heldout_gt_digests": {"A": "d1"}})
     check("same digest in the record -> usable",
           hb.stale_reason({"gt_digest": "d1"}, "A", "d1") is None)
@@ -290,6 +314,48 @@ def test_carried_bw_prior():
             ndt.nn_direct_dataset._base_cfg, ndt.nd.get_model = old_cfg, old_get
 
 
+def test_bw_prior_always():
+    print("bw_prior_always: a losing B&W prior is still written (from-scratch retrain):")
+    import numpy as np
+    import nn_direct_train as ndt
+    names = ("score_frames", "fit_prior_bw", "predict_bw", "prior_model",
+             "_heldout_baselines", "_hb")
+    saved = {k: getattr(ndt, k) for k in names}
+    data = types.SimpleNamespace(n=4, feats=np.zeros((4, 3)), roll_ids=["A", "B"],
+                                 rolls=["A", "A", "B", "B"], base=[None] * 4)
+    prior = {"D_max": 0.6, "offset": 0.01, "gamma": 1.5, "soft_clip": 0.75,
+             "tone_lo": 0.1, "tone_hi": 0.9}
+    out = {}
+    try:
+        # the baseline (data.base: None) scores 0.01, the B&W prior 0.05: it loses
+        ndt.score_frames = lambda d, idx, ps, clip: [
+            {"total": 0.01 if p is None else 0.05, "clip": 0.0, "over_clip": False}
+            for p in ps]
+        ndt.fit_prior_bw = lambda d, idx, modes: dict(prior)
+        ndt.predict_bw = lambda m, d, idx: ["P"] * len(idx)
+        ndt.prior_model = lambda *a, **k: None
+        ndt._heldout_baselines = lambda *a, **k: []
+        ndt._hb = lambda: types.SimpleNamespace(note_lines=lambda s: [],
+                                                stale_lines=lambda f: [])
+        for always in (False, True):
+            md = []
+            res = ndt.bw_section(data, {"bw_prior_always": always, "base_preset": "x"},
+                                 None, 0.003, True, lambda m: None, md)
+            out[always] = (res, "".join(md))
+    finally:
+        for k, v in saved.items():
+            setattr(ndt, k, v)
+    (p0, _r0, v0, _e0), md0 = out[False]
+    (p1, _r1, v1, e1), md1 = out[True]
+    check("the B&W verdict loses either way",
+          v0["adopt"] is False and v1["adopt"] is False, (v0, v1))
+    check("default: not written (the base model's prior gets carried instead)",
+          p0 is None and "NOT written" in md0)
+    check("bw_prior_always: the fresh prior is written, and the report says so",
+          p1 == prior and e1["written_despite_verdict"]
+          and "DESPITE the lost verdict" in md1, md1[-200:])
+
+
 def main():
     test_recorded()
     test_crop_substitution()
@@ -297,6 +363,7 @@ def main():
     test_gt_digest()
     test_crop_stale_gt()
     test_carried_bw_prior()
+    test_bw_prior_always()
     print()
     if FAILURES:
         print(f"FAILED ({len(FAILURES)}): {', '.join(FAILURES)}")

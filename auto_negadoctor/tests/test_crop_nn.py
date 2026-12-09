@@ -132,6 +132,31 @@ def test_numpy_matches_torch():
     check("nothing leaks past a profile's end", float(pt[3, lens[3]:].sum()) < 1e-6)
 
 
+def test_column_stats_match_numpy():
+    print("standardizer stats, a few columns at a time == one numpy call:")
+    try:
+        import crop_nn_net
+    except ImportError:
+        print("  [SKIP] torch not installed (uv sync --group nn)")
+        return
+    rng = np.random.default_rng(7)
+    # like the trainer's X / M: float32, many items, a channel count that isn't
+    # a multiple of the block; `flat` = what build_model reduced before
+    X = (rng.lognormal(0, 1.5, (900, crop_nn.N_INPUT, 300)) - 2).astype(np.float32)
+    M = rng.random((900, 300)) < 0.8
+    mu, sd = crop_nn_net._column_stats(X, M)
+    flat = np.transpose(X, (0, 2, 1))[M]
+    mu0 = flat.mean(axis=0, dtype=np.float64)
+    sd0 = flat.std(axis=0, dtype=np.float64)
+    check("float64 mean / std bit-equal to the one-shot call",
+          np.array_equal(mu, mu0) and np.array_equal(sd, sd0),
+          f"max |dmu| {np.abs(mu - mu0).max():.2e}, |dsd| {np.abs(sd - sd0).max():.2e}")
+    check("and the float32 standardizer the model stores",
+          np.array_equal(mu.astype(np.float32), mu0.astype(np.float32))
+          and np.array_equal((sd + 1e-3).astype(np.float32),
+                             (sd0 + 1e-3).astype(np.float32)))
+
+
 def test_resolution_invariance():
     print("profiles + decided margins don't depend on the export size:")
     margins = (0.03, 0.025, 0.035, 0.02)
@@ -449,6 +474,66 @@ def test_end_to_end(tmp):
         rc.CALIB_DIR, crop_nn.CALIB_DIR = o_dir, o_calib
 
 
+def test_mono_cv_holds_out_bw_only():
+    """2026-12-09 (user: "Shouldn't it apply just to bw rolls?"): a MONO model only
+    crops B&W rolls and is judged on them, so its cross-validation holds out only
+    the B&W rolls — the colour rolls still train every fold (in grey)."""
+    print("crop_nn mono cross-validation: only the B&W rolls are held out:")
+    try:
+        import torch  # noqa: F401
+    except ImportError:
+        print("  [SKIP] torch not installed (uv sync --group nn)")
+        return
+    import crop_nn_dataset
+    import crop_nn_train
+    ds = {}
+    for r, rid in enumerate(("C1", "B1", "C2")):
+        frames = []
+        for k in range(4):
+            rng = np.random.default_rng(100 * r + k)
+            margins = tuple(rng.uniform(0.02, 0.05, 4))
+            lin, gt = synth_frame(240, 360, margins, seed=100 * r + k)
+            prof, canon = crop_nn.edge_profiles(lin, BASE, mono=True)
+            h, w = lin.shape[:2]
+            x, y = gt[0], gt[1]
+            frames.append({"stem": f"F{k}", "views": [[p.astype(np.float16) for p in prof]],
+                           "canon": list(canon), "dims": [h, w],
+                           "gt_rect": [x, y, 1 - x - gt[2], 1 - y - gt[3]],
+                           "gt_margins": gt, "baseline": [int(round((g + 0.01) * d))
+                                                          for g, d in zip(gt, (w, h, w, h))]})
+        ds[rid] = {"roll": rid, "preset": "synthetic", "bw": rid.startswith("B"),
+                   "frames": frames}
+    seen, logs = [], []
+    o_load = crop_nn_dataset.load_roll
+
+    def load(roll, preset, jv=2, log=print, rebuild=False, mono=False):
+        seen.append(mono)
+        return ds[roll["id"]]
+
+    crop_nn_dataset.load_roll = load
+    try:
+        res = crop_nn_train.train(
+            [{"id": r} for r in ds], {"fit": {
+                "method": "train", "cross_validate": True, "cv_final_fit": False,
+                "mono": 1, "epochs": 20, "batch_edges": 16, "channels": 8,
+                "dilations": "1,2", "ensemble": 1, "jitter_views": 0,
+                "device": "cpu", "tolerances": {"containment_weight": 5.0}}},
+            log=logs.append)
+    finally:
+        crop_nn_dataset.load_roll = o_load
+    folds = res["crop_nn"]["folds"]
+    check("mono data loaded for every roll (the colour ones in grey)",
+          seen == [True, True, True], seen)
+    check("only the B&W roll is held out", [f["roll"] for f in folds] == ["B1"],
+          [f["roll"] for f in folds])
+    check("…its fold trained on both colour rolls",
+          any("hold out B1 (4 frames), train on 8" in m for m in logs),
+          [m for m in logs if "hold out" in m])
+    check("the out-of-fold records + the verdict are the B&W roll's",
+          {r["roll"] for r in res["per_frame"]} == {"B1"}
+          and res["verdict"]["judged_rolls"] == ["B1"], res["verdict"])
+
+
 def _manager_adopt(session, tmp):
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6 import QtWidgets
@@ -514,6 +599,7 @@ def _manager_adopt(session, tmp):
 def main():
     sys.stdout.reconfigure(errors="replace")
     test_numpy_matches_torch()
+    test_column_stats_match_numpy()
     test_resolution_invariance()
     test_decide()
     test_schema_field()
@@ -521,6 +607,7 @@ def main():
         test_model_io(tmp)
         test_content_crop(tmp)
         test_end_to_end(tmp)
+    test_mono_cv_holds_out_bw_only()
     print()
     if FAILURES:
         print(f"FAILED ({len(FAILURES)}): {', '.join(FAILURES)}")

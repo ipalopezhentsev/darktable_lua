@@ -10,6 +10,7 @@ Usage: uv run python auto_negadoctor/tests/smoke_debug_ui.py
        (or pass an existing session dir as the only argument)
 """
 
+import atexit
 import copy
 import json
 import os
@@ -58,6 +59,9 @@ def build_session(bw=False):
         print("SMOKE SKIP: no test images")
         sys.exit(0)
     session = Path(tempfile.mkdtemp(prefix="nega_smoke_"))
+    # also gone when the run dies on an exception / sys.exit (each is ~90 MB;
+    # a killed run still leaves its folder behind)
+    atexit.register(shutil.rmtree, session, ignore_errors=True)
     paths = []
     for img in images:
         dst = session / img.name
@@ -79,8 +83,8 @@ def ev(x=0, y=0, shift=False, ctrl=False, delta=0, width=0, height=0):
 class FakeKey:
     """Minimal QKeyEvent stand-in for driving _dispatch_key directly."""
 
-    def __init__(self, ch, ctrl=False):
-        self._vk = ord(ch.upper())
+    def __init__(self, ch, ctrl=False, vk=None):
+        self._vk = ord(ch.upper()) if vk is None else vk
         self._ctrl = ctrl
 
     def modifiers(self):
@@ -93,9 +97,26 @@ class FakeKey:
         return self._vk
 
 
+# The orientation_state.txt the Lua side writes with the export: the first
+# frame as darktable shows it = as exported, the second turned 90° clockwise in
+# darktable (the user's FLIP_Y preset, then a turn), the third unknown.
+SMOKE_TURNED = 4          # orientation.compose(1, orientation.CW)
+
+
+def write_orientation_state(session):
+    stems = sorted(p.name[:-len("_debug_nega.json")]
+                   for p in Path(session).glob("*_debug_nega.json"))
+    lines = [f"{stems[0]}|base=1|now=1"]
+    if len(stems) > 1:
+        lines.append(f"{stems[1]}|base=1|now={SMOKE_TURNED}")
+    (Path(session) / "orientation_state.txt").write_text("\n".join(lines) + "\n")
+    return stems
+
+
 def main():
     session = Path(sys.argv[1]) if len(sys.argv) > 1 else build_session()
     cleanup = len(sys.argv) <= 1
+    oriented = write_orientation_state(session) if cleanup else None
 
     from common.debug_ui_base import ensure_app
     qapp = ensure_app()
@@ -172,32 +193,47 @@ def main():
             step("click_base", lambda: (app._on_left_press(ev(cx, cy)),
                                         app._on_left_release(ev(cx, cy))))
 
-        # Ctrl+Click relocate the highlights patch to image center
+        # Ctrl+Click relocates the film-base patch to image center
         def relocate():
-            app._select_patch("highlights")
+            app._select_patch("film_base")
             ccx, ccy = to_canvas(img["width"] // 2, img["height"] // 2)
             app._on_left_press(ev(ccx, ccy, ctrl=True))
             app._on_left_release(ev(ccx, ccy, ctrl=True))
-            assert "highlights" in app.annotations[stem]["patch_corrections"], \
-                "no highlights correction recorded"
+            assert "film_base" in app.annotations[stem]["patch_corrections"], \
+                "no film-base correction recorded"
         step("ctrl_click_relocate", relocate)
 
-        # Scroll-RESIZE the corrected patch (center kept, size persisted)
+        # Scroll-RESIZE the corrected patch (all sides, size persisted)
         def resize():
-            before = list(app.annotations[stem]["patch_corrections"]["highlights"])
+            before = list(app.annotations[stem]["patch_corrections"]["film_base"])
             app._on_mousewheel(ev(100, 100, delta=120))
             app._on_mousewheel(ev(100, 100, delta=120))
-            after = app.annotations[stem]["patch_corrections"]["highlights"]
-            assert after[2] == before[2] + 4 and after[3] == before[3] + 4, \
+            after = app.annotations[stem]["patch_corrections"]["film_base"]
+            assert after[2] == before[2] + 8 and after[3] == before[3] + 8, \
                 f"scroll resize wrong: {before} -> {after}"
             app._on_mousewheel(ev(100, 100, delta=-120, shift=True))  # Shift
-            after2 = app.annotations[stem]["patch_corrections"]["highlights"]
-            assert after2[2] == after[2] - 10, f"shift resize wrong: {after2}"
+            after2 = app.annotations[stem]["patch_corrections"]["film_base"]
+            assert after2[2] == after[2] - 20, f"shift resize wrong: {after2}"
+            app._clear_correction()           # the next step seeds from detected
+            assert "film_base" not in app.annotations[stem]["patch_corrections"]
         step("scroll_resize", resize)
 
-        # Resize a DETECTED patch (no prior correction): seeds one. Uses the
-        # film-base patch (highlights already has a correction from above). The
-        # film base grows on ALL sides (keeping its rectangle), not square-style.
+        # The highlights patch was removed (2026-12-08): one left in an older
+        # annotation file is ignored on load
+        def old_highlights_patch_ignored():
+            data = app.serialize_annotations(stem)
+            data["patch_corrections"]["highlights"] = {"corrected": [0.4, 0.4, 0.05, 0.05]}
+            data["patch_notes"]["highlights"] = "old"
+            keep = copy.deepcopy(app.annotations[stem])
+            app.deserialize_annotations(img, data)
+            ann = app.annotations[stem]
+            assert "highlights" not in ann["patch_corrections"], ann
+            assert "highlights" not in ann["patch_notes"], ann
+            app.annotations[stem] = keep
+        step("old_highlights_patch_ignored", old_highlights_patch_ignored)
+
+        # Resize a DETECTED patch (no prior correction): seeds one. The film
+        # base grows on ALL sides (keeping its rectangle), not square-style.
         def resize_detected():
             det = app._detected_rect(img, "film_base")
             if det is None:
@@ -882,14 +918,14 @@ def main():
             assert app.preset_combo.isEnabled()
         step("review_toggle", review_toggle)
 
-        # Live wb feedback for the corrected patch
-        def live_wb():
-            corr = app.annotations[stem]["patch_corrections"]["highlights"]
+        # Negative-space colour under the corrected film-base rect
+        def corrected_rect_rgb():
+            corr = app.annotations[stem]["patch_corrections"].get("film_base")
+            if not corr:
+                return
             rgb = app._neg_rgb_at(img, corr)
             assert rgb and len(rgb) == 3, "no negative-space RGB for corrected rect"
-            wb = app._wb_for_patch(img, "highlights", rgb)
-            assert wb and len(wb) == 3, "no live wb computed"
-        step("live_wb", live_wb)
+        step("corrected_rect_rgb", corrected_rect_rgb)
 
         # Global film-base override: take the roll-wide base from the current
         # frame; every other frame's Dmin is transferred via the exposure-factor
@@ -929,10 +965,10 @@ def main():
 
         # Note on the selected patch
         def note():
-            app._select_patch("highlights")
+            app._select_patch("film_base")
             app.set_selected_note("smoke note")
             app._auto_save(stem)
-            assert app.annotations[stem]["patch_notes"].get("highlights") == "smoke note"
+            assert app.annotations[stem]["patch_notes"].get("film_base") == "smoke note"
         step("note", note)
 
         # Copy params (Ctrl+C) from this frame, paste (Ctrl+V) onto another.
@@ -988,6 +1024,65 @@ def main():
             sann["crop_correction"] = saved_sc
             tann["crop_correction"] = saved_tc
         step("copy_paste_params", copy_paste_params)
+
+        # Adjust -> Reset look (this frame / ALL frames): every print + wheel
+        # edit goes (as C on each), crop + film base + notes stay, and Z brings
+        # the look back. Restores everything afterwards.
+        def reset_look():
+            if len(app.images) < 2:
+                return
+            stems = [im["stem"] for im in app.images[:2]]
+            saved = {s: {k: copy.deepcopy(app.annotations[s].get(k))
+                         for k in dbg.SNAPSHOT_FIELDS} for s in stems}
+            saved_snaps = {s: app.snapshots.get(s) for s in stems}
+            cur = app.images[app.current_idx]["stem"]
+            other = next(s for s in stems if s != cur)
+            for s in stems:
+                a = app.annotations[s]
+                a["print_overrides"]["gamma"] = 4.4
+                a["print_overrides"]["black"] = 0.12
+                a["wb_overrides"]["highlights"] = [1.2, 1.1, 1.0]
+                a["patch_notes"]["gamma"] = "keep me"
+            app.annotations[cur]["crop_correction"] = [12, 11, 60, 44]
+            app._reset_look()
+            a = app.annotations[cur]
+            assert not a["print_overrides"] and not a["wb_overrides"], \
+                "reset look left an edit on this frame"
+            assert a["crop_correction"] == [12, 11, 60, 44], "reset look dropped the crop"
+            assert a["patch_notes"].get("gamma") == "keep me", "reset look dropped a note"
+            assert app.annotations[other]["print_overrides"], \
+                "'this frame' reset touched another frame"
+            on_disk = json.loads((Path(app.session_dir)
+                                  / f"{cur}_annotations.json").read_text())
+            assert not on_disk.get("print_overrides") and not on_disk.get("wb_overrides"), \
+                "the reset was not saved"
+            app._restore_snapshot()                     # Z: the look is back
+            assert app.annotations[cur]["print_overrides"].get("gamma") == 4.4, \
+                "Z did not bring the reset look back"
+            asked = []
+            app._confirm_reset_look = lambda n: asked.append(n) or False
+            app._reset_look(all_frames=True)             # declined: nothing changes
+            assert asked and all(app.annotations[s]["print_overrides"] for s in stems), \
+                "a declined 'all frames' reset changed something"
+            app._confirm_reset_look = lambda n: True
+            app._reset_look(all_frames=True)
+            assert all(not app.annotations[s]["print_overrides"]
+                       and not app.annotations[s]["wb_overrides"] for s in stems), \
+                "'all frames' reset left an edit"
+            assert app.annotations[cur]["crop_correction"] == [12, 11, 60, 44], \
+                "'all frames' reset dropped a crop"
+            del app._confirm_reset_look
+            for s in stems:
+                for k, v in saved[s].items():
+                    app.annotations[s][k] = v
+                if saved_snaps[s] is None:
+                    app.snapshots.pop(s, None)
+                else:
+                    app.snapshots[s] = saved_snaps[s]
+                app._auto_save(s)
+            app._sync_wheels()
+            app._populate_items_list()
+        step("reset_look", reset_look)
 
         # Ctrl+C must COPY (not clear) regardless of keyboard layout. The
         # physical-key dispatcher fires by key POSITION (keycode), so a non-Latin
@@ -1059,7 +1154,7 @@ def main():
         step("view_negative", lambda: app._toggle_view())
         step("view_inverted", lambda: app._toggle_view())
 
-        # Clear correction for film_base, keep the highlights correction
+        # Clear the film-base correction
         def clear():
             app._select_patch("film_base")
             ccx, ccy = to_canvas(img["width"] // 3, img["height"] // 3)
@@ -1335,6 +1430,79 @@ def main():
             assert not (app.images[0].get("film_base") or {}).get("base_override")
         step("global_base_reanalyze", global_base_reanalyze)
 
+        # a film-base correction that reaches the close (the report lists it)
+        def keep_a_base_patch():
+            app.annotations[stem]["patch_corrections"]["film_base"] = [10, 10, 40, 20]
+            app._auto_save(stem)
+        step("keep_a_base_patch", keep_a_base_patch)
+
+        # Orientation: darktable's turn is shown, Ctrl+] / Ctrl+[ turn the frame
+        # (the view, thumbnail, pipette and every rect go through the turn; the
+        # annotations stay in the export's frame), the apply output carries the
+        # flip + the crop in its frame. Left turned for the close (verified in
+        # verify_applied_results / verify_outputs).
+        def orientation():
+            from common import orientation as ori
+            if not oriented:
+                return
+            app._load_image_by_idx(0)
+            assert app.images[0]["stem"] == oriented[0], "frames not in stem order"
+            W, H = img["width"], img["height"]
+            if len(app.images) > 1:
+                other = app.images[1]
+                assert app._auto_turn(other) == ori.CW, app._auto_turn(other)
+                assert app.view_size(other) == (other["height"], other["width"])
+            assert app._turn_of(img) == ori.NONE and app.view_size(img) == (W, H)
+            assert app._dispatch_key(FakeKey("]", ctrl=True, vk=0xDD)), "Ctrl+] unbound"
+            assert app.annotations[stem]["orientation"] == ori.CW
+            assert app.view_size(img) == (H, W) and app._view_pil().size == (H, W)
+            assert app._display_rgb_array().shape[:2] == (W, H), "pipette not turned"
+            assert "TURNED" in app.canvas_status.text(), app.canvas_status.text()
+            src = app.lb_thumb_src.get(0)
+            if src is not None:
+                assert app.present_thumb(0, src).size == src.size[::-1]
+            assert app._dispatch_key(FakeKey("[", ctrl=True, vk=0xDB)), "Ctrl+[ unbound"
+            assert app.annotations[stem]["orientation"] is None, "back = darktable's"
+            app._turn_frame(2)
+            app._reset_turn()
+            assert app.annotations[stem]["orientation"] is None
+            app._turn_frame(1)                     # leave it turned clockwise
+            # a crop drawn on the TURNED view lands unturned: view (vx, vy) =
+            # (H - y, x) for a clockwise turn
+            app._select_patch(dbg.CROP_NAME)
+            app.on_rubber_band(100, 50, 400, 700, False)
+            want = [50, H - 400, 650, 300]
+            assert app.annotations[stem]["crop_correction"] == want, \
+                (app.annotations[stem]["crop_correction"], want)
+            x0, y0, x1, y1 = app._rect_to_canvas(want)
+            (ax, ay), (bx, by) = to_canvas(100, 50), to_canvas(400, 700)
+            assert max(abs(x0 - ax), abs(y0 - ay), abs(x1 - bx), abs(y1 - by)) <= 1, \
+                ((x0, y0, x1, y1), (ax, ay, bx, by))
+            # grab the LEFT edge as seen (= the export's bottom edge) and drag it
+            app._clear_selection()
+            cx, cy = to_canvas(100, 375)
+            mx, my = to_canvas(150, 375)
+            app._on_left_press(ev(cx, cy))
+            assert app._crop_drag_edge == "left", app._crop_drag_edge
+            app._on_left_drag(ev(mx, my))
+            app._on_left_release(ev(mx, my))
+            got = app.annotations[stem]["crop_correction"]
+            assert got[0] == 50 and got[2] == 650 and got[1] == H - 400 \
+                and abs(got[3] - 250) <= 2, got
+            # the apply output: this frame gets the flip of base + turn, the
+            # crop in that flip's frame
+            flip, turn = app._apply_flip(img)
+            assert flip == (ori.compose(1, ori.CW), 1) and turn == ori.CW, (flip, turn)
+            app._select_patch(dbg.CROP_NAME)
+            app._clear_correction()
+            app._clear_selection()
+            saved = json.loads((session / f"{stem}_annotations.json").read_text())
+            assert saved.get("orientation") == {"auto": 0, "corrected": ori.CW}, \
+                saved.get("orientation")
+            assert saved.get("shown", {}).get("orientation") == ori.CW, \
+                saved.get("shown", {}).get("orientation")
+        step("orientation", orientation)
+
         step("clear_selection", lambda: app._clear_selection())
         step("close", lambda: app._on_close())
 
@@ -1343,8 +1511,9 @@ def main():
             ann_path = session / f"{stem}_annotations.json"
             assert ann_path.exists(), "annotations json missing"
             data = json.loads(ann_path.read_text())
-            assert data["patch_corrections"]["highlights"]["corrected"], "no corrected rect"
-            assert data["patch_notes"].get("highlights") == "smoke note"
+            assert data["patch_corrections"]["film_base"]["corrected"], "no corrected rect"
+            assert "highlights" not in data["patch_corrections"], data["patch_corrections"]
+            assert data["patch_notes"].get("film_base") == "smoke note"
             assert "black" in data["print_overrides"], "print override not saved"
             assert data["print_overrides"]["black"]["applied"] is not None
             assert "shadows" in data["wb_overrides"], "wb override not saved"
@@ -1368,12 +1537,30 @@ def main():
             ok = [l for l in lines if l.startswith("OK|")]
             assert len(ok) == len(app.images), \
                 f"expected {len(app.images)} OK lines, got {len(ok)}"
+            by_stem = {d["stem"]: d for d in app.images}
             for line in ok:
                 _, stem, rest = line.split("|", 2)
-                pj, cj = rest.split("|")
+                fields = rest.split("|")
+                pj, cj = fields[0], fields[1]
+                extra = dict(f.split("=", 1) for f in fields[2:])
                 assert pj.startswith("params=") and len(pj) - 7 == 152, \
                     f"bad params blob: {pj[:20]}"
                 cval = cj.split("=", 1)[1]
+                if oriented:
+                    from common import orientation as ori
+                    want = {oriented[0]: {"flip": str(ori.compose(1, ori.CW)),
+                                          "flip_base": "1"}}
+                    if len(oriented) > 1:     # darktable's own turn: kept
+                        want[oriented[1]] = {"flip": str(SMOKE_TURNED),
+                                             "flip_base": "1"}
+                    assert extra == want.get(stem, {}), (stem, extra)
+                    if cval != "none" and stem in want:
+                        img_s = by_stem[stem]
+                        exp = ori.map_positions(app._apply_flip(img_s)[1],
+                                                app._crop_positions(img_s))
+                        got = [float(v) for v in cval.split(",")]
+                        assert max(abs(a - b) for a, b in zip(got, exp)) < 1e-5, \
+                            (stem, got, exp)
                 if cval != "none":
                     parts = [float(v) for v in cval.split(",")]
                     assert len(parts) == 4 and parts[2] > parts[0] \

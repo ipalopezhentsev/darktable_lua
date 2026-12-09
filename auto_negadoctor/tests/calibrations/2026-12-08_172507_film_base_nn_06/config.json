@@ -1,0 +1,41 @@
+{
+  "kind": "film_base_nn",
+  "rolls": [
+    "1905-1",
+    "2209-3",
+    "2305-1",
+    "2306-07-1",
+    "2308-10-1",
+    "2404-06-1",
+    "2406-07-1",
+    "2410-1",
+    "2506-1",
+    "2510-11-1",
+    "2511-12-1",
+    "2512-2601-1"
+  ],
+  "comment": "Retrain the NN pipeline on every ground-truth roll: vignette check (re-fit only if a roll is rejected) -> NN film base -> NN crop -> the B&W rolls' mono crop (skipped without B&W crop ground truth) -> direct NN inversion (+ its B&W prior), each step on the preset the step before produced, adopted when it wins its held-out verdict. \u2014 retrain chain 08Dec2026, step 2 (film_base) on chain_06Dec2026",
+  "fit": {
+    "method": "train",
+    "cross_validate": true,
+    "cv_final_fit": true,
+    "base_preset": "chain_06Dec2026",
+    "hidden": "16",
+    "ensemble": 5,
+    "mode_radius": 0.01,
+    "bias": 1,
+    "params": {}
+  },
+  "base_preset": "chain_06Dec2026",
+  "base_stages": {
+    "vignette": "vignette_05Dec2026",
+    "film_base": "nn_base_05Dec2026",
+    "crop": "nn_crop_bw_06Dec2026",
+    "inversion": "nn_direct_06Dec2026"
+  },
+  "stage": "film_base",
+  "metric": "the film_base metric for the NN film base (the base COLOUR picked from all frames' colours): sum over rolls of the density error beyond base_tol_d vs your approved base, vs the base preset's own film base (its model); with cross-validation every roll is scored by a model that never saw it",
+  "created": "2026-12-08T17:17:27",
+  "git_commit": "835017f",
+  "command_line": "C:\\Users\\ilyap\\AppData\\Local\\darktable\\lua\\ilya\\auto_negadoctor\\tests\\run_calibration.py --config C:\\Users\\ilyap\\AppData\\Local\\darktable\\lua\\ilya\\auto_negadoctor\\tests\\calibrations\\configs\\film_base_nn_cv.json --base-preset chain_06Dec2026 --comment Retrain the NN pipeline on every ground-truth roll: vignette check (re-fit only if a roll is rejected) -> NN film base -> NN crop -> the B&W rolls' mono crop (skipped without B&W crop ground truth) -> direct NN inversion (+ its B&W prior), each step on the preset the step before produced, adopted when it wins its held-out verdict. \u2014 retrain chain 08Dec2026, step 2 (film_base) on chain_06Dec2026"
+}

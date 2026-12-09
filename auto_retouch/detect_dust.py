@@ -32,7 +32,11 @@ from skimage.morphology import skeletonize
 from skimage.filters import sato
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# the repo root, for the code shared with auto_negadoctor (common/) — after this
+# folder, so the plugin's own modules keep winning
+sys.path.insert(1, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import tuning
+from common import orientation as ori
 
 
 
@@ -2696,10 +2700,15 @@ def parse_transform_params(params_file):
 
     Returns dict: filename -> {"flip": int, "crop": (L, T, R, B), "ashift": dict|None}.
     Format: filename|flip=N|crop=L,T,R,B[|ashift=<gz16-base64-without-prefix>]
+    flip = darktable's orientation code (common/orientation.py); -1 =
+    "autodetect" (darktable's default: the raw's EXIF orientation) is resolved
+    here from the raw named in source_paths.txt beside the file — 0 (as
+    scanned) when it can't be read, with a warning.
     """
     transforms = {}
     if not os.path.isfile(params_file):
         return transforms
+    sources = None
 
     with open(params_file, "r") as f:
         for line in f:
@@ -2722,6 +2731,18 @@ def parse_transform_params(params_file):
                         crop = tuple(float(v) for v in vals)
                 elif part.startswith("ashift="):
                     ashift = _decode_ashift_params(part[7:])
+            if flip < 0:
+                if sources is None:
+                    sources = parse_source_paths(os.path.join(
+                        os.path.dirname(os.path.abspath(params_file)), "source_paths.txt"))
+                resolved = ori.resolve(flip, sources.get(filename))
+                if resolved is None:
+                    print(f"  WARNING: {filename}: darktable takes its orientation from "
+                          f"the raw's EXIF, which could not be read "
+                          f"({sources.get(filename) or 'no source path'}) - "
+                          "treating it as not turned")
+                    resolved = ori.NONE
+                flip = resolved
             transforms[filename] = {"flip": flip, "crop": crop, "ashift": ashift}
 
     return transforms
@@ -3044,15 +3065,12 @@ def _export_to_original(cx, cy, flip, crop, ashift_params=None, export_w=None, e
     Pipeline order: raw -> [ashift(15)] -> flip(16) -> crop(24.5) -> export.
     Inverse: undo crop, undo flip, undo ashift.
 
-    flip is the darktable orientation bitmask (dt_image_orientation_t):
-        FLIP_X  = 1  (flip around X axis = vertical mirror,   cy = 1-cy)
-        FLIP_Y  = 2  (flip around Y axis = horizontal mirror, cx = 1-cx)
-        SWAP_XY = 4  (transpose x and y)
-    Common combinations:
-        3 = 180° rotation
-        5 = CCW 90° (SWAP_XY | FLIP_X)
-        6 = CW  90° (SWAP_XY | FLIP_Y)
-        7 = portrait (SWAP_XY | FLIP_X | FLIP_Y)
+    flip is darktable's orientation code 0..7 (dt_image_orientation_t), mapped by
+    the shared common/orientation.py (proven against darktable-cli renders):
+        bit 1 mirrors y, bit 2 mirrors x (both in the INPUT), then bit 4 swaps;
+        3 = 180°, 5 = 90° clockwise, 6 = 90° counter-clockwise.
+    (Until 2026-12-09 this file mirrored AFTER the swap, which swapped 5 and 6 —
+    harmless on the mirrored scans, whose turned frames are 4 / 7.)
     ashift_params: dict from _decode_ashift_params(), or None for identity.
     export_w, export_h: pixel dimensions of the exported image (needed for ashift).
     """
@@ -3062,15 +3080,8 @@ def _export_to_original(cx, cy, flip, crop, ashift_params=None, export_w=None, e
     cx = crop_l + cx * (crop_r - crop_l)
     cy = crop_t + cy * (crop_b - crop_t)
 
-    # 2. Undo flip (post-flip -> ashift-output space).
-    # Forward transform applies: SWAP_XY, then FLIP_X, then FLIP_Y.
-    # Inverse reverses that order: FLIP_Y, then FLIP_X, then SWAP_XY.
-    if flip & 2:   # FLIP_Y: horizontal mirror (flip around Y axis)
-        cx = 1.0 - cx
-    if flip & 1:   # FLIP_X: vertical mirror (flip around X axis)
-        cy = 1.0 - cy
-    if flip & 4:   # SWAP_XY: transpose
-        cx, cy = cy, cx
+    # 2. Undo flip (post-flip -> ashift-output space), in the unit square
+    cx, cy = ori.unmap_point(flip, cx, cy, 1.0, 1.0)
 
     # 3. Undo ashift (ashift-output -> raw-sensor space)
     if ashift_params is not None and export_w is not None and export_h is not None:
@@ -3098,13 +3109,8 @@ def _original_to_export(cx_norm, cy_norm, flip, crop, export_w, export_h,
         cx_norm, cy_norm = _do_ashift(cx_norm, cy_norm, ashift_params,
                                       export_w, export_h, crop, flip)
 
-    # 1. Apply flip (forward order: SWAP_XY → FLIP_X → FLIP_Y)
-    if flip & 4:  # SWAP_XY
-        cx_norm, cy_norm = cy_norm, cx_norm
-    if flip & 1:  # FLIP_X: vertical mirror
-        cy_norm = 1.0 - cy_norm
-    if flip & 2:  # FLIP_Y: horizontal mirror
-        cx_norm = 1.0 - cx_norm
+    # 1. Apply flip (darktable's orientation code, in the unit square)
+    cx_norm, cy_norm = ori.map_point(flip, cx_norm, cy_norm, 1.0, 1.0)
 
     # 2. Apply crop (map full-frame [0,1] → export [0,1])
     cx_e = (cx_norm - crop_l) / max(crop_r - crop_l, 1e-6)
@@ -3123,7 +3129,7 @@ def generate_xmp_data_for_spots(spots, image_width, image_height,
     Returns dict with keys: brushes, group, retouch_params, blendop_params.
     Each brush: {mask_id, mask_points, mask_src, mask_nb}.
 
-    flip: darktable orientation bitmask (FLIP_X=1, FLIP_Y=2, SWAP_XY=4)
+    flip: darktable's orientation code 0..7 (common/orientation.py)
     crop: (left, top, right, bottom) in post-flip [0,1] space
     ashift_params: dict from _decode_ashift_params(), or None if ashift is absent/disabled
     """

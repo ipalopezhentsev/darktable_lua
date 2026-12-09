@@ -194,21 +194,13 @@ def _form_to_spot(form, flip, crop, export_w, export_h, ashift):
 # Public: decode all active dust forms from an XMP
 # ---------------------------------------------------------------------------
 
-def decode_xmp_masks(xmp_text, transform, export_w, export_h, sensor_label=None):
-    """Decode the active film-dust retouch forms of an XMP into export-space spots.
-
-    transform: {"flip", "crop", "ashift"} as produced by parse_transform_params.
-    sensor_label: the localized `multi_name` of sensor-dust instances to EXCLUDE.
-    Returns a list of spot dicts (kind "dot"/"stroke") in export pixel coords.
-    """
-    flip = transform.get("flip", 0)
-    crop = transform.get("crop", (0.0, 0.0, 1.0, 1.0))
-    ashift = transform.get("ashift")
-
+def _active_dust_instances(xmp_text, sensor_label=None):
+    """The film-dust retouch instances darktable SHOWS on a frame: the latest
+    history entry of each instance (multi_priority) below history_end, kept when
+    it is enabled and not labelled `sensor_label`. Returns their attr dicts."""
     m = re.search(r'darktable:history_end="(\d+)"', xmp_text)
     history_end = int(m.group(1)) if m else 1 << 30
 
-    # Latest history entry per multi_priority (an instance) below history_end.
     by_prio = {}
     for li in _iter_rdf_li(xmp_text):
         a = _attrs(li)
@@ -224,14 +216,33 @@ def decode_xmp_masks(xmp_text, transform, export_w, export_h, sensor_label=None)
         if prio not in by_prio or num > by_prio[prio][0]:
             by_prio[prio] = (num, a)
 
+    return [a for _num, a in by_prio.values()
+            if a.get("enabled") == "1"
+            and not (sensor_label and a.get("multi_name") == sensor_label)]
+
+
+def has_dust_retouch(xmp_text, sensor_label=None):
+    """True when darktable shows any film-dust (non-sensor) retouch instance on
+    the frame, whatever its forms: an instance of fill / blur forms, or of mask
+    types the decoder skips, counts too (the apply-back would disable it)."""
+    return bool(_active_dust_instances(xmp_text, sensor_label))
+
+
+def decode_xmp_masks(xmp_text, transform, export_w, export_h, sensor_label=None):
+    """Decode the active film-dust retouch forms of an XMP into export-space spots.
+
+    transform: {"flip", "crop", "ashift"} as produced by parse_transform_params.
+    sensor_label: the localized `multi_name` of sensor-dust instances to EXCLUDE.
+    Returns a list of spot dicts (kind "dot"/"stroke") in export pixel coords.
+    """
+    flip = transform.get("flip", 0)
+    crop = transform.get("crop", (0.0, 0.0, 1.0, 1.0))
+    ashift = transform.get("ashift")
+
     # Form ids of the ENABLED, NON-sensor instances (the dust to import).
     dust_form_ids = set()
     skipped_types = {}
-    for _num, a in by_prio.values():
-        if a.get("enabled") != "1":
-            continue
-        if sensor_label and a.get("multi_name") == sensor_label:
-            continue
+    for a in _active_dust_instances(xmp_text, sensor_label):
         for fid, algo in _parse_retouch_params(_dt_decode_blob(a.get("params", ""))):
             if algo in _ALGO_DUST:
                 dust_form_ids.add(fid)
@@ -394,6 +405,28 @@ def seed_import_annotations(export_dir):
     return baseline
 
 
+def unretouched_stems(export_dir):
+    """Stems whose source XMP shows NO film-dust retouch in darktable (sensor
+    dust aside) — see `has_dust_retouch`. For such a frame the debug UI's whole
+    set is new, so an apply must write it even when the user changed nothing.
+    A frame whose XMP is missing or unreadable is NOT included: a frame that
+    could not be inspected is never assumed empty."""
+    mapping, sensor_label, _dust_label = _read_source_xmp_manifest(
+        str(Path(export_dir) / "source_xmp.txt"))
+    out = set()
+    for stem, xmp_path in mapping.items():
+        if not os.path.isfile(xmp_path):
+            continue
+        try:
+            with open(xmp_path, "r", encoding="utf-8") as f:
+                xmp_text = f.read()
+        except (OSError, ValueError):
+            continue
+        if not has_dust_retouch(xmp_text, sensor_label):
+            out.add(stem)
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Change detection (apply-back only when the committed set differs from import)
 # ---------------------------------------------------------------------------
@@ -445,6 +478,27 @@ def spots_differ(baseline, final, min_dim):
             return True
         used[match] = True
     return False
+
+
+def needs_apply(initial, final, min_dim, darktable_has_dust):
+    """Should the import-GT apply-back (re)write this frame into darktable?
+
+    initial: the committed set when the frame's detection landed (fresh
+             detection + the imported retouch, before any user edit).
+    final:   the committed set on close.
+    darktable_has_dust: darktable shows film-dust retouch on the frame now
+             (`has_dust_retouch`).
+
+    - The user edited the frame (final differs from initial) → write it.
+    - darktable has no film-dust retouch on the frame and the set is not
+      empty → write it: all of it is new, and an untouched frame is an
+      approved one.
+    - Otherwise (an untouched frame that already carries retouch, or nothing
+      to heal) → leave darktable as it is.
+    """
+    if spots_differ(initial, final, min_dim):
+        return True
+    return bool(final) and not darktable_has_dust
 
 
 if __name__ == "__main__":

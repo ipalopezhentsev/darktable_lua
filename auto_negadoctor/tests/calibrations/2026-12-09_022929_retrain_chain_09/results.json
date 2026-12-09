@@ -1,0 +1,55 @@
+{
+  "base": "chain_08Dec2026b_2_film_base",
+  "tag": "08Dec2026b",
+  "steps": [
+    {
+      "step": "crop",
+      "title": "NN crop",
+      "base": "chain_08Dec2026b_2_film_base",
+      "config": "crop_nn_cv_nn_base",
+      "sessions": [
+        "2026-12-08_224726_crop_nn_17"
+      ],
+      "verdict": "Verdict:ADOPT \u2014 NN better on 8/8 held-out rolls (needs 6); total held-out objective 2.2251 vs baseline 3.8577 (-42%).",
+      "action": "ADOPTED as stage preset nn_crop_08Dec2026b -> preset chain_08Dec2026b_3_crop",
+      "stage_preset": "nn_crop_08Dec2026b",
+      "preset": "chain_08Dec2026b_3_crop",
+      "warnings": [
+        "inversion 'nn_direct_06Dec2026' was calibrated on film_base 'nn_base_05Dec2026', but here film_base is 'nn_base_08Dec2026b' (different values)",
+        "inversion 'nn_direct_06Dec2026' was calibrated on crop 'nn_crop_bw_06Dec2026', but here crop is 'nn_crop_08Dec2026b' (different values)"
+      ]
+    },
+    {
+      "step": "crop_bw",
+      "title": "NN crop for B&W rolls (mono)",
+      "base": "chain_08Dec2026b_3_crop",
+      "config": "crop_nn_cv_nn_base_mono",
+      "sessions": [
+        "2026-12-09_021541_crop_nn_18"
+      ],
+      "verdict": "Verdict:ADOPT \u2014 NN better on 3/4 held-out B&W rolls (needs 3); total held-out objective 4.0377 vs baseline 4.3722 (-8%).",
+      "action": "ADOPTED as stage preset nn_crop_bw_08Dec2026b -> preset chain_08Dec2026b_4_crop_bw",
+      "stage_preset": "nn_crop_bw_08Dec2026b",
+      "preset": "chain_08Dec2026b_4_crop_bw",
+      "warnings": [
+        "inversion 'nn_direct_06Dec2026' was calibrated on film_base 'nn_base_05Dec2026', but here film_base is 'nn_base_08Dec2026b' (different values)",
+        "inversion 'nn_direct_06Dec2026' was calibrated on crop 'nn_crop_bw_06Dec2026', but here crop is 'nn_crop_bw_08Dec2026b' (different values)"
+      ]
+    },
+    {
+      "step": "inversion",
+      "title": "direct NN inversion",
+      "base": "chain_08Dec2026b_4_crop_bw",
+      "config": "inversion_nn_direct_cv_nn_base",
+      "sessions": [],
+      "action": "ERROR: inversion_nn_direct_cv_nn_base exited with code 1073807364"
+    }
+  ],
+  "final": null,
+  "warnings": [],
+  "activated": null,
+  "status": "error: inversion_nn_direct_cv_nn_base exited with code 1073807364",
+  "resume_base": "chain_08Dec2026b_4_crop_bw",
+  "last_preset": "chain_08Dec2026b_4_crop_bw",
+  "wall_seconds": 19321.96
+}

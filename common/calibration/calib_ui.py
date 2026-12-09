@@ -1935,19 +1935,20 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         row.addWidget(self.gt_session_cb, 1)
         self.gt_open_btn = QtWidgets.QPushButton("Open in debug UI ▸")
         self.gt_open_btn.setToolTip(
-            "Open this session in the debug UI. Your changes are saved straight into "
-            "the folder (what you don't touch stays approved); nothing is applied to "
-            "darktable. This list refreshes when you close the debug UI.")
+            "Open this session in the debug UI. A saved session is read-only: the "
+            "window edits a copy, and Ground truth → Save as new ground-truth "
+            "session… keeps your changes as a new session (what you don't touch "
+            "stays approved). Nothing is applied to darktable. This list refreshes "
+            "when you close the debug UI.")
         self.gt_open_btn.clicked.connect(self._open_gt)
         row.addWidget(self.gt_open_btn)
         b = QtWidgets.QPushButton("Open folder")
         b.clicked.connect(self._open_gt_folder)
         row.addWidget(b)
         rl.addLayout(row)
-        note = _hint("While editing: don't switch the debug UI's preset dropdown — it "
-                     "re-saves every frame's stored settings under that preset (your "
-                     "look edits would then sit on a new analysis). Closing writes a "
-                     "debug_report.txt into the folder (not ground truth).")
+        note = _hint("The opened session never changes. Closing with unsaved edits "
+                     "asks: Save as new session / Discard / Cancel. A preset switch "
+                     "keeps the approved picture (its values become your overrides).")
         note.setWordWrap(True)
         rl.addWidget(note)
         self.gt_detail = QtWidgets.QPlainTextEdit()

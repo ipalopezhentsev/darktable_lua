@@ -12,7 +12,10 @@ roll_gt_kinds) and so which calibrations use it, and per kind:
             inversion_nn_direct (each needs its `*_debug_nega.json` beside the
             annotations — the settings the edits were made on / shown);
   * film base — your override, else the base the look session was tuned on (or
-            a saved session approving the base shown): film_base / film_base_nn.
+            a saved session approving the base shown): film_base / film_base_nn;
+  * orientation — the turn that shows each frame upright (your marking, else
+            darktable's at that session): recorded for a future model, no
+            calibration reads it yet.
 The vignette check uses every roll (it needs no ground truth).
 "Approved as shown" = an untouched frame in a session saved with
 gt_session.json (Ground truth -> "Save as ground-truth roll…") that declares
@@ -20,6 +23,7 @@ that kind reviewed. Frames of a crop / look roll that lack that ground truth are
 listed: the calibrations simply skip them. Reads only the JSON / text files
 (seconds). See auto_negadoctor/docs/adding_a_gt_roll.md."""
 
+import json
 import sys
 from pathlib import Path
 
@@ -31,13 +35,53 @@ import run_quality_tests as rqt  # noqa: E402
 # the calibration kinds that read each kind of ground truth (the analytical
 # film_base / crop / inversion kinds and spec 07's inversion_nn are retired)
 USED_BY = {"film_base": "film_base_nn", "crop": "crop_nn",
-           "look": "inversion_nn_direct"}
+           "look": "inversion_nn_direct", "orientation": None}
+# the order the summary lists the kinds in
+GT_ORDER = ("film_base", "crop", "look", "orientation")
 
 
 def _short(stems, limit=12):
     stems = sorted(stems)
     more = len(stems) - limit
     return ", ".join(stems[:limit]) + (f" … (+{more})" if more > 0 else "")
+
+
+def _missing_models(fixtures, looks):
+    """{model ref: [stems]}: look ground-truth frames WITHOUT a record of what
+    the screen showed (`shown`) whose session's direct-NN model can't be loaded
+    any more, though their crop / film-base correction re-runs it in the debug
+    UI — the picture they were approved with can't be rebuilt. A frame WITH the
+    record needs no model (since 2026-12-09): calibration reads the record, and
+    the debug UI moves such a session onto darktable's active preset, keeping
+    the recorded picture."""
+    import nn_direct as nd
+    out, loads = {}, {}
+    for f in map(Path, fixtures):
+        stem = f.name.replace("_annotations.json", "")
+        g = looks.get(stem)
+        if not g or f.parent.name != g.get("session"):
+            continue
+        ref = ((rqt._debug_json(f) or {}).get("inversion_nn") or {}).get("model_ref")
+        if not ref:
+            continue
+        try:
+            ann = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        if rqt.shown_record(ann):
+            continue
+        if not (ann.get("crop_correction")
+                or (ann.get("patch_corrections") or {}).get("film_base")):
+            continue
+        if ref not in loads:
+            try:
+                nd.get_model(ref)
+                loads[ref] = True
+            except Exception:      # noqa: BLE001
+                loads[ref] = False
+        if not loads[ref]:
+            out.setdefault(ref, []).append(stem)
+    return out
 
 
 def check_roll(roll):
@@ -62,7 +106,8 @@ def check_roll(roll):
                       if not (f.parent / f.name.replace("_annotations.json",
                                                          "_debug_nega.json")).is_file())
     exif = set(roll["exif"])
-    order = [k for k in ("film_base", "crop", "look") if k in kinds]
+    order = [k for k in GT_ORDER if k in kinds]
+    orient = rqt._load_gt_orientation(fixtures) if "orientation" in kinds else {}
 
     print(f"\nROLL {roll['id']}")
     print(f"  frames with TIFF : {len(stems)}")
@@ -70,15 +115,24 @@ def check_roll(roll):
     print(f"  sessions         : {', '.join(sessions) or '(none)'}")
     print(f"  ground truth for : {', '.join(order) or 'nothing (vignette check only)'}")
     print(f"  used by          : vignette"
-          + "".join(f", {USED_BY[k]}" for k in order))
+          + "".join(f", {USED_BY[k]}" for k in order if USED_BY[k])
+          + (" (orientation: no model yet)" if "orientation" in order else ""))
     if "crop" in kinds:
         n_ok = len(stems & {s for s, v in crop_detail.items() if v["source"] == "approved"})
         print(f"  crop ground truth: {len(stems & set(crops))}/{len(stems)} frames"
               + (f" ({n_ok} approved as shown)" if n_ok else ""))
     if "look" in kinds:
         n_ok = len(stems & {s for s, g in looks.items() if g.get("approved")})
+        n_rec = len(stems & {s for s, g in looks.items() if g.get("shown")})
         print(f"  look ground truth: {len(stems & set(looks))}/{len(stems)} frames"
-              + (f" ({n_ok} approved as shown)" if n_ok else ""))
+              + (f" ({n_ok} approved as shown)" if n_ok else "")
+              + (f"; {n_rec} with the record of what the screen showed"
+                 if n_rec else ""))
+    if "orientation" in kinds:
+        n_turn = sum(1 for s in stems if (orient.get(s) or {}).get("turn"))
+        n_mark = sum(1 for s in stems if (orient.get(s) or {}).get("marked"))
+        print(f"  orientation      : {len(stems & set(orient))}/{len(stems)} frames, "
+              f"{n_turn} turned ({n_mark} marked by you)")
     if base:
         print(f"  film base        : {base['source']} — {base['stem']} "
               f"(session {base['session']})")
@@ -101,12 +155,21 @@ def check_roll(roll):
     if "look" in kinds and stems - set(looks):
         problems.append(f"no look ground truth (not scored by the inversion "
                         f"kinds): {_short(stems - set(looks))}")
+    if "orientation" in kinds and stems - set(orient):
+        problems.append(f"no orientation ground truth: {_short(stems - set(orient))}")
     orphan = (set(crops) | set(looks)) - stems
     if orphan and ({"crop", "look"} & kinds):
         problems.append(f"annotated but no TIFF (skipped): {_short(orphan)}")
     if no_debug:
         problems.append(f"annotations without their *_debug_nega.json beside them: "
                         f"{_short(no_debug)}")
+    for ref, gone in sorted(_missing_models(fixtures, looks).items()):
+        problems.append(
+            f"inversion model {ref!r} can't be loaded, and the look of "
+            f"{_short(gone)} was approved with it but has no record of what the "
+            "screen showed (a corrected crop / film base re-runs the model): the "
+            "debug UI can't show those frames as approved — restore "
+            f"presets/stages/inversion/{ref}/ and re-save the session")
     for p in problems:
         print(f"  ! {p}")
     return problems

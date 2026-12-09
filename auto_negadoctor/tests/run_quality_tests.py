@@ -43,7 +43,8 @@ def discover_rolls(rolls_dir=None, gt=None):
     with committed annotations but no local TIFFs is skipped here. Returns a list
     of dicts:
         {id, dir, images: [path], exif: {stem: ...}, fixtures: [Path],
-         gt: {"film_base", "crop", "look"} — what it is ground truth for}
+         gt: {"film_base", "crop", "look", "orientation"} — what it is ground
+         truth for}
     `gt` = a kind (or a tuple: any of them) the roll must be ground truth for;
     None = every roll. Annotation sessions may be dated subfolders (multiple per
     stem) or flat, so the fixtures are gathered with rglob."""
@@ -75,9 +76,9 @@ def discover_rolls(rolls_dir=None, gt=None):
 
 def roll_gt_kinds(fixtures):
     """What a roll is ground truth for — a subset of {"film_base", "crop",
-    "look"}: a SAVED session (gt_session.json) gives the kinds it declares
-    reviewed; a legacy one the kinds it has explicit edits for; "film_base" also
-    needs an approved base to be found. A calibration kind uses only the rolls
+    "look", "orientation"}: a SAVED session (gt_session.json) gives the kinds it
+    declares reviewed; a legacy one the kinds it has explicit edits for (never
+    orientation); "film_base" also needs an approved base to be found. A calibration kind uses only the rolls
     that are ground truth for it (run_calibration.discover_kind_rolls), so a roll
     whose film base alone was checked never feeds partial crop / look ground
     truth into the crop / inversion kinds."""
@@ -476,25 +477,18 @@ def report_annotated_frames(frames, fixtures):
             continue
         p = fr["params"]
         for kind, entry in (data.get("patch_corrections") or {}).items():
-            # the shadow patch was removed (wb_low is region-based); ignore any
-            # such corrections left in older annotation sessions
-            if kind == "shadows":
+            # the shadow patch (wb_low is region-based) and the highlights patch
+            # (2026-12-08: the NN + the highlights wheel set wb_high) were
+            # removed; ignore any such corrections left in older sessions
+            if kind in ("shadows", "highlights"):
                 continue
             rect = entry.get("corrected")
             if not rect:
                 continue
             x, y, w, h = _rect_to_px(rect, fr["width"], fr["height"])
             rgb = [float(v) for v in lin[y:y + h, x:x + w].reshape(-1, 3).mean(axis=0)]
-            line = f"    {kind}: user rect"
-            try:
-                if kind == "highlights":
-                    wb = nm.compute_wb_high(p["Dmin"], rgb, p["D_max"],
-                                            p["offset"], p["wb_low"])
-                    line += (f"; user-rect wb_high ({', '.join(f'{v:.3f}' for v in wb)})"
-                             f" vs applied ({', '.join(f'{v:.3f}' for v in p['wb_high'])})")
-            except (ValueError, ZeroDivisionError, OverflowError):
-                line += "; user-rect wb DEGENERATE (patch too close to film base)"
-            print(line)
+            print(f"    {kind}: user rect, neg RGB "
+                  f"({', '.join(f'{v:.4f}' for v in rgb)})")
         for kind, entry in (data.get("wb_overrides") or {}).items():
             chosen = entry.get("corrected")
             applied = p.get("wb_low" if kind == "shadows" else "wb_high")
@@ -540,7 +534,7 @@ GT_PRINT_PARAMS = ("D_max", "offset", "black", "exposure", "gamma", "soft_clip")
 # the file (every roll marked before 2026-12-01) keep the old meaning: only
 # explicit edits count (+ the film base a look was tuned on).
 GT_MANIFEST = "gt_session.json"
-GT_REVIEW_KINDS = ("film_base", "crop", "look")
+GT_REVIEW_KINDS = ("film_base", "crop", "look", "orientation")
 
 
 def gt_session_reviewed(session_dir):
@@ -594,6 +588,48 @@ def gt_manifest_digest(fixtures):
     return h.hexdigest()[:16] if found else ""
 
 
+# WHAT THE FRAME SHOWED (2026-12-08). Since then every save of the debug UI
+# writes `shown` into the frame's annotation file: the full params of the picture
+# on screen (your edits over the analysis, incl. what the stored settings + your
+# overrides don't capture — a corrected crop / film base re-runs the NN, a B&W
+# film-base pick re-levels Dmin, a B&W frame ignores wheel overrides), the crop
+# as `crop` (normalized [x, y, w, h]), the vignette, the roll's film base. The
+# user's rule: calibrate to EXACTLY what was seen and saved, film base, crop and
+# look. Where a file carries it the loaders below take it over the stored
+# settings; files without it (older saves) read as before.
+def shown_record(data):
+    """The `shown` record of one annotation file's data (dict), or None."""
+    rec = data.get("shown") if isinstance(data, dict) else None
+    return rec if isinstance(rec, dict) and rec.get("params") else None
+
+
+def same_vignette(a, b, tol=1e-9):
+    """Two vignette dicts (strength / radius / steepness …) equal? None/{} = no
+    correction."""
+    if not a or not b:
+        return not a and not b
+    try:
+        return all(abs(float(a[k]) - float(b[k])) <= tol
+                   for k in set(a) | set(b) if isinstance(a.get(k, b.get(k)), (int, float)))
+    except (TypeError, ValueError, KeyError):
+        return False
+
+
+def gt_shown_vignettes(fixtures):
+    """{stem: the vignette the frame's look ground truth was seen with} for the
+    frames whose look comes from a `shown` record (None = no correction)."""
+    out = {}
+    for stem, gt in _load_ground_truth(fixtures).items():
+        if gt.get("shown"):
+            f = next((Path(x) for x in fixtures if Path(x).parent.name == gt["session"]
+                      and Path(x).name == f"{stem}_annotations.json"), None)
+            try:
+                out[stem] = shown_record(json.loads(f.read_text())).get("vignette")
+            except Exception:      # noqa: BLE001
+                continue
+    return out
+
+
 def _look_fields(data):
     """The explicit look edits of one annotation: wb_low/wb_high + GT_PRINT_PARAMS."""
     fields = {}
@@ -620,9 +656,14 @@ def _load_ground_truth(fixtures):
         frame's earlier fields — its explicit edits, or for a frame without any
         `{"approved": True}`: the stored auto look as shown is the target (the GT
         picture = its stored params, nothing overridden). A frame needs its
-        `*_debug_nega.json` there (the settings to render).
+        `*_debug_nega.json` there (the settings to render) or a `shown` record.
+    A frame whose annotation file carries a `shown` record (shown_record) gets
+    "shown": True — its GT picture IS that record's params (_load_gt_base /
+    gt_params_for_frame); the fields stay the explicit edits (reports, the
+    strict param gate). In a legacy session the record replaces the earlier
+    sessions' fields of that frame (it is the whole picture).
     Every gt carries "session" (the folder its look comes from; _load_gt_base
-    renders from that session's stored settings). Returns {stem: gt}."""
+    renders from that session's stored settings / record). Returns {stem: gt}."""
     gt_by_stem = {}
     for d, files in _by_session(fixtures):
         look_reviewed = "look" in (gt_session_reviewed(d) or ())
@@ -630,13 +671,17 @@ def _load_ground_truth(fixtures):
             data = json.loads(f.read_text())
             stem = data.get("stem") or f.name.replace("_annotations.json", "")
             fields = _look_fields(data)
+            rec = {"shown": True} if shown_record(data) else {}
             if look_reviewed:
-                if not (_debug_json(f) or {}).get("params"):
+                if not rec and not (_debug_json(f) or {}).get("params"):
                     continue
-                gt_by_stem[stem] = dict(fields, session=d.name,
+                gt_by_stem[stem] = dict(fields, session=d.name, **rec,
                                         **({} if fields else {"approved": True}))
+            elif fields and rec:
+                gt_by_stem[stem] = dict(fields, session=d.name, **rec)
             elif fields:
                 gt = gt_by_stem.setdefault(stem, {})
+                gt.pop("shown", None)
                 gt.update(fields)
                 gt["session"] = d.name
     return {s: gt for s, gt in gt_by_stem.items() if gt}
@@ -654,12 +699,19 @@ def _load_gt_base(fixtures):
     crops-only pass can't swap the settings a look was tuned on — else
     last-writer-wins across sessions (sorted). A stem whose `*_debug_nega.json`
     is missing (or carries no params) gets no entry, so the caller falls back to
-    the production/live base for it. Returns {stem: params_dict}."""
+    the production/live base for it. A frame whose annotation file carries a
+    `shown` record gets the record's params instead — the WHOLE picture that
+    was on screen (gt_params_for_frame then overrides nothing).
+    Returns {stem: params_dict}."""
     base_by_stem, by_session = {}, {}
     for d, files in _by_session(fixtures):
         for f in files:
             stem = f.name.replace("_annotations.json", "")
-            params = (_debug_json(f) or {}).get("params")
+            try:
+                rec = shown_record(json.loads(f.read_text()))
+            except Exception:      # noqa: BLE001
+                rec = None
+            params = rec["params"] if rec else (_debug_json(f) or {}).get("params")
             if params:
                 base_by_stem[stem] = params
                 by_session[(d.name, stem)] = params
@@ -697,13 +749,19 @@ def _load_gt_film_base(fixtures):
       * approved_auto: the stored global winner of the session (`is_global_winner`
         in `<stem>_debug_nega.json`) — the user tuned the inversion on top of it
         and did not override it, so it is implicitly approved.
+      * a session whose annotation files carry `shown` records takes the film
+        base the frames showed from them (its `film_base`: the same two cases,
+        written by the debug UI as it showed them).
     Sessions are sorted; the LAST one with a base wins (as _load_ground_truth).
 
     Returns {"source", "session", "stem", "rect" (normalized [x,y,w,h] | None),
     "rgb_norm" (stored rgb / exposure factor — measured under the vignette of
-    THAT session)} or None. The calibration RE-MEASURES the rect under the
-    current vignette when it has one, so a vignette re-calibration does not
-    silently invalidate the film-base ground truth."""
+    THAT session)} or None; from `shown` records also "shown": True + the
+    "vignette" the frames were shown with. The calibration (gt_film_base_now)
+    takes a recorded base AS SHOWN while the vignette is that one, and
+    RE-MEASURES the rect under a different vignette (or for a base without a
+    record), so a vignette re-calibration does not silently invalidate the
+    film-base ground truth."""
     by_dir = {}
     for f in fixtures:
         by_dir.setdefault(f.parent, []).append(f)
@@ -731,6 +789,25 @@ def _load_gt_film_base(fixtures):
                 return None
 
         hit = None
+        recs = {stem: r for stem, r in ((s_, shown_record(a)) for s_, a in anns.items())
+                if r and isinstance(r.get("film_base"), dict)}
+        if recs:
+            # the film base frame's own record (saved whenever its film-base
+            # rect changes), else what most frames recorded
+            fbs = [json.dumps(r["film_base"], sort_keys=True) for r in recs.values()]
+            fb = json.loads(max(set(fbs), key=fbs.count))
+            own = recs.get(fb.get("stem"))
+            if own and own["film_base"].get("stem") == fb.get("stem"):
+                fb = own["film_base"]
+            src_rec = recs.get(fb.get("stem")) or next(iter(recs.values()))
+            if fb.get("rgb_norm") and (fb.get("source") == "override" or approve_auto):
+                found = {"source": fb.get("source", "approved_auto"),
+                         "stem": fb.get("stem"),
+                         "rect": list(fb["rect"]) if fb.get("rect") else None,
+                         "rgb_norm": [float(v) for v in fb["rgb_norm"]],
+                         "shown": True, "vignette": src_rec.get("vignette"),
+                         "session": d.name}
+                continue
         for stem, a in sorted(anns.items()):
             gb = a.get("global_base")
             if not gb:
@@ -768,18 +845,72 @@ def _load_gt_film_base(fixtures):
     return found
 
 
+# ORIENTATION (2026-12-09): the turn that shows a frame upright, relative to its
+# analysis export (orientation.py: a darktable flip code 0..7; the export is
+# always at the frame's base orientation). Ground truth only from a saved session
+# that declares "orientation" reviewed — the save dialog leaves it unticked, so a
+# roll counts only once you have checked every frame. No model uses it yet: it is
+# recorded so one can be trained later (with the 4 quarter turns of every upright
+# frame as samples).
+def _load_gt_orientation(fixtures):
+    """{stem: {"turn": code, "marked": bool, "session": name}} — the approved
+    orientation of each frame, from the LAST saved session that reviewed it
+    (untouched = approved). Per frame: the `shown` record's "orientation" (what
+    the screen showed), else the marking's `orientation.corrected`, else
+    darktable's own turn at that session (its orientation_state.txt), else 0 (as
+    exported — also what the window showed then). {} when no session reviewed
+    it."""
+    from common import orientation as ori
+    found = {}
+    for d, files in _by_session(fixtures):
+        reviewed = gt_session_reviewed(d)
+        if not reviewed or "orientation" not in reviewed:
+            continue
+        src = {}
+        for cand in (d, d.parent):
+            if (cand / "source_paths.txt").is_file():
+                src = an.parse_source_paths(str(cand / "source_paths.txt"))
+                break
+        states = ori.load_states(d / ori.STATE_FILE, src)
+        out = {}
+        for f in files:
+            stem = f.name.replace("_annotations.json", "")
+            try:
+                data = json.loads(f.read_text())
+            except Exception:
+                data = {}
+            rec = shown_record(data) or {}
+            corrected = (data.get("orientation") or {}).get("corrected")
+            if isinstance(rec.get("orientation"), int):
+                turn = rec["orientation"]
+            elif isinstance(corrected, int):
+                turn = corrected
+            else:
+                turn = (states.get(stem) or {}).get("auto", ori.NONE)
+            out[stem] = {"turn": int(turn), "marked": isinstance(corrected, int),
+                         "session": d.name}
+        found = out          # the last reviewing session's verdict, every frame
+    return found
+
+
 def density_error(a, b):
     """Worst-channel |log10(a/b)| of two exposure-normalized base colours — the
     film_base metric (D)."""
     return max(abs(float(np.log10(max(x, 1e-9) / max(y, 1e-9)))) for x, y in zip(a, b))
 
 
-def gt_film_base_now(gt, factor, lin):
-    """The approved base (_load_gt_film_base) re-measured on the CURRENT
-    vignette-corrected frame `lin` of its stem (per-channel median over the GT
-    rect, divided by the frame's exposure `factor`), so a vignette re-calibration
-    does not silently invalidate the film-base ground truth. Falls back to the
-    stored value when the GT has no rect. -> (rgb_norm, how)."""
+def gt_film_base_now(gt, factor, lin, vignette=None):
+    """The approved base (_load_gt_film_base) for a calibration whose frames are
+    corrected with `vignette`:
+      * recorded from the screen (`shown`) under that same vignette -> exactly
+        the base the frames showed ("as shown");
+      * else re-measured on the CURRENT vignette-corrected frame `lin` of its
+        stem (per-channel median over the GT rect, divided by the frame's
+        exposure `factor`), so a vignette re-calibration does not silently
+        invalidate the film-base ground truth; the stored value when the GT has
+        no rect. -> (rgb_norm, how)."""
+    if gt.get("shown") and same_vignette(gt.get("vignette"), vignette):
+        return gt["rgb_norm"], "as shown"
     if not gt.get("rect") or lin is None:
         return gt["rgb_norm"], "stored"
     h, w = lin.shape[:2]
@@ -914,7 +1045,16 @@ def gt_params_for_frame(fr, gt, base=None):
 
     `base` (optional) is the FIXED stored GT-folder auto base (`_load_gt_base`) —
     the ground-truth settings the GT histogram is rendered from. When None, falls
-    back to the production/live `fr['params']` (back-compat)."""
+    back to the production/live `fr['params']` (back-compat).
+
+    A gt with "shown" (the frame's `shown` record, see shown_record) renders the
+    base as it is: `base` is then the record's params — exactly the picture that
+    was on screen, which the stored settings + the overrides do not always
+    reproduce (a B&W frame ignores wheel overrides; a corrected crop re-ran the
+    NN)."""
+    if gt.get("shown") and base is not None:
+        return {k: (list(v) if isinstance(v, (list, tuple)) else v)
+                for k, v in base.items()}
     p = dict(base if base is not None else fr["params"])
     if gt.get("wb_low"):
         p["wb_low"] = [float(v) for v in gt["wb_low"]]
@@ -931,8 +1071,10 @@ def _gt_crops_detail(fixtures):
     "session"}} — a HAND-DRAWN crop (`crop_correction.corrected`) from any
     session; in a saved session that declares crops reviewed (gt_session.json),
     a frame without one gets its stored AUTO crop as the UI showed it (`border`
-    in its *_debug_nega.json): untouched = approved. Sessions in sorted order,
-    the last one wins, like _load_ground_truth."""
+    in its *_debug_nega.json): untouched = approved — the `crop` of the frame's
+    `shown` record when it has one (what was on screen; the same rect as long as
+    the stored settings were not re-made since). Sessions in sorted order, the
+    last one wins, like _load_ground_truth."""
     out = {}
     for d, files in _by_session(fixtures):
         crop_reviewed = "crop" in (gt_session_reviewed(d) or ())
@@ -947,6 +1089,11 @@ def _gt_crops_detail(fixtures):
                 out[stem] = {"rect": [float(v) for v in rect], "source": "hand",
                              "session": d.name}
             elif crop_reviewed:
+                rec = shown_record(data) or {}
+                if rec.get("crop") and len(rec["crop"]) == 4:
+                    out[stem] = {"rect": [float(v) for v in rec["crop"]],
+                                 "source": "approved", "session": d.name}
+                    continue
                 dbg = _debug_json(f) or {}
                 b, w, h = dbg.get("border"), dbg.get("width"), dbg.get("height")
                 if b and w and h:

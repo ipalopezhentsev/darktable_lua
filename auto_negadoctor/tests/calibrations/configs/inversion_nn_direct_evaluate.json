@@ -4,7 +4,7 @@
   "comment": "Score an adopted direct NN inversion model (set 'model') on the selected rolls - e.g. a NEW roll it never saw. Empty model = the base preset's own direct model alone.",
   "fit": {
     "method": "evaluate",
-    "base_preset": "chain_06Dec2026",
+    "base_preset": "chain_09Dec2026",
     "model": ""
   }
 }

@@ -1425,14 +1425,22 @@ class ItemTable(QtWidgets.QTreeWidget):
         sel = self.selectedItems()
         return sel[0].iid if sel else None
 
-    def select_iid(self, iid):
+    def select_iid(self, iid, scroll=True):
+        """Select row `iid`. Making it current scrolls it into view (Qt's
+        autoScroll); `scroll`=False keeps the table where it is (re-selecting
+        the same row after a rebuild must not move the table)."""
         item = self._rows.get(iid)
         if item is None:
             return
         if not item.isSelected():
             self.clearSelection()
             item.setSelected(True)
-            self.setCurrentItem(item)
+            auto = self.hasAutoScroll()
+            self.setAutoScroll(auto and scroll)
+            try:
+                self.setCurrentItem(item)
+            finally:
+                self.setAutoScroll(auto)
 
     def see(self, iid):
         item = self._rows.get(iid)
@@ -2563,6 +2571,7 @@ class DebugUIBase:
         self.lb_list = lb
         self.lb_rows = []        # QListWidgetItem per image
         self.lb_photos = []      # QPixmap per row (None until rendered)
+        self.lb_thumb_src = {}   # row -> source PIL thumbnail (present_thumb)
 
         self.build_left_controls(left)
 
@@ -3176,6 +3185,47 @@ class DebugUIBase:
         main thread mutates. Default: open the on-disk ``image_path``."""
         return Image.open(img_dict["image_path"])
 
+    # --- the displayed view of an image (hooks; identity by default) ---
+    # A feature that shows a frame TURNED (negadoctor: the frame's orientation)
+    # keeps self.pil_image and all its own coordinates in the image's frame; the
+    # canvas bitmap, zoom/pan, fit, the base's rubber band and the thumbnails
+    # work in the VIEW frame these hooks describe.
+
+    def view_size(self, img_dict):
+        """(width, height) of the image as displayed."""
+        return img_dict["width"], img_dict["height"]
+
+    def view_image(self, pil):
+        """self.pil_image as displayed (the current image). Called per redraw;
+        _view_pil caches the result per bitmap."""
+        return pil
+
+    def present_thumb(self, i, pil):
+        """Thumbnail of image `i` as displayed (the strip keeps the source in
+        lb_thumb_src, so refresh_thumb_views() can re-present it)."""
+        return pil
+
+    def _view_pil(self):
+        pil = self.pil_image
+        key = self._view_key()
+        cache = getattr(self, "_view_cache", None)
+        if cache is not None and cache[0] is pil and cache[1] == key:
+            return cache[2]
+        out = self.view_image(pil)
+        self._view_cache = (pil, key, out)
+        return out
+
+    def _view_key(self):
+        """What view_image depends on besides the bitmap (cache key)."""
+        return None
+
+    def refresh_thumb_views(self, indices=None):
+        """Re-present the stored thumbnails (e.g. after a turn)."""
+        src = getattr(self, "lb_thumb_src", {})
+        for i in (range(len(self.lb_rows)) if indices is None else indices):
+            if src.get(i) is not None:
+                self._set_thumb(i, src[i])
+
     def _load_image_by_idx(self, idx):
         self.current_idx = idx
         img_dict = self.images[idx]
@@ -3191,7 +3241,7 @@ class DebugUIBase:
         # Fit-to-window zoom
         cw = self.canvas.width()
         ch = self.canvas.height()
-        iw, ih = img_dict["width"], img_dict["height"]
+        iw, ih = self.view_size(img_dict)
         if iw > 0 and ih > 0 and cw > 1 and ch > 1:
             self.fit_zoom = min(cw / iw, ch / ih)
         else:
@@ -3231,7 +3281,7 @@ class DebugUIBase:
             return
 
         img_dict = self.images[self.current_idx]
-        iw, iw_h = img_dict["width"], img_dict["height"]
+        iw, iw_h = self.view_size(img_dict)
         cw = self.canvas.width()
         ch = self.canvas.height()
 
@@ -3247,7 +3297,7 @@ class DebugUIBase:
             dpr = self.canvas.devicePixelRatioF() or 1.0
             z = self.zoom * dpr
             resample = Image.LANCZOS if z >= 0.2 else Image.NEAREST
-            crop = self.pil_image.crop((vis_x1, vis_y1, vis_x2, vis_y2))
+            crop = self._view_pil().crop((vis_x1, vis_y1, vis_x2, vis_y2))
             dw = max(1, int((vis_x2 - vis_x1) * z))
             dh = max(1, int((vis_y2 - vis_y1) * z))
             resized = crop.resize((dw, dh), resample)
@@ -3475,7 +3525,7 @@ class DebugUIBase:
         if self.pil_image is None:
             return
         img_dict = self.images[self.current_idx]
-        iw, ih = img_dict["width"], img_dict["height"]
+        iw, ih = self.view_size(img_dict)
         cw = self.canvas.width()
         ch = self.canvas.height()
         if iw > 0 and ih > 0 and cw > 1 and ch > 1:
@@ -3597,7 +3647,7 @@ class DebugUIBase:
                 and self.pil_image is not None):
             return
         img = self.images[self.current_idx]
-        iw, ih = img["width"], img["height"]
+        iw, ih = self.view_size(img)
         if iw <= 0 or ih <= 0:
             return
         sizes = self.paned.sizes()
@@ -3671,6 +3721,7 @@ class DebugUIBase:
         self.lb_list.clear()
         self.lb_rows = []
         self.lb_photos = []
+        self.lb_thumb_src = {}
         self.images = []
         self.data["images"] = self.images
         self.annotations = {}
@@ -3718,10 +3769,12 @@ class DebugUIBase:
         return i
 
     def _set_thumb(self, i, pil):
-        """Main thread: put a rendered PIL thumbnail on row i."""
+        """Main thread: put a rendered PIL thumbnail on row i (as displayed:
+        present_thumb; the source is kept in lb_thumb_src)."""
         if pil is None or i >= len(self.lb_rows):
             return
-        pm = pil_to_qpixmap(self._color_manage(pil))
+        self.lb_thumb_src[i] = pil
+        pm = pil_to_qpixmap(self._color_manage(self.present_thumb(i, pil)))
         self.lb_photos[i] = pm
         self.lb_rows[i].setData(THUMB_ROLE, pm)
 
@@ -3847,6 +3900,9 @@ class DebugUIBase:
         tree = self.item_tree
         same = getattr(self, "_items_list_idx", None) == self.current_idx
         keep = tree.verticalScrollBar().value() if same else 0
+        # the row selected before a same-image rebuild: re-selecting it next
+        # (_sync_item_list_selection) must not scroll it back into view
+        self._rebuilt_selected = self.selected_row_iid() if same else None
         self._items_list_idx = self.current_idx
         self._syncing_selection = True
         try:
@@ -3957,13 +4013,19 @@ class DebugUIBase:
         target_iid = self.selected_row_iid()
         self.center_btn.setEnabled(bool(target_iid))
 
+        # the same row again right after a same-image rebuild (an edit): the
+        # rebuild kept the scroll position, so leave the table where it is
+        quiet = (target_iid is not None
+                 and getattr(self, "_rebuilt_selected", None) == target_iid)
+        self._rebuilt_selected = None
         self._syncing_selection = True
         try:
             current = self.item_tree.selected_iid()
             if target_iid and self.item_tree.exists(target_iid):
                 if current != target_iid:
-                    self.item_tree.select_iid(target_iid)
-                self.item_tree.see(target_iid)
+                    self.item_tree.select_iid(target_iid, scroll=not quiet)
+                if not quiet:
+                    self.item_tree.see(target_iid)
             elif current:
                 self.item_tree.clear_selected()
         finally:
@@ -4044,10 +4106,17 @@ class DebugUIBase:
         return ("finish" if ok else "cancel", apply_cb.isChecked(),
                 bool(del_cb.isChecked() and self.CLOSE_DELETE_TEMP_ENABLED))
 
+    def handoff_dir(self):
+        """Hook: the folder the Lua caller reads the hand-off files from
+        (close_choices.txt, the apply results). Default the session dir; a
+        feature that edits a working copy of the folder Lua knows returns that
+        folder."""
+        return self.session_dir
+
     def _write_close_choices(self, apply_back, delete_temp):
         """Persist the dialog decision for the Lua caller to read after the UI
         exits: `apply=0|1` + `delete_temp=0|1`."""
-        path = os.path.join(self.session_dir, self.CLOSE_CHOICES_FILENAME)
+        path = os.path.join(self.handoff_dir(), self.CLOSE_CHOICES_FILENAME)
         with open(path, "w", encoding="utf-8") as f:
             f.write(f"apply={1 if apply_back else 0}\n")
             f.write(f"delete_temp={1 if delete_temp else 0}\n")
@@ -4093,6 +4162,9 @@ class DebugUIBase:
         poll.start(40)
         loop.exec(QtCore.QEventLoop.ExcludeUserInputEvents)
         poll.stop()
+        # QCoreApplication.quit() ends EVERY running event loop, this nested one
+        # too: never hand back a result the worker hasn't produced yet
+        finished.wait()
         self._clear_canvas_message()
         if error[0] is not None:
             raise error[0]

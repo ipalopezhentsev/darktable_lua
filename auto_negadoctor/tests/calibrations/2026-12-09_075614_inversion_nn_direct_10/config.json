@@ -1,0 +1,45 @@
+{
+  "kind": "inversion_nn_direct",
+  "rolls": [
+    "1905-1",
+    "2209-3",
+    "2305-1",
+    "2306-07-1",
+    "2308-10-1",
+    "2404-06-1",
+    "2406-07-1",
+    "2410-1",
+    "2506-1",
+    "2510-11-1",
+    "2511-12-1",
+    "2512-2601-1"
+  ],
+  "comment": "Chain 08Dec2026b, inversion step re-run after a Windows restart killed it at 02:29 (session 2026-12-09_022929_retrain_chain_09); adopt_all per the user ('yes adopt'), so its B&W prior is the freshly fitted one \u2014 retrain chain 08Dec2026b, step 5 (inversion) on chain_08Dec2026b_4_crop_bw",
+  "fit": {
+    "method": "train",
+    "cross_validate": true,
+    "cv_final_fit": true,
+    "base_preset": "chain_08Dec2026b_4_crop_bw",
+    "epochs": 60,
+    "ensemble": 5,
+    "hidden": "",
+    "shrink": 1.0,
+    "tone_mode": "anchored",
+    "wb_gray": 1,
+    "jitter_views": 4,
+    "params": {},
+    "bw_prior_always": 1
+  },
+  "base_preset": "chain_08Dec2026b_4_crop_bw",
+  "base_stages": {
+    "vignette": "vignette_05Dec2026",
+    "film_base": "nn_base_08Dec2026b",
+    "crop": "nn_crop_bw_08Dec2026b",
+    "inversion": "nn_direct_06Dec2026"
+  },
+  "stage": "inversion",
+  "metric": "histogram_emd_total of the DIRECT NN's render (params predicted from the negative alone) vs your edit's render, picture vs picture over your crop; with cross-validation every frame is scored by a model that never saw its roll",
+  "created": "2026-12-09T07:43:21",
+  "git_commit": "835017f",
+  "command_line": "C:\\Users\\ilyap\\AppData\\Local\\darktable\\lua\\ilya\\auto_negadoctor\\tests\\run_calibration.py --config C:\\Users\\ilyap\\AppData\\Local\\darktable\\lua\\ilya\\auto_negadoctor\\tests\\calibrations\\configs\\inversion_nn_direct_cv_nn_base.json --base-preset chain_08Dec2026b_4_crop_bw --comment Chain 08Dec2026b, inversion step re-run after a Windows restart killed it at 02:29 (session 2026-12-09_022929_retrain_chain_09); adopt_all per the user ('yes adopt'), so its B&W prior is the freshly fitted one \u2014 retrain chain 08Dec2026b, step 5 (inversion) on chain_08Dec2026b_4_crop_bw --set bw_prior_always=1"
+}

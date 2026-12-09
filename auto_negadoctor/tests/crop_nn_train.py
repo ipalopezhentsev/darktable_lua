@@ -139,25 +139,28 @@ class Data:
         """Padded arrays for edges of frames `idx`: views 'all' (training: every
         jitter view) or 0 (scoring). -> X (N, C, L), M (N, L) bool, G (N,) target
         bin, plus (frame index, edge, view) per item."""
-        X, M, G, key = [], [], [], []
-        for i in idx:
+        # filled in place: a list of per-edge arrays + np.stack held X twice
+        # (~1.5 GB each on 12 rolls' training folds)
+        key = [(i, e, v) for i in idx
+               for v in (range(len(self.frames[i]["views"])) if views == "all"
+                         else [views])
+               for e in range(4)]
+        X = None
+        M = np.zeros((len(key), crop_nn.MAX_BINS), bool)
+        G = np.empty(len(key), np.float32)
+        for k, (i, e, v) in enumerate(key):
             fr = self.frames[i]
             hc, wc = fr["canon"]
-            dims_c = (wc, hc, wc, hc)
-            vs = range(len(fr["views"])) if views == "all" else [views]
-            for v in vs:
-                for e in range(4):
-                    p = crop_nn.edge_input(self.profile(i, v, e), e)
-                    L = p.shape[1]
-                    x = np.zeros((p.shape[0], crop_nn.MAX_BINS), np.float32)
-                    x[:, :L] = p
-                    m = np.zeros(crop_nn.MAX_BINS, bool)
-                    m[:L] = True
-                    X.append(x)
-                    M.append(m)
-                    G.append(fr["gt_margins"][e] * dims_c[e])
-                    key.append((i, e, v))
-        return np.stack(X), np.stack(M), np.asarray(G, np.float32), key
+            p = crop_nn.edge_input(self.profile(i, v, e), e)
+            if X is None:       # the channel count is the profile's (mono differs)
+                X = np.zeros((len(key), p.shape[0], crop_nn.MAX_BINS), np.float32)
+            L = p.shape[1]
+            X[k, :, :L] = p
+            M[k, :L] = True
+            G[k] = fr["gt_margins"][e] * (wc, hc, wc, hc)[e]
+        if X is None:
+            X = np.zeros((0, crop_nn.N_INPUT, crop_nn.MAX_BINS), np.float32)
+        return X, M, G, key
 
 
 # ---------------------------------------------------------------------------
@@ -468,10 +471,22 @@ def train(rolls, config, session_dir=None, log=print):
             if len(data.roll_ids) < 2:
                 raise ValueError("cross-validation needs >= 2 rolls")
             oof, folds, oof_dists = [None] * data.n, [], {}
-            for k, held in enumerate(data.roll_ids, 1):
+            # a MONO model only ever crops B&W rolls and its verdict is judged on
+            # them, so only they are held out (2026-12-09, user: "Shouldn't it
+            # apply just to bw rolls?"); every fold still TRAINS on all the other
+            # rolls, colour ones in grey (the holder / rebate / gap edges look the
+            # same on any film). Holding out the colour rolls too cost ~2 h per
+            # chain for scores nothing used.
+            cv_rolls = ([r for r in data.roll_ids if r in bw_rolls]
+                        if o["mono"] and bw_rolls else list(data.roll_ids))
+            held_idx = [i for i in all_idx if data.rolls[i] in cv_rolls]
+            if len(cv_rolls) < len(data.roll_ids):
+                log(f"[crop-nn] MONO: holding out only the B&W rolls "
+                    f"({', '.join(cv_rolls)}); the colour rolls train every fold")
+            for k, held in enumerate(cv_rolls, 1):
                 tr = [i for i in all_idx if data.rolls[i] != held]
                 te = [i for i in all_idx if data.rolls[i] == held]
-                log(f"[crop-nn] fold {k}/{len(data.roll_ids)}: hold out {held} "
+                log(f"[crop-nn] fold {k}/{len(cv_rolls)}: hold out {held} "
                     f"({len(te)} frames), train on {len(tr)}")
                 m = _net().build_model(data, tr, o, q, log, f" fold {k}")
                 n_nets += o["ensemble"]
@@ -488,7 +503,7 @@ def train(rolls, config, session_dir=None, log=print):
                     f"{s['base_objective']:.4f} (baseline) -> {s['objective']:.4f} "
                     f"(NN); violations {s['base_containment_violations']} -> "
                     f"{s['containment_violations']}")
-            recs = oof
+            recs = [oof[i] for i in held_idx]
             # on rolls the base model was trained on, its baseline is its own
             # held-out result (heldout_baseline), not an in-sample score
             subs = _heldout_baselines(folds, base_cfg, bw_rolls, W, data, gt_now)
@@ -514,6 +529,9 @@ def train(rolls, config, session_dir=None, log=print):
             extra["folds"] = folds
             md.append("### Leave-one-roll-out (each roll scored by a model that "
                       "never saw it)\n")
+            if len(cv_rolls) < len(data.roll_ids):
+                md.append("A MONO model crops only B&W rolls, so only they are held "
+                          "out; the colour rolls (in grey) train every fold.\n")
             md.append("| held-out roll | frames | baseline objective | NN objective "
                       "| Δ | over-trim (NN / baseline) | under-trim (NN / baseline)"
                       " | violations (NN / baseline) | median edge error (NN / "
@@ -554,7 +572,7 @@ def train(rolls, config, session_dir=None, log=print):
             md.append("| quantile | objective | over-trim | under-trim | violations |")
             md.append("|---|---|---|---|---|")
             for qq in sorted({0.5, 0.7, 0.8, q, 0.9, 0.95}):
-                ss = _summ(score(data, all_idx, oof_dists, qq, use_wide, W, wmp), W)
+                ss = _summ(score(data, held_idx, oof_dists, qq, use_wide, W, wmp), W)
                 md.append(f"| {qq:.3f}{' (used)' if abs(qq - q) < 1e-9 else ''} | "
                           f"{ss['objective']:.4f} | {ss['total_overtrim_area']:.4f} | "
                           f"{ss['total_undertrim_area']:.4f} | "

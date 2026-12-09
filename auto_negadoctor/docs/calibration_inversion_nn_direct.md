@@ -73,9 +73,15 @@ only**: how far the single best setting gets without the per-frame network.
 
 The default settings come from that comparison:
 - a **linear** map with no hidden layer (a hidden layer memorized the ~112
-  training frames of a fold);
+  training frames of a fold; re-tested on 8 colour rolls on 2026-12-09 —
+  8, 16 and 32 units all lost);
 - **anchored** tone;
-- 5 networks.
+- 5 networks;
+- no spatial inputs. **`spatial` = 1** also feeds where the light sits in the
+  frame (the centre and the outer band vs the whole crop, how far from the
+  centre the brightest / darkest tenth sit; the same for a turned or flipped
+  scan). Tried on 2026-12-09: a small, mixed gain (4–5 of 8 rolls better, mean
+  −0.0005) — not enough to adopt. Worth re-trying as rolls accrue.
 
 2506-1 is the one roll where it loses. That is the only roll where you broadly
 edited offset and D max, a style the other rolls don't teach. Details:
@@ -93,6 +99,36 @@ edited offset and D max, a style the other rolls don't teach. Details:
 
 Retrain after changing an upstream stage (vignette, film base, crop): the model
 learned on what those stages produced, and the preset will warn about it.
+
+## Looking at the misses
+
+The numbers say how far off a held-out roll is; `tests/heldout_examples.py`
+shows it. For a colour look roll it trains the roll's held-out model (all the
+other colour rolls; with the same knobs it is exactly the cross-validation's
+fold model, so you get that session's numbers), then draws contact sheets: your
+approved picture on top, that model's picture below, each frame captioned with
+its error and how much brighter or darker the model printed it.
+
+    uv run python auto_negadoctor/tests/heldout_examples.py 2404-06-1
+    uv run python auto_negadoctor/tests/heldout_examples.py 2404-06-1:DSC_0015,DSC_0016 --current
+    uv run python auto_negadoctor/tests/heldout_examples.py 2410-1 --set spatial=1
+
+- Without frames it picks the roll's worst runs of neighbouring frames (a
+  frame is a miss at ≥ 2× the roll's median; `--factor`), one sheet each
+  (`--clusters 3`), with a neighbour on each side (`--context 1`).
+- `--current` adds a row with the base preset's own model. That model was
+  usually trained on this roll (the row label says so), which shows how much
+  of a miss is the model not having seen the roll.
+- The knobs are the trainer defaults. `--config NAME|PATH` takes a calibration
+  config's knobs (a recorded session's `config.json` reproduces its folds), and
+  `--set KEY=VALUE` changes one, to see what a variant does to these frames.
+  The base preset is `presets/active.txt`'s unless `--base-preset` or the config
+  names one.
+- The sheets are your photos, so they go to a temp folder
+  (`%TEMP%/negadoctor_heldout_examples/<date_time>/`; `--out` to choose),
+  never into the repo, with `errors_<roll>.txt` (every frame's held-out error).
+- Colour rolls only: B&W rolls have no network. Needs `uv sync --group nn`; one
+  roll takes a few minutes (one fold's 5 members).
 
 ## Black & white rolls
 
@@ -119,7 +155,13 @@ With *cross-validate*, each B&W roll is scored by a prior fitted on the OTHER
 B&W rolls, against the base preset's own B&W inversion: its model's B&W prior,
 else its colour prior in B&W mode (before 2026-12-05: the analytical one). The prior is written only when
 it wins on at least 3/4 of them with no new clipping frames, so it needs at
-least 2 B&W rolls.
+least 2 B&W rolls. When it loses, `train` copies the base model's B&W prior
+into the new model instead, so B&W rolls keep their current look.
+
+The knob **`bw_prior_always`** = 1 writes the freshly fitted prior even when it
+loses (the verdict is still scored and reported). The retrain chain sets it under
+*adopt_all*: a retrain from scratch must not inherit the old model's B&W look.
+From a terminal: `--set bw_prior_always=1`.
 
 First run (2026-12-04, 2 B&W rolls): DO NOT ADOPT. A prior fitted on 2306-07-1
 beat the analytical on 2308-10-1 (median EMD 0.0444 → 0.0188, 35/38 frames).

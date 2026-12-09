@@ -5,7 +5,8 @@ calibration kind `retrain_chain` (a PIPELINE kind: common/calibration/runner.py)
     uv run python auto_negadoctor/tests/run_calibration.py \\
         --config auto_negadoctor/tests/calibrations/configs/retrain_chain.json
     uv run python auto_negadoctor/tests/retrain_chain.py [--base P] [--tag T]
-        [--start-at S] [--stop-after S] [--activate] [--dry-run]   (same, no config)
+        [--start-at S] [--stop-after S] [--activate] [--adopt-all] [--dry-run]
+        (same, no config)
 
 The steps (docs/adding_a_gt_roll.md), each on the preset the step before produced:
   1. vignette  — its config evaluated as is (method none); RE-FITTED with the
@@ -26,7 +27,9 @@ and a preset = the current base with that stage swapped in — `chain_<tag>_<n>_
 the next step's base. A step that does NOT win keeps the base preset's stage,
 which is allowed only while that stage still sits on the upstream values it was
 trained on (no upstream warning); otherwise the chain STOPS, because a stage
-must never run on a different upstream than it learned.
+must never run on a different upstream than it learned. With adopt_all
+(`--adopt-all`) every retrained step is adopted whatever its verdict (the
+verdict is still computed, reported and marked).
 
 When the last step is reached the result is written as preset `chain_<tag>`; with
 activate it becomes darktable's (presets/active.txt) — only when it has no
@@ -35,7 +38,8 @@ upstream warnings. The chain records its own session `<date>_retrain_chain_NN/`
 
 The config (`fit`): method `run` | `plan` (print the plan, run nothing);
 base_preset ("" = darktable's active preset), tag ("" = today's date, + b/c/…
-when taken), start_at / stop_after (step keys), activate (0/1), and
+when taken), start_at / stop_after (step keys), activate (0/1), adopt_all (0/1),
+and
 <step>_config (which config each step runs). Exit code: 0 done / nothing to
 change / plan, 2 stopped, 1 error.
 """
@@ -117,7 +121,11 @@ def method_params():
               ("stop_after", steps, STEPS[-1].key),
               ("activate", calib_runner.Choice(
                   [(0, "no — leave presets/active.txt alone"),
-                   (1, "yes — make the final preset darktable's")]), 0)]
+                   (1, "yes — make the final preset darktable's")]), 0),
+              ("adopt_all", calib_runner.Choice(
+                  [(0, "no — adopt a step only when its verdict wins"),
+                   (1, "yes — adopt every retrained step, whatever its verdict")]),
+               0)]
     for s in STEPS:
         params.append((f"{s.key}_config",
                        calib_runner.Choice(lambda k=s.kind: configs_of_kind(k),
@@ -153,6 +161,13 @@ KNOB_DOCS = {
     "activate": "yes = write the final preset into presets/active.txt (darktable "
                 "uses it from its next run) — only when it has no upstream "
                 "warnings, i.e. every stage sits on what it was trained on.",
+    "adopt_all": "yes = adopt every retrained step even when its held-out verdict "
+                 "loses (each later step then trains on it); the verdicts are still "
+                 "computed and reported, and a step adopted against its verdict is "
+                 "marked so. For retraining EVERYTHING on new ground truth "
+                 "(user's decision 2026-12-08: \"why would they be kept, when I "
+                 "asked you to retrain everything?\"). The vignette is still only "
+                 "re-fitted when a roll is rejected.",
 }
 for _s in STEPS:
     KNOB_DOCS[f"{_s.key}_config"] = (
@@ -177,6 +192,7 @@ def chain_options(fit):
          "start_at": fit.get("start_at") or STEP_KEYS[0],
          "stop_after": fit.get("stop_after") or STEP_KEYS[-1],
          "activate": bool(int(fit.get("activate") or 0)),
+         "adopt_all": bool(int(fit.get("adopt_all") or 0)),
          "configs": {s.key: fit.get(f"{s.key}_config") or s.config for s in STEPS}}
     if o["method"] not in METHODS:
         raise ChainError(f"method {o['method']!r}: expected one of {list(METHODS)}")
@@ -407,7 +423,8 @@ def adopter_ns():
 
 
 def run_chain(base, tag, steps, configs=None, schema=None, runner=run_session,
-              log=print, activate=False, active_file=ACTIVE_FILE, comment=""):
+              log=print, activate=False, active_file=ACTIVE_FILE, comment="",
+              adopt_all=False):
     """Run `steps` on top of preset `base`; returns the summary dict.
     `runner(step, config_name, base, extra_args, comment, log)` -> session dir."""
     schema = schema or tuning._schema
@@ -418,7 +435,8 @@ def run_chain(base, tag, steps, configs=None, schema=None, runner=run_session,
         return summary
     state = {"base": base, "changed": False}
     try:
-        _run_steps(summary, state, tag, steps, configs, schema, runner, log, comment)
+        _run_steps(summary, state, tag, steps, configs, schema, runner, log, comment,
+                   adopt_all)
     except ChainError as ex:
         log(f"[chain] ERROR: {ex}")
         summary["status"] = f"error: {ex}"
@@ -446,9 +464,11 @@ def run_chain(base, tag, steps, configs=None, schema=None, runner=run_session,
     return summary
 
 
-def _run_steps(summary, state, tag, steps, configs, schema, runner, log, comment):
+def _run_steps(summary, state, tag, steps, configs, schema, runner, log, comment,
+               adopt_all=False):
     """The step loop of run_chain; `state` carries the current base preset and
-    whether anything was adopted (kept up to date for an error mid-way)."""
+    whether anything was adopted (kept up to date for an error mid-way).
+    `adopt_all`: a step whose verdict loses is adopted too (marked so)."""
     for st in steps:
         base = state["base"]
         n = STEP_KEYS.index(st.key) + 1
@@ -484,12 +504,16 @@ def _run_steps(summary, state, tag, steps, configs, schema, runner, log, comment
             log("[chain] a roll's vignette is rejected — re-fitting the estimator")
             s = runner(st, cfg_name, base, [], note + ": re-fit", log)
         else:
-            s = runner(st, cfg_name, base, [], note, log)
+            # adopt_all = a from-scratch retrain: the inversion's B&W prior is the
+            # one fitted now, never the old model's carried over
+            extra = (["--set", "bw_prior_always=1"]
+                     if adopt_all and st.key == "inversion" else [])
+            s = runner(st, cfg_name, base, extra, note, log)
         rec["sessions"].append(s.name)
         wins, line = session_outcome(st, s)
         rec["verdict"] = line
         log(f"[chain] {line}")
-        if wins:
+        if wins or adopt_all:
             plan = adopt.plan_adopt(schema, s, stage_name, adopter_ns())
             clash = [str(p) for p in (plan["path"], plan["model_dst"])
                      if p is not None and Path(p).exists()]
@@ -498,7 +522,10 @@ def _run_steps(summary, state, tag, steps, configs, schema, runner, log, comment
             adopt.apply_adopt(schema, plan)
             stages = adopt.composite_stages(schema, base, {st.stage: stage_name})
             info = adopt.write_composite(schema, stages, schema.preset_path(preset))
-            rec["action"] = (f"ADOPTED as stage preset {stage_name} -> preset {preset}")
+            rec["action"] = (("verdict lost, ADOPTED anyway (adopt_all)" if not wins
+                              else "ADOPTED")
+                             + f" as stage preset {stage_name} -> preset {preset}")
+            rec["adopted_despite_verdict"] = not wins
             rec["stage_preset"], rec["preset"] = stage_name, preset
             if info["warnings"]:
                 rec["warnings"] = info["warnings"]
@@ -531,7 +558,9 @@ def _report(summary, opts):
     lines = [f"# Retrain chain `{summary['tag']}`", "",
              f"- started: {summary['started'].isoformat(timespec='seconds')}",
              f"- base preset: `{summary['base']}`",
-             f"- steps: {opts['start_at']} → {opts['stop_after']}",
+             f"- steps: {opts['start_at']} → {opts['stop_after']}"
+             + ("; adopt_all: every retrained step adopted, whatever its verdict"
+                if opts.get("adopt_all") else ""),
              f"- status: **{summary['status']}**"]
     if opts.get("comment"):
         lines.append(f"- comment: {opts['comment']}")
@@ -599,7 +628,8 @@ def write_session(summary, log_lines, config, opts, calib_dir=CALIB_DIR, wall=0.
                created=summary["started"].isoformat(timespec="seconds"),
                resolved={"base_preset": summary["base"], "tag": summary["tag"],
                          "start_at": opts["start_at"], "stop_after": opts["stop_after"],
-                         "activate": opts["activate"], "configs": opts["configs"]})
+                         "activate": opts["activate"], "adopt_all": opts["adopt_all"],
+                         "configs": opts["configs"]})
     (d / "config.json").write_text(json.dumps(cfg, indent=2))
     res = {k: v for k, v in summary.items() if k != "started"}
     res["wall_seconds"] = round(wall, 2)
@@ -669,6 +699,8 @@ def run_config(config, schema=None, step_runner=run_session, calib_dir=CALIB_DIR
         print(f"  final preset: chain_{tag}"
               + ("  (then presets/active.txt, if no upstream warnings)"
                  if opts["activate"] else ""))
+    if opts["adopt_all"]:
+        print("  adopt_all: every retrained step is adopted, also when its verdict loses")
     if opts["method"] == "plan":
         print("plan only: nothing run")
         return 0
@@ -682,7 +714,8 @@ def run_config(config, schema=None, step_runner=run_session, calib_dir=CALIB_DIR
     t0 = time.perf_counter()
     summary = run_chain(base, tag, steps, configs=opts["configs"], schema=schema,
                         runner=step_runner, log=log, activate=opts["activate"],
-                        active_file=active_file, comment=config.get("comment") or "")
+                        active_file=active_file, comment=config.get("comment") or "",
+                        adopt_all=opts["adopt_all"])
     wall = time.perf_counter() - t0
     d = write_session(summary, log_lines, config, opts, calib_dir, wall)
     print("")
@@ -722,13 +755,16 @@ def main(argv=None):
     ap.add_argument("--activate", action="store_true",
                     help="make the final preset darktable's (presets/active.txt) "
                          "when it has no upstream warnings")
+    ap.add_argument("--adopt-all", action="store_true", dest="adopt_all",
+                    help="adopt every retrained step, whatever its verdict "
+                         "(still computed and reported)")
     ap.add_argument("--dry-run", action="store_true", help="= method plan")
     ap.add_argument("--comment", default="")
     args = ap.parse_args(sys.argv[1:] if argv is None else argv)
     fit = {"method": "plan" if args.dry_run else "run",
            "base_preset": args.base or "", "tag": args.tag or "",
            "start_at": args.start_at, "stop_after": args.stop_after,
-           "activate": int(args.activate)}
+           "activate": int(args.activate), "adopt_all": int(args.adopt_all)}
     return run_config({"kind": KIND, "rolls": [], "comment": args.comment, "fit": fit})
 
 

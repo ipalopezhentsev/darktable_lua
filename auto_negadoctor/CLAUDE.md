@@ -149,8 +149,7 @@
      On the reference roll:
      strength 0.35 / radius 0.075 / steepness 0.60, fit residual 0.004,
      corner falloff ~30% (the user's hand value is stronger — 0.751/0.097/
-     0.5 ON TOP of lensfun — they may over-correct visually; informational
-     comparison in test_calibration).
+     0.5 ON TOP of lensfun — they may over-correct visually).
    - **roll-wide film base = the NN film base** (`FILM_BASE_NN_MODEL`, see "NN
      film base (spec 10)"): every frame's brightest pixels — on the FULL
      UNCROPPED, vignette-corrected frame, exposure-normalized; the base usually
@@ -359,8 +358,7 @@ What differs for B&W (`bw=True`, resolved from `prep["bw"]`):
 - **Debug UI on a B&W frame (2026-12-03, user: "no colour on B&W"):** the shared
   histogram draws ONE grey luma curve and the pipette reads `L` (base hook
   `_histogram_mono()`); the colour wheels + R/G/B wb sliders are hidden (a note
-  says why); the item table drops the wb rows and the highlight-patch row; keys
-  2/3 select nothing; the header reads `B&W · …`. `_corrected_params` IGNORES wb
+  says why); the item table drops the wb rows; the header reads `B&W · …`. `_corrected_params` IGNORES wb
   overrides on B&W (e.g. rebuilt from an older applied XMP) and a film-base pick /
   global-base preview moves only the Dmin LEVEL (`_bw_level`) — a raw rect
   colour would re-tint the frame. The clip spikes / meter stay red/blue (warnings,
@@ -472,7 +470,8 @@ markup clears it.
 **Still analytical for B&W:** nothing (the analytical film base + crop were
 deleted 2026-12-04, the inversion 2026-12-05; `chain_05Dec2026`'s direct model
 carried a `prior_bw`, adopted by the user's decision at 2/3 held-out rolls; `chain_05Dec2026b`'s, since 2026-12-06, won 3/4 with 1905-1; `chain_06Dec2026`
-carries that one over, since 2026-12-07). A
+carries that one over, since 2026-12-07; `chain_09Dec2026`'s, since 2026-12-09, is
+fitted fresh and won 4/4). A
 preset whose direct model has no `prior_bw` fails B&W rolls.
 
 No Lua change was needed: `film_stock` rides in the hex blob the apply path
@@ -511,13 +510,17 @@ is unchanged; only the launch point moved.
   (1) apply annotations back, (2) delete temp folder; the UI writes
   `close_choices.txt` and — only when apply is chosen — the base hook
   `write_apply_results` (was `_write_applied_results`) writes `applied_results.txt`
-  (`OK|stem|params=<hex>|crop=L,T,R,B`, params = `_corrected_params` over the auto
-  analysis; crop = the user's crop annotation else the auto content
-  border, normalized [0,1]). Lua reads `close_choices.txt`; if apply, it applies
-  per frame: vignette (`apply_lens_in_place`), crop (`apply_crop_new_item`, crop
-  module modversion 3, 4 LE floats + 8 zero bytes — positions are
-  post-orientation so orientation is preserved, the flip entry is never touched)
-  and negadoctor (`apply_negadoctor_new_item` — ALWAYS a NEW history item), and
+  (`OK|stem|params=<hex>|crop=L,T,R,B[|flip=T|flip_base=B]`, params =
+  `_corrected_params` over the auto analysis; crop = the user's crop annotation
+  else the auto content border, normalized [0,1]; flip = the orientation, see
+  "Orientation"). Lua reads `close_choices.txt`; if apply, it applies per frame
+  (`apply_frame_results`, shared with Apply From Folder): vignette
+  (`apply_lens_in_place`), orientation (`apply_orientation`: a marked flip entry
+  when the frame must turn), crop (`apply_crop_new_item`, crop module modversion
+  3, 4 LE floats + 8 zero bytes — positions in the frame AFTER the flip, which
+  Python maps by the turn; skipped with a warning when the frame was re-oriented
+  in darktable since the export) and negadoctor (`apply_negadoctor_new_item` —
+  ALWAYS a NEW history item), and
   deletes the temp dir if chosen (default keep). **Continuous edit:** re-running on
   already-inverted frames re-analyzes the clean negative and stacks the new
   corrections as fresh negadoctor/crop history entries on top. Both crop and
@@ -539,13 +542,30 @@ is unchanged; only the launch point moved.
   the folder's auto-detection is applied where a frame has none. `_corrected_params`
   degrades gracefully when a frame's TIFF is absent (direct print/wb/crop overrides
   need no pixels; only film-base patch re-derivation does). This is the
-  "push my calibration ground truth back into darktable" path.
+  "push my calibration ground truth back into darktable" path. On a SAVED
+  ground-truth session (since 2026-12-09) the window edits a working copy: the
+  edits reach darktable, the session stays as it was unless you Save as new,
+  and the hand-off files land in the chosen folder (`handoff_dir`) — see "Saved
+  GT sessions are read-only".
 - **AutoNegadoctor_Remove** (`remove_negadoctor_selected`) — strip ALL the
   modules the apply flow writes — **negadoctor + crop + lens/vignette** — from
   the selected frames' history (renumbers entries, fixes history_end) for a
   clean re-run after algorithm changes. Generalized over `remove_modules_in_place
-  (image, opset)` with `REMOVE_OPS = {negadoctor, crop, lens}`; reports per-op
-  counts. NOTE: this also removes a manually-set crop or lens distortion/TCA
+  (image, opset)` with `REMOVE_OPS = {negadoctor, crop, lens, flip}`, where flip
+  takes only OUR flip entries (`dt_flip.is_marked`: multi_name
+  "auto_negadoctor" — the preset's flip and your own darkroom turns stay); an
+  opset value may be a predicate over the entry. Reports per-op counts
+  ("N orientation"). **masks_history moves with the history (fixed
+  2026-12-09):** darktable attaches a masks_history row to the step whose num
+  equals its `mask_num` and DROPS a row naming no step, so renumbering history
+  alone left every later retouch (auto_retouch's dust healing, hand-drawn
+  spots) pointing at a stale num: it healed nothing (confirmed with darktable-cli
+  on a real frame of roll 2512-2601-1). `dt_utils.renumber_masks_history(xmp,
+  new_num_of, removed)` now drops the rows of removed steps and renumbers those
+  of surviving ones (rows naming no step are left alone). Frames broken by the
+  old version are cleaned by auto_retouch's AutoRetouch_Remove (then re-run
+  AutoRetouch). Guarded by `tests/test_lua_plugin.test_remove_moves_masks`.
+  NOTE: this also removes a manually-set crop or lens distortion/TCA
   correction (no reliable signal distinguishes ours from the user's), so it's
   destructive of those — re-apply afterwards if needed.
 - **AutoNegadoctor_Calibration** (`open_calibration_ui`, 2026-11-29) — launches
@@ -648,8 +668,7 @@ composes correctly because the user's ground truth IS the sRGB export
 crop/dust debug UIs too (same wide-gamut over-saturation).
 Markers: the GLOBAL film base (gold box on the frame the roll's base came from —
 the NN model's winner, or your override's source), the film-base patch box
-(orange, shown while it is selected: key 1), highlights patch (white),
-corrections (dashed green). **Film-base frame (2026-12-04, user: "make global
+(orange, shown while it is selected: key 1), corrections (dashed green). **Film-base frame (2026-12-04, user: "make global
 film base more prominent"):** the roll OPENS on that frame (base hook
 `initial_image_index`; in run mode the view jumps there once the frame streams
 in, unless you already moved — `_user_moved`), the thumbnail strip marks it
@@ -747,13 +766,30 @@ look … (keeps its crop)", the info messages, Help → Shortcuts). The base key
 its own physical-key map and never falls through to the plain-letter binding, so
 Ctrl+C never also clears a correction. Smoke step
 `copy_paste_params` asserts the annotated-not-auto copy and the cross-frame paste.
+**Reset look (2026-12-09, Adjust menu; user: "erase all my look edits (except
+crop), as if I pressed C on each of the params"):** *Reset look on this frame*
+/ *Reset look on ALL frames…* (`_reset_look`; the all-frames one asks first,
+`_confirm_reset_look`) clears every `print_overrides` + `wb_overrides` entry,
+so the frame shows the preset's look (with a crop rect: the NN's output for
+that crop, as C would). The crop, the film base (patch + global override) and
+notes stay. Each reset frame is snapshotted first (its S slot), so **Z** brings
+its look back. The frames are saved at once (one parallel pass for the
+`shown` records), and their thumbnails re-render. Smoke step `reset_look`.
 Any correction/override **live re-renders the inversion**
 (debounced): a corrected film base re-derives Dmin and re-runs the direct NN
-(`_nn_repredict`), a corrected highlights patch re-derives wb_high (darktable's
-picker), print overrides replace their values; **X toggles
+(`_nn_repredict`), print overrides replace their values; **X toggles
 between the corrected render and the algorithm's default** for A/B
-comparison (badges mark which is shown). The info panel shows what wb the
-corrected patch produces vs applied. **Shadows/highlights color wheels**
+comparison (badges mark which is shown). **The highlights patch is gone
+(2026-12-08, user: "why do we still need wb hi patch?"):** it was darktable's
+wb_high picker, a tool of the analytical inversion. Nothing has detected one
+since 2026-12-05 (the analysis writes `"patches": {}`), the direct NN sets
+wb_high and the highlights wheel is its manual control, and calibration never
+read it. It also made the screen re-derive wb_high in a way the GT loaders don't
+copy. `PATCHES` is now just the film base. Such patches (and their notes) in
+older annotation files are ignored on load, like the shadow patch before them.
+The only one in a latest GT session (2511-12-1 DSC_0020) sat under a highlights
+wheel override, which wins, so no approved picture changed.
+**Shadows/highlights color wheels**
 (spec 02, right panel below the item-table sash): two `ColorWheel` widgets
 set `wb_low` / `wb_high`
 **directly** with live preview — drag the marker, the inverted preview
@@ -970,16 +1006,6 @@ behavior (and self-test non-trivial checkers).
   spec 04: identity→0, a uniform brightness lift→luma EMD ≈ Δ/256 with the color
   term ~0, a pure chroma cast→color term >0 with luma_signed tiny, EMD monotone
   in shift, clip-mass detection).
-- `tests/test_calibration.py` — runs the pipeline on `tests/images/` (the
-  ORIGINAL sRGB JPEG exports) and compares against the user's manual
-  inversions in `tests/fixtures/manual_xmps/` (same roll). Gates Dmin ONLY;
-  wb and D_max informational (wb: gamut-clipped JPEGs + different upstream
-  WB; D_max: our holder-free content-percentile definition diverges from
-  darktable's whole-area pick by design, and the print tune compensates).
-  NOTE: the JPEGs were exported under the same upstream pipeline state (WB
-  etc.) as the manual sessions — the newer TIFF fixtures were exported from
-  FRESH imports with different WB defaults, so manual-XMP comparison is only
-  valid on the JPEGs. Don't "upgrade" this test to the TIFFs.
 - `tests/fixtures/rolls/<roll_id>/` — ONE folder per annotated roll, holding
   EVERYTHING for that roll together (see `fixtures/rolls/README.md`): its
   linear-Rec2020 float TIFF exports (**NOT committed** — `*.tif` is
@@ -1084,7 +1110,11 @@ behavior (and self-test non-trivial checkers).
 - `tests/test_continuous_edit.py` — continuous-edit annotation seeding follows
   the darktable state (fixture-free): apply → re-run continues the edit; apply →
   Remove → re-run on the reused folder starts fresh; a darkroom negadoctor tweak
-  beats the old sidecar; unapplied work resumes; legacy unstamped sidecars.
+  beats the old sidecar; unapplied work resumes; legacy unstamped sidecars; the
+  orientation stamp (`xmp_flip`: a darktable turn drops only the marking, a
+  changed base makes the sidecar stale and the reconstructed crop is mapped
+  back into the export frame).
+- `tests/test_orientation.py` + `tests/test_lua_plugin.py` — see "Orientation".
 - `tests/test_nega_torch.py` — the differentiable render + loss of the NN mode
   (spec 07): torch == numpy render/colorout (f64 ~1e-15, f32 <2e-5), batched
   params, sorted-W1 == binned histogram EMD, NaN-free gradients at every kink,
@@ -1156,7 +1186,8 @@ Reworks tuning from lost stdout into **recorded, reproducible sessions** under
       film base). Verified identical on all 8 rolls (dry run). Guarded by
       `tests/test_convert_legacy_gt.py`.
     - Review afterwards: Apply From Folder on the converted folder finds the
-      TIFFs one level up and auto-saves edits in place (still new-format).
+      TIFFs one level up. Its edits went into the folder until 2026-12-09; a
+      saved session is read-only since (Save as new keeps edits).
   - It refuses to overwrite, then shows `tests/check_gt_rolls.py`'s per-roll
     summary.
 - **Retrain.** `tests/retrain_chain.py` = the PIPELINE calibration kind
@@ -1173,18 +1204,30 @@ Reworks tuning from lost stdout into **recorded, reproducible sessions** under
   preset `chain_<tag>_<n>_<step>`; the final one is `chain_<tag>`.
 - **Rejection rule.** A losing step keeps the base's stage only while
   `adopt.stage_upstream_ok`, else the chain STOPS.
+- **Adopt all** (`adopt_all` / `--adopt-all`, 2026-12-09; the user overrode
+  every lost verdict of chains 05Dec2026 and 08Dec2026b by hand): every
+  retrained step is adopted, a losing one marked "verdict lost, ADOPTED anyway"
+  (`adopted_despite_verdict` in results.json); the verdicts are still computed
+  and reported. Off by default. It is the FROM-SCRATCH mode: no old model may
+  shape the result, so it also runs the inversion step with `--set
+  bw_prior_always=1` (the freshly fitted B&W prior is written even when its
+  verdict loses; without it the old model's prior is carried). What the base
+  preset still supplies is only the vignette (not learned from GT, and part of
+  the approved pictures: the `shown` records were seen through it) and the
+  yardstick each verdict is reported against.
 - **Activation.** `--activate` switches active.txt only when the final preset has
   no upstream warnings.
 - **Its parameters** (`fit`): method run / plan, base_preset (manager dropdown),
-  tag, start_at / stop_after, activate, `<step>_config` (Choice dropdowns of that
-  kind's configs).
+  tag, start_at / stop_after, activate, adopt_all, `<step>_config` (Choice
+  dropdowns of that kind's configs).
 - **Record.** Its own session `<date>_retrain_chain_NN/` (config / results /
   report.md / chain.log) + `INDEX_retrain_chain.md`, so it shows in Results.
 
 **Revisiting GT:** the calibration manager's **Ground truth** tab (`NegaAdapter.gt_rolls` /
 `gt_edit_argv`) lists `fixtures/rolls/` with each roll's GT kinds + sessions +
-`check_gt_rolls` summary, and opens `debug_ui.py <newest session>` for in-place
-editing (no darktable apply). The session picked in its dropdown is described
+`check_gt_rolls` summary, and opens `debug_ui.py <newest session>` to review
+and edit it (no darktable apply; the session itself is read-only — edits are kept
+only by **Save as new**, see "Saved GT sessions are read-only"). The session picked in its dropdown is described
 above the summary (`gt_session_text`: saved / from / reviewed, the preset —
 "(deleted since)" when gone — and the 4 models its frames were analysed with,
 film type, film base, edit counts, which newer session overrides it); the tab
@@ -1196,17 +1239,218 @@ polled every 2 s while shown). The debug UI's window title names the roll
 onto the active preset): such a window has **Ground truth → Save as new
 ground-truth session…** (`_save_as_new_gt_session`; shown when the opened folder
 is a saved session — `gt_session.json`, or `<rolls>/<roll>/<session>/` — and not
-run / apply mode). The window snapshots the session's JSON files on open
-(`add_gt_roll.snapshot_session`, before anything writes). The command persists a
-switched preset + the current frame, asks the session name + reviewed ticks
-(pre-ticked from the opened session's manifest), writes the new sibling session
-(`save_gt_session_as`: every frame's settings + marking + a fresh manifest with
-`from: <roll>/<old>`), puts the opened session back byte for byte
-(`restore_session`: rewrites changed files, deletes markings / settings made
-since, leaves `debug_report.txt`), then re-points the window (`session_dir`,
-snapshot, title) at the new session. Edits are absolute (`corrected`), so a
-preset switch keeps them; params a frame never overrode take the new preset's
-values, which untouched = approved then accepts.
+run mode). The command persists a switched preset + the current frame, asks the
+session name + reviewed ticks (pre-ticked from the opened session's manifest),
+writes the new sibling session from the window's working copy
+(`save_gt_session_as(…, source=<the opened session>)`: every frame's settings +
+marking + a fresh manifest with `from: <roll>/<old>`), then re-points the window
+at the new session (`_gt_repoint`: a fresh working copy of it, the old copy
+removed, title). The opened session is never written (until 2026-12-09 the
+window edited it in place and this command put it back from a snapshot —
+`snapshot_session` / `restore_session`, now only used to recover a crashed
+window's copy). Edits are absolute (`corrected`), so a preset switch kept them.
+Until 2026-12-08, params a frame never overrode took the new preset's values,
+and untouched = approved then accepted them.
+
+**Saved GT sessions are read-only** (2026-12-09, the user: "should we make gt
+immutable, that is any edits to it should force the user to save new gt if he
+wants to keep the edits" — yes):
+- **The problem:** the window used to edit the opened session IN PLACE. Every
+  edit was auto-saved into it, a preset switch re-baked its settings, and a
+  gone-model move re-saved it at once — so just opening, poking and closing a
+  session changed ground truth that calibrations had been run on (and made
+  their recorded held-out baselines stale).
+- **The working copy:** opening a saved session (`gt_session_roll` not None,
+  not run mode — so the Ground truth tab AND Apply From Folder) copies its
+  settings + markings + manifest into `%TEMP%/negadoctor_gt_edit/<roll>__<session>__XXXX/`
+  (`add_gt_roll.open_working_copy`, `.gt_work.json` = source, pid, opened, the
+  per-file baseline `session_state`). `session_dir` is the copy;
+  `_gt_source` the saved session (negatives, exif, the title, the frozen kinds
+  and the save-as read it). The title says "(read-only: Save as new to keep
+  edits)". `gt_session_roll` refuses the copy itself (it holds `.gt_work.json`),
+  so nothing saves INTO temp by mistake.
+- **Closing:** with changes (`_gt_changed` = `work_changed`: a marking compared
+  without its `shown` record and empty containers; a preset switch counts)
+  it asks **Save as new session… / Discard edits / Cancel** (`_ask_unsaved_gt`);
+  with none it closes silently. The copy is then removed (and the
+  `negadoctor_gt_edit` folder once empty), the window's `debug_report.txt` with
+  it — nothing lands in the session folder.
+- **The gone-model move** happens in the copy only and is no edit
+  (`set_baseline` after it; edits made before it landed stay unsaved,
+  `_gt_force_dirty`). It runs again on every open until a Save as new.
+- **Crash recovery:** a copy whose window's process is gone
+  (`leftover_copies`, pid check) is offered back on the next open of that
+  session if it holds edits (`_ask_recover` → `recover_into`; they then count as
+  unsaved), else removed silently. A copy of a still-running window is left
+  alone.
+- **Several windows at once** share only the root folder: each gets its own
+  `mkdtemp` folder, and every destructive step is limited to copies of the SAME
+  session (`source` = its resolved path) whose window's process is gone. A
+  leftover is taken by an atomic rename (`claim_leftover`, `__claimed<pid>`), so
+  two windows opening that session at once can't both recover it; the scan
+  skips a copy that vanishes under it, and opening retries when another window
+  removed the empty root between `mkdir` and `mkdtemp`. Two windows on the SAME
+  session edit separate copies: neither sees the other's edits, and each keeps
+  them only by its own Save as new (as differently named sessions — the newest
+  name wins).
+- **Apply From Folder** on a saved session: edits go to darktable, not into the
+  GT. darktable's hand-off files (`applied_results.txt`, `close_choices.txt`)
+  are written where Lua reads them — the chosen folder (`handoff_dir()`, a base
+  hook; git-ignored under fixtures/) — so the Lua side is unchanged.
+- Verified on temp copies of real rolls (hard-linked TIFFs): 2506-1 edit +
+  Discard → asked once, the session byte-identical; edit + Save as new → the
+  new session (`from:` the old one, same reviewed kinds) differs in picture on
+  the edited frame only, the old one byte-identical; 2209-3 (B&W) and 2305-1
+  (colour), whose model `nn_direct_05Dec2026` is gone: opened, moved onto
+  `chain_09Dec2026` in the copy, closed with no question, the session
+  byte-identical. No working copy left behind.
+- **Tests:** `test_add_gt_roll.test_working_copy` (the helpers),
+  `test_debug_ui_new_session`, `test_debug_ui_read_only` (view-only, crash
+  recovery, the close prompt, apply-mode hand-off), and the read-only parts of
+  `test_debug_ui_gt_frozen` / `_shown_record` / `_gone_model`.
+
+**A saved GT session keeps the picture it approved** (2026-12-08, the user's
+rules: GT is immutable, untouched = approved, and the preset dropdown must stay
+usable: "picture UNCHANGED, X shows the NEW preset's look, the auto column
+changes, the correction column RECEIVES overrides"):
+- **The bug:** a preset switch re-baked every frame's `_debug_nega.json`
+  (`_persist_active_session`), so the film base, uncorrected crops and every
+  unedited look value became the new preset's output. Measured on the 4 rolls
+  re-edited 2026-12-07/08 after switching to `chain_06Dec2026`: untouched values
+  moved on 25–38 frames per roll (median gamma 0.24–0.55, shadows wb 0.12–0.22 D).
+  Those new sessions were then re-edited by the user to their new taste and ARE
+  the ground truth; they must never be reverted.
+- **The fix — approved values become overrides:** `_gt_frozen` = the opened
+  session's reviewed kinds (`_gt_frozen_kinds`: gt_session.json; legacy = all;
+  empty in run mode / a temp folder).
+- `_apply_reanalysis_result(…, intent)` does two things:
+  - before installing the new frames, `_gt_capture` records what the picture
+    shows (`_shown_params_of` = `_corrected_params` per frame, in parallel
+    behind the progress overlay; `_shown_border`; vignette; a B&W frame's
+    Dmin / wb / `bw_neutral`);
+  - after it, `_gt_materialize` keeps them as overrides against the new auto
+    values (exact compare, `_same_value` rel 1e-6).
+- What each approved kind becomes:
+  - film base or look (preset switch, no global base of yours yet) →
+    `_on_preset_selected` analyses on `_approved_base_override()` (the active or
+    baked override, else the NN winner, else the legacy `is_global_winner`
+    applied Dmin), and the landing pins it as the user's `global_base`
+    (`_load_gt_film_base` then reads the same colour + rect);
+  - crop → `crop_correction` where the approved border differs from the new
+    auto border (the user's own rect kept as drawn);
+  - look → print overrides + wheel overrides, computed after the crop step
+    (a corrected crop re-runs the NN; that output is the comparison base). An
+    override the new auto equals is dropped.
+- What has no override is put back into the frames: the vignette, and a B&W
+  frame's neutralization (it is fit over the AUTO crop, so a new crop model
+  shifts it, by up to 0.015 in wb on 2209-3).
+- `intent="base"` (Set / Clear global film base) keeps only the crops. The look
+  follows the new base, as everywhere.
+- **Film type:** `_set_bw_mode` refuses when film base or look is approved.
+- **Deleted baked preset:** `_preset_to_run` runs darktable's active preset
+  instead.
+- **Verified** on temp copies (hard-linked TIFFs) of 2506-1 (latest + legacy
+  `gt_0_converted`), 2410-1 and B&W 2209-3, switching between `chain_06Dec2026`
+  and `chain_05Dec2026b`: every frame's params, crop and vignette are bit-identical
+  after the switch and after reopening, and the GT film base is identical.
+- **Test:** `test_add_gt_roll.test_debug_ui_gt_frozen`.
+
+**Calibration trains on exactly what the screen showed** (2026-12-08, the user:
+"GT I SHOW I APPROVED … WE SHOULD CALIBRATE TO EXACTLY WHAT I SAW AND SAVED AS GT,
+THAT INCLUDES FILM BASE, CROP AND LOOK"):
+- **The gap:** the look GT was the stored settings + the explicit overrides
+  (`gt_params_for_frame`), but the screen is `_corrected_params`. They differ:
+  - a corrected crop re-runs the frame's NN (`_nn_repredict`), which moves values
+    you never touched (black / exposure / wb). Nearly every frame of the latest
+    sessions has a crop rect;
+  - a film-base patch re-derives Dmin (B&W: re-levels it);
+  - B&W frames ignore wheel overrides, and the direct trainer re-neutralized the
+    B&W GT over the scoring crop.
+- **Measured on the 12 latest sessions** (8-bit mean abs, in the shown crop):
+  - 2209-3: 7 frames ≥ 1 level, worst 0025 = 18.8 (exposure 0.981 shown vs 1.047
+    trained);
+  - 1905-1: 10 frames ≥ 1 level, worst 5.4;
+  - colour rolls: up to 2.9 levels (2410-1 DSC_0008).
+- **The record:** every annotation save writes `shown`
+  (`NegadoctorDebugUI._shown_record`). It holds:
+  - `params`: every value of the picture, full precision, derived with the
+    vignette correction ON whatever the N view toggle shows (`_private_neg_loader(vignette=True)`;
+    apply-back uses it too now);
+  - `crop` (normalized [x, y, w, h], computed exactly as the crop GT loader
+    does) + `crop_source` (hand / auto);
+  - `vignette`;
+  - the roll's `film_base`, in `_load_gt_film_base`'s shape.
+- **When it is written:**
+  - every `_auto_save`;
+  - `_persist_active_session`, for every existing marking (one parallel pass,
+    `_shown_precomputed`); after a GT preset switch, `_gt_materialize` leaves
+    the saving to it. A frame it could NOT rebuild exactly under the new
+    preset keeps its saved record (`_keep_record[stem]` = the frame's edit
+    state then, `_edit_state`) until you edit it — no save ever records a
+    picture you didn't see and approve;
+  - both save-as commands, for EVERY frame (`add_gt_roll._write_session(shown=)`
+    ← `_shown_records`).
+  - `add_gt_roll._has_edits` / the manifest's `edited` ignore it (`NOT_EDITS`).
+- **The loaders read it first** (`run_quality_tests.shown_record`):
+  - `_load_ground_truth` adds `"shown": True` (the fields stay the explicit
+    edits, `approved` stays);
+  - `_load_gt_base` returns the record's params, and `gt_params_for_frame`
+    returns them as they are, so the GT picture == the screen;
+  - `_gt_crops_detail` takes the record's crop for untouched frames;
+  - `_load_gt_film_base` takes the record's film base (the source frame's own
+    record, else the majority), with the record's vignette, and
+    `gt_film_base_now` uses its colour AS SHOWN while the vignette is the
+    same (`same_vignette`); only under another vignette is the rect re-measured
+    on today's pixels. Before, the target was always re-measured: 0.001–0.009 D
+    off the screen, 0.084 D on 2209-3 (film_base_nn_dataset DATASET_VERSION 3);
+  - `nn_direct_dataset` (DATASET_VERSION 6) no longer re-neutralizes a B&W GT
+    that has a record. It warns when a frame was approved under another
+    vignette than the preset's (the record holds params, not pixels; all 12
+    equal today).
+- **Backfilled 2026-12-08** into the latest session of all 12 rolls (448 frames)
+  by `…/scratchpad/backfill_shown.py`:
+  - computed by the debug UI on temp copies (hard-linked TIFFs); only the
+    `shown` key was added to the real files, every other value verified equal;
+  - checks per roll: every frame recorded, no NN re-run failed, the crop record
+    == the crop GT, the film base record == the film base GT;
+  - after writing, the crop + film base fingerprints were unchanged and the look
+    GT == the record on 448/448 frames. The look / base digests changed, so the
+    direct inversion's recorded held-out baselines are stale (‡ live score).
+- **The deleted model `nn_direct_05Dec2026` was restored on 2026-12-08 and
+  deleted again on 2026-12-09** (the user's yes, once GT stopped depending on
+  old models — below). The 12-05 sessions of 1905-1, 2209-3, 2305-1,
+  2306-07-1 and 2308-10-1 were made with it, and their crop rects re-run it on
+  screen. Without it, the UI had silently shown the stored settings instead
+  (`_nn_repredict` swallowed the error). Those sessions now move onto
+  darktable's active preset the first time they open.
+  - The restore: weights = session `2026-12-05_024536_inversion_nn_direct_04/
+    model`; model.json = that one + the `prior_bw` written at adoption,
+    recovered from that adoption's diff. It reproduced those sessions' stored
+    params EXACTLY (36 frames, 0 diff).
+  - A frame whose model can't load keeps its existing record (`_saved_shown`),
+    never overwritten with a picture that was never approved.
+- **Old models CAN be deleted (2026-12-09**, the user: "Why would I keep that
+  old models? GTs are supposed to record EVERYTHING I SAW AND APPROVED"):
+  - calibration never needed them: it reads the records;
+  - the debug UI: opening a GT session whose frames name an inversion model
+    that can't load (`load_session` → `_gone_models` → `_gone_refs`) moves it
+    onto darktable's ACTIVE preset 200 ms after the window opens
+    (`_rebase_off_gone_models`), exactly like a preset switch: the new
+    analysis is the AUTO values, the approved picture is kept as overrides,
+    and `_gt_capture` takes it from each frame's saved RECORD wherever the
+    model is gone (or a record is being kept). Since saved sessions became
+    read-only (same day, below) only the window's working copy moves: the move
+    is no edit (closing asks nothing), it runs again on the next open, and
+    Save as new keeps it moved. The info text says so; the "restore it"
+    warning is only for folders that aren't GT sessions;
+  - verified on temp copies of 2209-3, 1905-1 (B&W) and 2305-1 (colour), made
+    with `nn_direct_05Dec2026`, moved onto `chain_06Dec2026`: every record,
+    look GT value, crop and film base unchanged (0 difference); 118 / 108 /
+    234 print + 0 / 0 / 78 wheel overrides, every crop an override;
+  - `check_gt_rolls._missing_models` lists only frames WITHOUT a record (their
+    picture can't be rebuilt);
+  - test: `test_add_gt_roll.test_debug_ui_gone_model`.
+- **Test:** `test_add_gt_roll.test_debug_ui_shown_record`.
 
 Tests: `tests/test_retrain_chain.py` (simulated sessions in a temp presets tree +
 the manager's script job) and `tests/test_add_gt_roll.py`. Keep the doc, the
@@ -1267,8 +1511,10 @@ nn_direct_05Dec2026) since 2026-12-05. The analytical inversion's stage presets
 stubs too (deleted later that day), and `default_nn_base_nn_crop_and_inversion`
 was deleted. **Since 2026-12-05 only `default` + `chain_05Dec2026` ship** (see
 "Slimmed to the newest models"); since 2026-12-06 `default` + `chain_05Dec2026b` (see "Retrain chain 05Dec2026b");
-since 2026-12-07 also `chain_06Dec2026` (active) + its step preset
-`chain_06Dec2026_4_crop_bw` (see "Retrain chain 06Dec2026").
+since 2026-12-07 also `chain_06Dec2026` (active until 2026-12-09) + its step preset
+`chain_06Dec2026_4_crop_bw` (see "Retrain chain 06Dec2026"); since 2026-12-09
+also `chain_09Dec2026` (active) + its step presets `_2_film_base` / `_3_crop` /
+`_4_crop_bw` (see "Retrain chain 09Dec2026").
 
 One optimizer KIND — `vignette` — (+ the TRAINER kinds `film_base_nn` — see "NN
 film base (spec 10)" —, `crop_nn` — see "NN crop stage (spec 08)" — and
@@ -1341,7 +1587,9 @@ Every method hyperparameter has a CLI flag
 that overrides the config (`--epsilon`/`--max-iters`/`--step-shrink`/
 `--init-step`/`--step-min`/`--n-trials`/`--sigma`/`--popsize`/`--spsa-a`/
 `--spsa-c`/`--spsa-alpha`/`--spsa-gamma`/`--spsa-A`/`--seed`/`--workers`, plus
-`--method`/`--rolls`/`--pca`; per-param ranges stay in the config) — precedence CLI > config >
+`--method`/`--rolls`/`--pca`, and the generic `--set KEY=VALUE` (repeatable; any
+fit knob, VALUE read as JSON when it parses — e.g. `--set bw_prior_always=1`);
+per-param ranges stay in the config) — precedence CLI > config >
 optimizer default. The EFFECTIVE method + its params (defaults filled in) are
 echoed to the console banner, the `report.md` "method params" line, and the
 `INDEX_<kind>.md` method column, so a one-off override is still fully recorded. `tests/calibration_registry.py` is the
@@ -1476,7 +1724,12 @@ degenerate frame takes the roll's median crop (alone: an error).
   is in its input distribution; mono datasets cache separately as
   `<roll>__<preset>-mono__<key>.npz`; a mono model's adopt targets
   `CROP_NN_MODEL_BW`; B&W crop GT rolls join only mono training). See "Black &
-  white film".
+  white film". **A mono session's cross-validation holds out only the B&W
+  rolls (2026-12-09**, user: "Shouldn't it apply just to bw rolls?"): its
+  verdict is judged on them, and every fold still trains on all other rolls,
+  colour ones in grey. The 8 colour folds of a 12-roll chain (~2 h, ~15 min
+  each) were scored for nothing. Mono on colour rolls only still holds out
+  every roll. Test: `test_crop_nn.test_mono_cv_holds_out_bw_only`.
 - **Inference is numpy** (`crop_nn.forward` mirrors the torch net; masked
   GroupNorm makes the padded training batch == the unpadded profile, 1e-8) —
   darktable runs need no torch. `crop_nn.decide` is shared by production and the
@@ -1514,7 +1767,8 @@ degenerate frame takes the roll's median crop (alone: an error).
   for B&W rolls, `nn_crop_01Dec2026_bw_mono`); since 2026-12-05 `chain_05Dec2026`
   (`nn_crop_05Dec2026`; the older crop models + presets were deleted that day);
   since 2026-12-06 `chain_05Dec2026b` (`nn_crop_05Dec2026b` + mono `nn_crop_bw_05Dec2026b`);
-  since 2026-12-07 `chain_06Dec2026` (`nn_crop_05Dec2026b` + mono `nn_crop_bw_06Dec2026`).
+  since 2026-12-07 `chain_06Dec2026` (`nn_crop_05Dec2026b` + mono `nn_crop_bw_06Dec2026`);
+  since 2026-12-09 `chain_09Dec2026` (`nn_crop_09Dec2026` + mono `nn_crop_bw_09Dec2026`).
   Judge NN-crop changes ONLY by leave-one-roll-out.
 - **Training speed (study 2026-12-01; sessions crop_nn_03…05).** The crop is the
   slow kind: ~25 min on 4 rolls vs ~7 for the direct inversion. That's 200 epochs
@@ -1584,7 +1838,13 @@ inversion's params, measurements and constants are never read (vs spec 07's
   (analytical) → 0.0376 (−23%; 2510-11-1 −25%, 2511-12-1 −30%, 2512-2601-1 −15%,
   2506-1 +19%), ADOPT 3/4, 0 clip; the corrective NN on the same base: 0.0440.
   The regime: a LINEAR map (a 32-unit hidden layer memorized the training rolls:
-  0.047), anchored tone (quantile 0.039), 5 members; seed noise is large — compare
+  0.047; re-tested at 8 colour rolls on 2026-12-09 — hidden 8 / 16 / 32, also
+  with dropout 0.5 + weight decay 0.5: every one lost, 1–3 of 8 held-out rolls,
+  see spec 09 "Hidden layer re-test"; optional SPATIAL inputs — trainer knob
+  `spatial`, 6 rotation-free numbers on where the light sits, stored by the
+  dataset since DATASET_VERSION 7, recorded as `"spatial"` in model.json — tried
+  the same day: 5/8 and 4/8 rolls better over two seeds, mean −0.0005, not
+  adopted; spec 09 "Spatial inputs"), anchored tone (quantile 0.039), 5 members; seed noise is large — compare
   5-member runs only. The ensemble's disagreement pull goes to the PRIOR here
   (weak: 0.051), which hurt hidden-layer ensembles. 2506-1 (the only roll with
   broad offset / D_max edits) stays the analytical's roll. Production == training
@@ -1601,6 +1861,20 @@ inversion's params, measurements and constants are never read (vs spec 07's
 - Bump `nn_direct.FEATURE_VERSION` when the inputs change (old models then refuse
   to load). Guarded by `tests/test_nn_direct.py` (numpy == torch, resolution
   invariance, prior fit, process_roll, end-to-end session + manager adopt).
+- **Looking at held-out misses** (2026-12-09): `tests/heldout_examples.py
+  ROLL[:STEM,…]` trains the roll's leave-one-roll-out model (training is
+  deterministic: with the session's knobs it IS that session's fold model and
+  reproduces its numbers), scores the roll's frames with the trainer's metric,
+  and draws contact sheets — approved picture over the held-out model's, per
+  frame error + luma gap; `--current` adds the base preset's own (usually
+  in-sample) model. Without stems it picks the worst runs of neighbouring
+  frames (`pick_clusters`: ≥ `--factor` × the median, runs ≤ 2·context apart
+  merged, ranked by the worst frame). Knobs: trainer defaults, `--config`
+  (a config name or a session's config.json), `--set KEY=VALUE`; base preset
+  flag > config > active.txt, set as $NEGA_PRESET before the import. The sheets
+  are private photos → a temp folder by default, never the repo. Colour rolls
+  only. Pure parts tested by `tests/test_heldout_examples.py`; user doc
+  `docs/calibration_inversion_nn_direct.md` "Looking at the misses".
 
 ### NN film base (spec 10) — `film_base_nn.py`
 
@@ -1675,8 +1949,9 @@ the base sits / how big it is is never asked.
   `nn_crop_01Dec2026_bw_mono`: the same colour model + `CROP_NN_MODEL_BW`; colour
   rolls byte-identical) — see "Black & white film". Intermediate training bases: `default_nn_base_and_better_crop`,
   `default_nn_base_nn_crop_and_inversion`. All of these were deleted by 2026-12-05;
-  the current model is `nn_base_05Dec2026` (in `chain_05Dec2026b` since 2026-12-06,
-  `chain_06Dec2026` since 2026-12-07). Retrain crop_nn / inversion_nn_direct
+  `nn_base_05Dec2026` was the model in `chain_05Dec2026b` (2026-12-06) and
+  `chain_06Dec2026` (2026-12-07); the current one is `nn_base_09Dec2026`
+  (`chain_09Dec2026`, since 2026-12-09). Retrain crop_nn / inversion_nn_direct
   after any new film base model (configs `crop_nn_cv_nn_base`,
   `inversion_nn_direct_cv_nn_base`; their dataset caches hash the film base
   model's files).
@@ -1727,7 +2002,7 @@ The user's goal: delete the analytical film base / crop / inversion. Done:
    value-less stubs, deleted later that day). `process_roll(inversion=False)` returns crop + Dmin
    (+ B&W neutral wb / stock) without params — the direct trainer's dataset
    path. `presets/default.json` = `chain_05Dec2026`'s stages (since 2026-12-06 `chain_05Dec2026b`'s,
-   since 2026-12-07 `chain_06Dec2026`'s). A roll without a
+   since 2026-12-07 `chain_06Dec2026`'s, since 2026-12-09 `chain_09Dec2026`'s). A roll without a
    direct model (B&W: one with a `prior_bw`) FAILS. Production re-verified
    byte-identical vs the dataset caches the old code built that morning
    (colour 2511-12-1 + B&W 2209-3, 37/37 frames each: crop, Dmin, model inputs,
@@ -1736,8 +2011,8 @@ The user's goal: delete the analytical film base / crop / inversion. Done:
 
 **What is left analytical:** only the **vignette** (no NN replacement planned) —
 `detect_dark_border` (holder mask, `BORDER_*`) + the radial envelope fit. The
-debug UI's manual tools (highlight-patch picker, wb wheels, print sliders,
-Brighter/Darker) work on top of any params.
+debug UI's manual tools (wb wheels, print sliders, Brighter/Darker) work on
+top of any params.
 
 **Retrain chain 05Dec2026 (third B&W roll 2209-3), all on the user's decisions:**
 the vignette was re-fitted (`vignette_05Dec2026`; 2209-3 was rejected). The
@@ -1772,7 +2047,16 @@ model that never saw its upstream. Lessons, now in the trainers:
   used (live score; ‡ in the report). The 4 models adopted 2026-12-05 got
   `heldout_gt_digests` backfilled into model.json (their GT was unchanged since
   training — checked by file times); older records without a digest are
-  trusted.
+  trusted. **The direct inversion's digest hashes the PICTURE since
+  2026-12-09** (`"2:"` + `_picture_part`: per look frame the params
+  `gt_params_for_frame` gives = what the trainer renders, + whether it is a
+  `shown` record; + the crops). The older formula hashed the explicit edit
+  fields + the stored settings, so a Save as new after a preset switch or a
+  gone-model move — approved values turned into overrides, the same picture —
+  made every recorded baseline of that roll stale. A record made with the older
+  formula is compared with it (`Digest.legacy`, `stale_reason`); all 12 rolls'
+  records of `2026-12-09_111930_inversion_nn_direct_11` still match. The crop
+  and film-base digests are unchanged.
 
 ### Slimmed to the newest models (2026-12-05)
 
@@ -1802,7 +2086,7 @@ that was deleted (git history has it):
 - **Held-out baselines still resolve:** `heldout_baseline.training_sessions` finds
   each current model's session by weights (the mono model's by scanning:
   `2026-12-04_011649_crop_nn_08`).
-- **Retraining after GT edits** = `retrain_chain` with base `chain_06Dec2026` since 2026-12-07 (2026-12-06 `chain_05Dec2026b`, before `chain_05Dec2026`)
+- **Retraining after GT edits** = `retrain_chain` with base `chain_09Dec2026` since 2026-12-09 (2026-12-07 `chain_06Dec2026`, 2026-12-06 `chain_05Dec2026b`, before `chain_05Dec2026`)
   (plan verified: tag `05Dec2026b` today, next free date tag later). Trainers
   train from scratch on all GT rolls and must beat the current model's recorded
   held-out scores (‡ / live where the roll's GT changed). **Known stop:** the
@@ -1922,7 +2206,217 @@ finds session 09); it carries nn_direct_05Dec2026b's prior, record in
 B&W 2306-07-1 34/34 with print params identical to `chain_05Dec2026b`'s, colour
 2404-06-1 37/37. Test: `test_heldout_baseline.test_carried_bw_prior`.
 
+### Retrain chain 08Dec2026b (all 12 GT rolls, 2026-12-08/09)
+
+The retrain after the `shown`-record backfill (see "Calibration trains on exactly
+what the screen showed"). Base `chain_06Dec2026`; final preset
+`chain_08Dec2026b`, never activated. Superseded by the from-scratch
+`chain_09Dec2026`, so it and its models (`nn_base_08Dec2026b`,
+`nn_crop_08Dec2026b`, `nn_crop_bw_08Dec2026b`, `nn_direct_08Dec2026b` + the step
+presets) were deleted on 2026-12-09 (user: yes). Its sessions stay as history.
+- **First run (chain `…_201540_retrain_chain_08`, tag `08Dec2026`) — bad data +
+  a crash:**
+  - **Mirrored 2410-1.** The user annotated a re-export of 2410-1 made after
+    the raws were mirrored in darktable. The roll folder still held the
+    2026-11-30 TIFFs, because saving compared only file SIZES and a mirrored
+    file has the same size. Every 2410-1 crop and its film-base rect therefore
+    sat on the wrong side. That alone made the film-base retrain lose 2 → 6
+    wrong rolls (2410-1 0.87 D off), and it fed bad labels to the colour crop.
+    - The fix: the folder now holds the 39 TIFFs that were annotated (hard
+      links). The old ones were moved to `C:\tmp\gt_2410-1_old_tiffs_2026-11-30\`.
+    - `add_gt_roll` now compares PIXELS: a mirrored re-export is refused, a
+      pixel-identical one passes (`docs/adding_a_gt_roll.md`).
+    - No other roll was affected; every session's TIFFs were compared.
+  - **OOM.** The mono crop trainer ran out of memory on fold 5 of 12. Windows
+    grew `pagefile.sys` to 64.6 GB, which filled C:.
+    - The fix: `crop_nn_train` / `crop_nn_net` peak ~5 GB → ~1.8 GB a fold,
+      bit-identical (test + a real-data check).
+    - The pagefile shrinks only at a reboot.
+  - Its `nn_crop_08Dec2026` / `chain_08Dec2026_3_crop` were trained on the
+    mirrored roll; deleted 2026-12-08 (user's OK).
+- **Rerun (tag `08Dec2026b`; chains `…_022929_retrain_chain_09` + `…_075615_retrain_chain_10`):**
+  - **vignette:** kept (`vignette_10`).
+  - **film base:** `film_base_nn_07` lost on the max rule: 7/8 rolls closer,
+    median 0.0080 → 0.0022 D, but 2510-11-1 0.0206 → 0.0281 D. Adopted by the
+    user's decision as `nn_base_08Dec2026b`.
+  - **colour crop:** `crop_nn_17` ADOPT 8/8, 3.858 → 2.225 (−42%).
+  - **mono crop:** `crop_nn_18` ADOPT 3/4, 4.372 → 4.038 (−8%). It still held
+    out all 12 rolls: 3 h 28 min.
+  - **inversion:** the first attempt was killed by a Windows restart at 02:29
+    (exit 0x40010004). The re-run, `inversion_nn_direct_10`, lost 3/8
+    (mean +0.0040) and was adopted by the user's decision ("yes adopt") as
+    `nn_direct_08Dec2026b`. Its B&W prior won 3/4 and was written fresh.
+  - **Why the inversion loses — the baselines are in-sample (‡):** the
+    backfill changed every roll's GT digest, so nn_direct_06Dec2026's recorded
+    held-out results were refused. Its live scores are on the 7 colour rolls
+    it TRAINED on.
+    - 2410-1, the only roll it never saw, is the only fair comparison, and the
+      retrain wins there: 0.0688 → 0.0676.
+    - Against chain 06Dec2026's own held-out records (older GT) the new model
+      is better on 5/7: 2512-2601-1 0.056 → 0.039, 2510-11-1 0.047 → 0.029,
+      2511-12-1 0.036 → 0.028, 2506-1 0.029 → 0.028, 2404-06-1 0.036 tie.
+      2305-1 (0.030 → 0.033) and 2406-07-1 (0.028 → 0.033) are worse.
+    - Until a model trained on today's GT exists, every inversion verdict
+      will look like this.
+- **From then on** the chain has `adopt_all` + `bw_prior_always` (see
+  "Adopting"). A mono crop session holds out only the B&W rolls (see "NN crop
+  stage"). The film-base target is the colour AS SHOWN (see "Calibration
+  trains on exactly what the screen showed").
+
+### Retrain chain 09Dec2026 — FULL from scratch (2026-12-09)
+
+User: "do full recalibration again (TOTALLY), so that we can prove it still works
+after all evenings edits to code … compare quality and speed". Chain
+`2026-12-09_111931_retrain_chain_11`, `--adopt-all`, base `chain_06Dec2026`
+(which supplies only the vignette + the verdicts' yardstick). Every step was
+adopted → **`chain_09Dec2026`** (vignette_05Dec2026 · nn_base_09Dec2026 ·
+nn_crop_bw_09Dec2026 = colour `nn_crop_09Dec2026` + mono `nn_crop_bw_09Dec2026` ·
+nn_direct_09Dec2026). It has no upstream warnings and its `prior_bw` is freshly fitted (4/4). The
+end-to-end run went clean, with no manual step. **Activated 2026-12-09** (user:
+yes): `presets/active.txt` + `default.json` + the configs' base preset
+(`inversion_nn_direct_bw_prior`'s `model`: `nn_direct_09Dec2026`). Verified:
+colour 2410-1 39/39 and B&W 2209-3 37/37 frames invert under it, no upstream
+warnings. `chain_06Dec2026` and `chain_05Dec2026b` stay.
+
+**Speed** (step wall time, 08Dec2026b → 09Dec2026):
+
+| step | 08Dec2026b | 09Dec2026 |
+|---|---|---|
+| vignette | 73 s | 46 s |
+| film base | 269 s | 241 s |
+| colour crop | 5998 s | 5694 s |
+| mono crop | 12492 s (12 folds) | 4989 s (4 B&W folds), −60% |
+| inversion | 773 s (dataset cached) | 1172 s (dataset built, prep 233 s) |
+| total | 327 min (+ the killed run) | **203 min, −38%** |
+
+**Quality** (held out):
+- **film base** (`film_base_nn_08`, lost: median 0.0034 → 0.0042 D, max
+  0.0235 → 0.0244): not comparable with 08Dec2026b, because the target is now
+  the colour AS SHOWN.
+  - The base model MADE the approved pictures on the four approved-auto
+    rolls, so it scores 0.0000 there; the retrain is within 0.0012 D.
+  - On the rest it ties (±0.001 D). 2510-11-1 stays the one roll over 0.02 D.
+- **colour crop** (`crop_nn_19`): 8/8, 2.242 (08Dec2026b 2.225; the same
+  within seed noise).
+- **mono crop** (`crop_nn_20`): lost 2/4, but the B&W total is 3.704 —
+  better than 08Dec2026b's winning 4.038.
+  - 2209-3 1.569 → 1.181, 2306-07-1 0.484 → 0.473; 1905-1 1.499 → 1.521,
+    2308-10-1 0.486 → 0.529.
+  - Its two "losses" are +0.019 / +0.018 against the baseline. The verdict
+    flips on noise.
+- **inversion** (`inversion_nn_direct_11`, lost 3/8 against the same ‡
+  baselines): per roll within ±0.001 of 08Dec2026b's; overall 0.0340 → 0.0335.
+  - 2410-1, the fair roll: 0.0722 → 0.0668 (the baseline also moved, because
+    the crops moved).
+  - The B&W prior is the same fit (D_max 1.913, gamma 4.88). It wins 4/4:
+    2209-3 0.0299 → 0.0232 on the better mono crop.
+- **Conclusion:** the pipeline reproduces 08Dec2026b from scratch, equal or
+  better at every step, in 62% of the time.
+- **Caches:** the 08Dec2026b direct caches were deleted (3.2 GB); the 09Dec2026
+  ones stay (3.3 GB, reusable by an `evaluate` on `chain_09Dec2026_4_crop_bw`).
+  The next retrain runs on base `chain_09Dec2026`: its baselines are the
+  09Dec2026 models' held-out records, made on TODAY's GT, so its verdicts
+  are fair again (no ‡) until the GT changes.
+- **Tests after the activation:**
+  - The synthetic test roll (`test_bw._make_roll`, used by test_bw /
+    test_film_base_nn / test_nn_direct / test_add_gt_roll) went through the
+    DEFAULT preset. `nn_crop_09Dec2026` found no edge on its frame (holder +
+    scene only, no rebate) and failed every colour frame as a degenerate
+    crop. The UI test then hung on the empty-session modal error box.
+  - A base-coloured rebate on the synthetic frame was tried and dropped. Dense
+    enough for the crop (0.95–1.0 × the base), it became the film base, and
+    the default vignette pushed its R past Dmin's 1.5 cap at the frame edge,
+    so the GT film-base checks no longer matched. Fainter (0.85–0.9), it stayed
+    off the base, but nn_crop_09Dec2026 failed the frame again.
+  - Instead, `test_bw.crop_fallback()` wraps those tests' `process_roll`
+    calls: a frame the real crop gives up on takes a fixed 10% margin, and
+    every other frame keeps the real crop. These tests check film type, film
+    base, inversion and GT plumbing; the crop has `test_crop_nn`.
+  - `test_debug_ui_command` now fails, instead of hanging, when the roll
+    doesn't analyse.
+  - Real rolls were never affected: the new crop model won 8/8 held out, and
+    production on 2410-1 + 2209-3 is clean.
+
+### Orientation (2026-12-09) — `common/orientation.py` + `common/dt_flip.lua`
+
+The user: "Would it help in future if during GT editing I would also mark
+correct orientation? Then in future we can teach a model for it" — yes; both the
+marking and applying it to darktable were built. No model yet: the ground truth
+is recorded so one can be trained later. Each upright frame is then FOUR samples
+(turned 0 / 90 / 180 / 270° it has four known answers), and any upright photo
+(finished rolls) can teach it too.
+- **darktable's flip module:** one int32 code, bits FLIP_Y 1 / FLIP_X 2 /
+  SWAP_XY 4; -1 = autodetect (the raw's EXIF). 5 = 90° clockwise, 6 = counter-
+  clockwise, 3 = 180°. The user's scans carry the preset's FLIP_Y (code 1).
+  `common/orientation.py` holds the code algebra (`compose` / `inverse` / `relative` /
+  `turned`), the pixel + rect maps and the EXIF reader; `test_orientation`
+  proves them through darktable-cli.
+- **The export stays at the BASE orientation** (= what darktable had before we
+  ever turned the frame), so the roll is analysed in one geometry (the
+  vignette's per-pixel envelope, the crop's roll guard). Our flip entries carry
+  multi_name "auto_negadoctor" (`common/dt_flip.lua`: `is_marked`, `state` → base /
+  now / marked, `neutralize`, `entry_xml`); the clean export neutralizes them
+  (`clean_export_xmp`, also used for the export fingerprint, so applying a
+  turn doesn't force a re-export) and the XMP is restored after. With every
+  export (fresh or reused) Lua writes `orientation_state.txt`
+  (`stem|base=<code>|now=<code>`).
+- **A turn is relative to the export.** darktable's own = `relative(base, now)`
+  (the "auto" turn); yours is `ann["orientation"]` (None = darktable's; a turn
+  equal to it is normalized to None), saved as `"orientation": {"auto",
+  "corrected"}`; the `shown` record carries the effective turn.
+- **Debug UI:** Adjust → Orientation (Turn 90° clockwise Ctrl+], counter-
+  clockwise Ctrl+[, 180°, Back to darktable's); the status strip says "TURNED: …
+  (yours; darktable's: …)" (+ "not applied to darktable: no orientation info"
+  when the base is unknown); thumbnails turn; header "turned✓". The turn is
+  DRAW-TIME only: arrays, rects and annotations stay in the export frame. The
+  base UI's view hooks (`view_size` / `view_image` / `present_thumb` /
+  `refresh_thumb_views`, identity by default — retouch is unaffected) turn the
+  bitmap, zoom/fit and thumbnails; negadoctor maps rects (`_rect_to_canvas`,
+  `_view_rect` / `_unview_rect`, `_c2i`), the rubber band and crop-edge drags
+  work in view coordinates, the pipette / histogram read the turned array.
+- **Apply:** `_apply_flip` → `|flip=T|flip_base=B`: T = the recorded `now` when
+  your turn is darktable's, else `compose(base, turn)`; the crop is mapped by
+  the turn darktable will show. No state, or an autodetect base whose EXIF
+  can't be read → no flip fields, the crop mapped by darktable's own turn. Lua
+  `apply_orientation`: none / kept (now = T) / turned (one marked entry,
+  inserted before the crop) / changed (the base differs from the recorded one:
+  the frame was re-oriented in darktable since the export → neither flip nor
+  crop, a warning, the summary counts "NOT turned/cropped").
+- **Remove** strips our marked flip entries only.
+- **Continuous edit:** the durable sidecar is stamped `xmp_flip` {base, now
+  after apply}; a base mismatch → the sidecar is stale (reconstructed from the
+  XMP, its crop mapped back by darktable's turn); a `now` mismatch (you turned
+  it in darktable) → only the sidecar's orientation marking is dropped.
+- **Ground truth:** "orientation" is a 4th reviewable kind
+  (`GT_REVIEW_KINDS`; the save dialogs' "orientation (every frame upright)",
+  UNticked by default — tick it only once you checked every frame). Session
+  folders keep `orientation_state.txt` (save, working copy, Save as new).
+  `rqt._load_gt_orientation` → {stem: turn, marked, session} from the last
+  session that reviewed it: the `shown` record > the marking > darktable's turn
+  at that session > 0. `check_gt_rolls` lists it ("no model yet"); no
+  calibration kind reads it yet.
+- **Limits:** an autodetect base with unreadable EXIF can't express a turn (the
+  UI says so); a darkroom turn without our entries changes the base, which makes
+  the sidecar stale (handled); a GT roll's TIFFs re-exported in another
+  orientation would not match its marking (not guarded).
+- **Shared with auto_retouch** (2026-12-09): both files live in `common/`;
+  retouch reads the orientation darktable shows with `dt_flip.state(xmp).now`
+  and maps its dust masks with `orientation.map_point` / `unmap_point` (its own
+  copy had the two plain 90° turns, codes 5 and 6, swapped and wrote
+  "autodetect" as 0 — see auto_retouch/CLAUDE.md "Data Flow").
+- **Tests:** `test_orientation.py` (codes + maps + EXIF + state; dt_flip.lua
+  through darktable's lua54.dll; darktable-cli renders), `test_lua_plugin.py`
+  (the whole plugin in lua54.dll with darktable stubbed: export at base, state
+  file, apply none / kept / turned / changed, Remove, Apply From Folder,
+  reuse), `test_continuous_edit` (orientation cases), smoke step
+  `orientation`, `test_add_gt_roll` (`test_orientation_files`,
+  `test_debug_ui_orientation`).
+
 ## Known Bugs / TODOs
+
+- [ ] Orientation model: learn the upright turn from the `orientation` ground
+      truth (4 samples per upright frame; see "Orientation") once enough rolls
+      are marked.
 
 - [x] TIFF fixtures repo weight — RESOLVED by decommitting:
       `fixtures/rolls/**/*.tif` is `.gitignore`d (was ~284MB at 1000px, ~1.2GB

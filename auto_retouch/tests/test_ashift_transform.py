@@ -21,6 +21,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 import detect_dust as d
+from common import orientation as ori   # detect_dust put the repo root on the path
 
 # Real params captured from DSC_0024 (0.3 deg straighten + tiny vertical lens shift, portrait).
 ASHIFT_B64 = "eJwzqp9pF6vasZsBDgqcGBga7BkYTkBpBgZGIDZh+WxlOq3OftWOP9b8P2vtGUbBKBgFFAEAcucN0w=="
@@ -54,13 +55,8 @@ def _raw_to_export_px(rx, ry, params, crop, flip, export_w, export_h):
     px_full, py_full = p[0] / p[2], p[1] / p[2]
     cx = (px_full - fullwidth * params["cl"]) / W_out
     cy = (py_full - fullheight * params["ct"]) / H_out
-    # apply flip (forward order SWAP_XY -> FLIP_X -> FLIP_Y)
-    if flip & 4:
-        cx, cy = cy, cx
-    if flip & 1:
-        cy = 1.0 - cy
-    if flip & 2:
-        cx = 1.0 - cx
+    # apply flip (darktable's orientation code, in the unit square)
+    cx, cy = ori.map_point(flip, cx, cy, 1.0, 1.0)
     # apply crop
     crop_l, crop_t, crop_r, crop_b = crop
     ex = (cx - crop_l) / (crop_r - crop_l)

@@ -1,4 +1,5 @@
-"""Round-trip test for import_retouch.decode_xmp_masks.
+"""Round-trip test for import_retouch.decode_xmp_masks (+ the import-GT apply
+decision: has_dust_retouch / unretouched_stems / needs_apply).
 
 Encode a known spot set with detect_dust.generate_xmp_data_for_spots, synthesize
 the minimal XMP darktable would write (a retouch history entry + brush mask
@@ -237,6 +238,91 @@ def test_seed_annotations():
     return not fails
 
 
+def _xmp_with_history(entries, history_end=9):
+    """A minimal XMP with only retouch history entries (no masks): enough for
+    has_dust_retouch, which looks at the instances, not at their forms."""
+    history = "\n".join(
+        _history_entry(num, "", "", prio, name, enabled=en)
+        for num, prio, name, en in entries)
+    return (
+        '<?xml version="1.0"?>\n<rdf:RDF>\n'
+        f'<rdf:Description darktable:history_end="{history_end}">\n'
+        '<darktable:history><rdf:Seq>\n' + history + '\n</rdf:Seq></darktable:history>\n'
+        '</rdf:Description>\n</rdf:RDF>\n')
+
+
+def test_unretouched_stems():
+    """has_dust_retouch / unretouched_stems: which frames darktable shows NO
+    film-dust retouch on (so an untouched apply must still write them)."""
+    import tempfile
+    fails = []
+    cases = {
+        # stem: (xmp text or None for a missing sidecar, expected in unretouched)
+        "NONE": (_xmp_with_history([]), True),
+        "SENSOR_ONLY": (_xmp_with_history([(2, 0, SENSOR_LABEL, 1)]), True),
+        "DUST": (_xmp_with_history([(2, 0, "film dust", 1)]), False),
+        "DUST_AND_SENSOR": (_xmp_with_history([(2, 0, "film dust", 1),
+                                               (3, 1, SENSOR_LABEL, 1)]), False),
+        # the instance's latest entry is disabled → darktable shows none
+        "DUST_DISABLED": (_xmp_with_history([(2, 0, "film dust", 1),
+                                             (4, 0, "film dust", 0)]), True),
+        # the dust entry sits above history_end (undone) → not shown
+        "DUST_UNDONE": (_xmp_with_history([(5, 0, "film dust", 1)], history_end=3), True),
+        # a hand-made, unlabelled retouch instance counts as dust retouch
+        "HAND": (_xmp_with_history([(2, 0, "", 1)]), False),
+        # no readable sidecar → never assumed empty
+        "MISSING": (None, False),
+    }
+    with tempfile.TemporaryDirectory() as d:
+        with open(os.path.join(d, "source_xmp.txt"), "w", encoding="utf-8") as f:
+            f.write(f"SENSOR_LABEL|{SENSOR_LABEL}\n")
+            f.write("DUST_LABEL|film dust\n")
+            for stem, (text, _exp) in cases.items():
+                path = os.path.join(d, f"{stem}.nef.xmp")
+                if text is not None:
+                    with open(path, "w", encoding="utf-8") as x:
+                        x.write(text)
+                f.write(f"{stem}|{path}\n")
+        got = import_retouch.unretouched_stems(d)
+    for stem, (_text, expected) in cases.items():
+        if (stem in got) != expected:
+            fails.append(f"{stem}: in unretouched={stem in got}, expected {expected}")
+    status = "OK" if not fails else "FAIL"
+    print(f"[{status}] unretouched_stems / has_dust_retouch")
+    for f in fails:
+        print(f"        - {f}")
+    return not fails
+
+
+def test_needs_apply():
+    """The import-GT apply decision. The bug this guards (2026-12-09): a roll
+    with NO retouch in darktable, every frame left untouched in the UI, closed
+    with "apply" → nothing was written (each frame equalled its initial set)."""
+    det = [{"kind": "dot", "cx": 100.0, "cy": 100.0, "brush_radius_px": 10.0},
+           {"kind": "dot", "cx": 500.0, "cy": 400.0, "brush_radius_px": 8.0}]
+    same = [dict(s) for s in det]
+    edited = same[:1]
+    fails = []
+    checks = [
+        # (label, initial, final, darktable_has_dust, expected)
+        ("no retouch in dt, untouched → write", det, same, False, True),
+        ("no retouch in dt, nothing to heal → skip", [], [], False, False),
+        ("retouch in dt, untouched → leave as is", det, same, True, False),
+        ("retouch in dt, edited → write", det, edited, True, True),
+        ("retouch in dt, all removed → write (empties)", det, [], True, True),
+        ("no retouch in dt, edited → write", det, edited, False, True),
+    ]
+    for label, initial, final, has_dust, expected in checks:
+        got = import_retouch.needs_apply(initial, final, 3000, has_dust)
+        if got != expected:
+            fails.append(f"{label}: got {got}")
+    status = "OK" if not fails else "FAIL"
+    print(f"[{status}] apply decision (needs_apply)")
+    for f in fails:
+        print(f"        - {f}")
+    return not fails
+
+
 def main():
     ashift = {"rotation": 0.4, "lensshift_v": 0.0, "lensshift_h": 0.0, "shear": 0.0,
               "f_length_kb": 24.0, "orthocorr": 0.0, "aspect": 1.0,
@@ -244,11 +330,14 @@ def main():
     ok = True
     ok &= run_case(0, (0.0, 0.0, 1.0, 1.0), None, "identity")
     ok &= run_case(0, (0.05, 0.04, 0.95, 0.96), None, "crop only")
-    ok &= run_case(5, (0.02, 0.03, 0.97, 0.98), None, "flip=5 (CCW90) + crop")
-    ok &= run_case(6, (0.0, 0.0, 1.0, 1.0), None, "flip=6 (CW90)")
+    ok &= run_case(5, (0.02, 0.03, 0.97, 0.98), None, "flip=5 (CW90) + crop")
+    ok &= run_case(6, (0.0, 0.0, 1.0, 1.0), None, "flip=6 (CCW90)")
+    ok &= run_case(4, (0.02, 0.03, 0.97, 0.98), None, "flip=4 (mirrored scan turned) + crop")
     ok &= run_case(0, (0.02, 0.02, 0.98, 0.98), ashift, "ashift + crop")
     ok &= test_change_detection()
     ok &= test_seed_annotations()
+    ok &= test_unretouched_stems()
+    ok &= test_needs_apply()
     print("\n" + ("ALL PASSED" if ok else "SOME FAILED"))
     sys.exit(0 if ok else 1)
 

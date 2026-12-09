@@ -152,15 +152,35 @@ def train_member(X, M, G, n_base, mu, sd, o, seed, dev):
     return net
 
 
+STATS_BLOCK = 8        # feature columns per float64 pass in _column_stats
+
+
+def _column_stats(X, M):
+    """Per-feature float64 mean / std over the VALID bins of X (N, C, L) with
+    mask M (N, L), a few features at a time. It used to gather every valid bin
+    into one (bins x C) array (1.2 GB on 12 rolls) and std() made a float64 copy
+    of that (2.3 GB), which ran a mono-crop fold out of RAM (2026-12-08). Each
+    block holds the same rows in the same order and reduces along axis 0 the
+    same way, so the values are bit-equal (tests/test_crop_nn.py::
+    test_column_stats_match_numpy)."""
+    C = X.shape[1]
+    mu = np.empty(C, np.float64)
+    sd = np.empty(C, np.float64)
+    for a in range(0, C, STATS_BLOCK):
+        cols = np.transpose(X[:, a:a + STATS_BLOCK], (0, 2, 1))[M]   # valid bins
+        mu[a:a + STATS_BLOCK] = cols.mean(axis=0, dtype=np.float64)
+        sd[a:a + STATS_BLOCK] = cols.std(axis=0, dtype=np.float64)
+    return mu, sd
+
+
 def build_model(data, train_idx, o, quantile, log, tag=""):
     """Fit the standardizer + an ensemble on frames `train_idx` -> CropModel."""
     t0 = time.perf_counter()
     X, M, G, key = data.edge_items(train_idx, "all")
     n_base = sum(1 for k in key if k[2] == 0)
-    flat = np.transpose(X, (0, 2, 1))[M]               # valid bins only
-    mu = flat.mean(axis=0, dtype=np.float64).astype(np.float32)
-    sd = (flat.std(axis=0, dtype=np.float64) + 1e-3).astype(np.float32)
-    del flat
+    mu64, sd64 = _column_stats(X, M)                   # over valid bins only
+    mu = mu64.astype(np.float32)
+    sd = (sd64 + 1e-3).astype(np.float32)
     nets = [train_member(X, M, G, n_base, mu, sd, o, o["seed"] * 1000 + k,
                          o["device"]) for k in range(o["ensemble"])]
     meta = {"kind": crop_nn.MODEL_KIND, "feature_version": crop_nn.FEATURE_VERSION,

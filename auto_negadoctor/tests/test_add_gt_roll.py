@@ -106,6 +106,33 @@ def quiet(_m):
 AUTO_RECT = [40 / W, 30 / H, (W - 40 - 50) / W, (H - 30 - 20) / H]
 
 
+def _check_real_tiffs(tmp, rolls):
+    """Real float TIFFs: a MIRRORED re-export keeps the size and must still be
+    refused (roll 2410-1, 2026-12-07); a pixel-identical one with other bytes
+    (metadata) is the same picture and passes."""
+    import cv2
+    import numpy as np
+    rng = np.random.default_rng(1)
+    img = rng.random((60, 90, 3), dtype=np.float32)
+    first = fake_session(tmp / "dt_real_a", stems=("DSC_0001",), roll="2607-1")
+    cv2.imwrite(str(first / "DSC_0001.tif"), img)
+    agr.save_gt_roll(first, "2607-1", "gt_a", rolls_dir=rolls, log=quiet)
+    mirrored = fake_session(tmp / "dt_real_b", stems=("DSC_0001",), roll="2607-1")
+    cv2.imwrite(str(mirrored / "DSC_0001.tif"), np.ascontiguousarray(img[:, ::-1]))
+    check("a mirrored re-export (same size) is refused",
+          (mirrored / "DSC_0001.tif").stat().st_size
+          == (rolls / "2607-1" / "DSC_0001.tif").stat().st_size
+          and "DIFFERENT TIFFs" in (raises(lambda: agr.save_gt_roll(
+              mirrored, "2607-1", "gt_b", rolls_dir=rolls)) or ""))
+    same = fake_session(tmp / "dt_real_c", stems=("DSC_0001",), roll="2607-1")
+    cv2.imwrite(str(same / "DSC_0001.tif"), img,
+                [cv2.IMWRITE_TIFF_COMPRESSION, 5])        # other bytes, same pixels
+    msg = raises(lambda: agr.save_gt_roll(same, "2607-1", "gt_c", rolls_dir=rolls,
+                                          log=quiet))
+    check("a pixel-identical re-export with other bytes is accepted",
+          msg is None and (rolls / "2607-1" / "gt_c").is_dir(), msg)
+
+
 def test_save(tmp):
     print("save a session as a ground-truth roll:")
     src = fake_session(Path(tmp) / "dt_session")
@@ -191,6 +218,13 @@ def test_save(tmp):
     check("different TIFFs under the same names",
           "DIFFERENT TIFFs" in (raises(lambda: agr.save_gt_roll(
               other, "2603-1", "gt_c", rolls_dir=rolls)) or ""))
+    same_size = fake_session(Path(tmp) / "dt_same_size", stems=("DSC_0001",))
+    old = (roll / "DSC_0001.tif").read_bytes()
+    (same_size / "DSC_0001.tif").write_bytes(old[:-1] + bytes([old[-1] ^ 1]))
+    check("same-size TIFF with other bytes (not decodable) refused",
+          "DIFFERENT TIFFs" in (raises(lambda: agr.save_gt_roll(
+              same_size, "2603-1", "gt_c", rolls_dir=rolls)) or ""))
+    _check_real_tiffs(Path(tmp), rolls)
     noexif = fake_session(Path(tmp) / "dt_noexif", exif=False)
     check("no EXIF", "exif_params" in (raises(lambda: agr.save_gt_roll(
         noexif, "x-1", "gt", rolls_dir=rolls)) or ""))
@@ -342,6 +376,88 @@ def test_film_base_only(tmp):
         agr.ROLLS_DIR = o_r
 
 
+def _write_orientation_state(d, lines):
+    (Path(d) / agr.ORIENT_STATE).write_text(
+        "".join(f"{s}|base={b}|now={n}\n" for s, b, n in lines), encoding="utf-8")
+
+
+def test_orientation_files(tmp):
+    """2026-12-09, the user: mark each frame's orientation while reviewing, so a
+    model can learn it later. "orientation" is a reviewable kind (not ticked by
+    default); the session keeps darktable's orientation at export (the turns are
+    relative to the exported TIFF)."""
+    from common import orientation as ori
+    import check_gt_rolls
+    import contextlib
+    import io
+    print("orientation ground truth (files):")
+    src = fake_session(Path(tmp) / "dt_orient", roll="2609-1")
+    # DSC_0001 as exported; darktable showed DSC_0002 turned clockwise
+    # (preset FLIP_Y 1 -> 4 = compose(1, CW)); you turned DSC_0003 counter-clockwise
+    _write_orientation_state(src, [("DSC_0001", 1, 1), ("DSC_0002", 1, 4),
+                                   ("DSC_0003", 1, 1), ("DSC_0099", 1, 1)])
+    (src / "DSC_0003_annotations.json").write_text(json.dumps(
+        {"stem": "DSC_0003", "orientation": {"auto": 0, "corrected": ori.CCW}}))
+    rolls = Path(tmp) / "rolls_orient"
+    roll = rolls / "2609-1"
+    agr.save_gt_roll(src, "2609-1", "gt_a", rolls_dir=rolls, log=quiet)
+    sess = roll / "gt_a"
+    check("not reviewed by default (the dialog leaves it unticked)",
+          json.loads((sess / agr.MANIFEST).read_text())["reviewed"]
+          == ["crop", "film_base", "look"]
+          and "orientation" not in rqt.roll_gt_kinds(fixtures(roll))
+          and rqt._load_gt_orientation(fixtures(roll)) == {})
+    check("the session keeps darktable's orientation of its own frames",
+          (sess / agr.ORIENT_STATE).read_text().splitlines()
+          == ["DSC_0001|base=1|now=1", "DSC_0002|base=1|now=4", "DSC_0003|base=1|now=1"])
+    check("a marking that only turns the frame counts as an edit",
+          agr._has_edits(sess / "DSC_0003_annotations.json"))
+    agr.save_gt_roll(src, "2609-1", "gt_b", rolls_dir=rolls, log=quiet,
+                     reviewed=["crop", "film_base", "look", "orientation"])
+    fx = fixtures(roll)
+    got = rqt._load_gt_orientation(fx)
+    check("reviewed: the roll is orientation ground truth",
+          "orientation" in rqt.roll_gt_kinds(fx), rqt.roll_gt_kinds(fx))
+    check("every frame: as exported / darktable's turn (untouched = approved) / "
+          "your marking",
+          {s: (g["turn"], g["marked"], g["session"]) for s, g in got.items()}
+          == {"DSC_0001": (ori.NONE, False, "gt_b"), "DSC_0002": (ori.CW, False, "gt_b"),
+              "DSC_0003": (ori.CCW, True, "gt_b")}, got)
+    a1 = roll / "gt_b" / "DSC_0001_annotations.json"
+    a1.write_text(json.dumps({"stem": "DSC_0001",
+                              "shown": {"params": {"gamma": 4.0}, "orientation": ori.HALF}}))
+    check("the record of what the screen showed wins",
+          rqt._load_gt_orientation(fixtures(roll))["DSC_0001"]["turn"] == ori.HALF)
+    # a later session that doesn't review it leaves the verdict alone
+    agr.save_gt_roll(src, "2609-1", "gt_c", rolls_dir=rolls, log=quiet,
+                     reviewed=["crop"])
+    check("a later session not reviewing it changes nothing",
+          rqt._load_gt_orientation(fixtures(roll))["DSC_0003"]["session"] == "gt_b")
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        check_gt_rolls.check_roll({"id": "2609-1", "dir": roll, "fixtures": fixtures(roll),
+                                   "images": [str(roll / f"DSC_000{i}.tif")
+                                              for i in (1, 2, 3)],
+                                   "exif": {f"DSC_000{i}": {} for i in (1, 2, 3)}})
+    text = buf.getvalue()
+    check("check_gt_rolls lists it: 3/3 frames, 3 turned, 1 marked by you; no model",
+          "orientation      : 3/3 frames, 3 turned (1 marked by you)" in text
+          and "orientation: no model yet" in text, text)
+    work = agr.open_working_copy(roll / "gt_b")
+    try:
+        check("the working copy carries the state file",
+              (work / agr.ORIENT_STATE).read_bytes()
+              == (roll / "gt_b" / agr.ORIENT_STATE).read_bytes())
+        res = agr.save_gt_session_as(work, "gt_d", log=quiet, source=roll / "gt_b",
+                                     reviewed=["orientation"])
+        check("Save as new from it keeps it",
+              (Path(res["session"]) / agr.ORIENT_STATE).is_file()
+              and rqt._load_gt_orientation(fixtures(roll))["DSC_0002"]
+              == {"turn": ori.CW, "marked": False, "session": "gt_d"})
+    finally:
+        agr.discard_working_copy(work)
+
+
 def test_new_session_files(tmp):
     print("a saved session saved again as a NEW session (files):")
     src = fake_session(Path(tmp) / "dt_resave", roll="2607-1")
@@ -405,6 +521,108 @@ def test_new_session_files(tmp):
         lambda: agr.save_gt_session_as(old, "a b", log=quiet)) or ""))
 
 
+def test_working_copy(tmp):
+    """2026-12-09, the user: a saved ground-truth session is read-only — the
+    debug UI edits a working copy (add_gt_roll.open_working_copy)."""
+    print("a saved session's working copy (read-only sessions):")
+    src = fake_session(Path(tmp) / "dt_work", roll="2608-1")
+    rolls = Path(tmp) / "rolls_work"
+    agr.save_gt_roll(src, "2608-1", "gt_a", rolls_dir=rolls, log=quiet)
+    sess = rolls / "2608-1" / "gt_a"
+    before = {p.name: p.read_bytes() for p in sess.iterdir()}
+    work = agr.open_working_copy(sess)
+    check("a fresh folder under the working root, the session's files + its meta",
+          work.parent == agr.WORK_ROOT and work.name.startswith("2608-1__gt_a__")
+          and {p.name for p in work.iterdir()} - {agr.WORK_META}
+          == {n for n in before if agr._is_session_file(n)}
+          and agr._work_meta(work)["source"] == str(sess.resolve()))
+    check("nothing changed yet", not agr.work_changed(work)
+          and agr.changed_frames(work) == [])
+    a1 = work / "DSC_0001_annotations.json"
+    data = json.loads(a1.read_text())
+    a1.write_text(json.dumps(dict(data, shown={"params": {"gamma": 9}},
+                                  print_overrides={}), indent=2) + "\n")
+    check("a re-save that only adds the derived record / empty containers is no "
+          "change", not agr.work_changed(work))
+    a1.write_text(json.dumps(dict(data, print_overrides={"gamma": {"corrected": 5.5}})))
+    check("an edit is", agr.work_changed(work)
+          and agr.changed_frames(work) == ["DSC_0001"], agr.changed_frames(work))
+    check("the saved session is untouched",
+          {p.name: p.read_bytes() for p in sess.iterdir()} == before)
+    res = agr.save_gt_session_as(work, "gt_b", reviewed=["crop", "look"], log=quiet,
+                                 source=sess)
+    new = rolls / "2608-1" / "gt_b"
+    check("Save as new from the working copy: a sibling of the saved session, "
+          "holding the edit, 'from' the saved one",
+          Path(res["session"]) == new and json.loads(
+              (new / "DSC_0001_annotations.json").read_text())["print_overrides"]
+          and json.loads((new / agr.MANIFEST).read_text())["from"] == "2608-1/gt_a")
+    check("…without its source it can't tell the roll", "not a saved" in (raises(
+        lambda: agr.save_gt_session_as(work, "gt_c", log=quiet)) or ""))
+    agr.set_baseline(work)
+    check("set_baseline: what it holds now is the start", not agr.work_changed(work))
+    # left behind by a window that is gone
+    check("a running window's copy is no leftover", agr.leftover_copies(sess) == [])
+    meta = agr._work_meta(work)
+    agr._write_work_meta(work, dict(meta, pid=0))
+    a1.write_text(json.dumps(dict(data, print_overrides={"gamma": {"corrected": 6.0}})))
+    left = agr.leftover_copies(sess)
+    check("a gone window's copy is one, with its edits",
+          left == [(work, True)], left)
+    fresh = agr.open_working_copy(sess)
+    claimed = agr.claim_leftover(work)
+    check("a window opening the session claims it (a rename + its own pid)",
+          claimed is not None and claimed.name.endswith(f"__claimed{os.getpid()}")
+          and not work.exists() and agr._work_meta(claimed)["pid"] == os.getpid())
+    check("…so another window opening it at the same time can't take it too",
+          agr.claim_leftover(work) is None and agr.leftover_copies(sess) == [])
+    agr.recover_into(claimed, fresh)
+    check("recovered into a fresh copy: the edits count as unsaved there",
+          agr.work_changed(fresh) and json.loads(
+              (fresh / "DSC_0001_annotations.json").read_text())["print_overrides"]
+          == {"gamma": {"corrected": 6.0}})
+    agr.discard_working_copy(claimed)
+    gone = agr.open_working_copy(sess)          # a leftover another window takes
+    agr._write_work_meta(gone, dict(agr._work_meta(gone), pid=0))  # while we scan
+    o_wc = agr.work_changed
+    agr.work_changed = lambda d: (shutil.rmtree(d), o_wc(d))[1]
+    try:
+        left = agr.leftover_copies(sess)
+    except OSError as e:
+        left = e
+    finally:
+        agr.work_changed = o_wc
+    check("a leftover that vanishes mid-scan is skipped", left == [], left)
+    agr.discard_working_copy(fresh)
+    plain = Path(tmp) / "not_a_copy"
+    plain.mkdir()
+    agr.discard_working_copy(plain)
+    check("discard removes working copies only, and the root once empty",
+          not work.exists() and not fresh.exists() and plain.is_dir()
+          and not agr.WORK_ROOT.exists())
+    o_mk, n = agr.tempfile.mkdtemp, []
+
+    def racing_mkdtemp(*a, **k):       # another window removes the empty root
+        n.append(1)                    # between our mkdir and mkdtemp
+        if len(n) == 1:
+            agr.WORK_ROOT.rmdir()
+        return o_mk(*a, **k)
+    agr.tempfile.mkdtemp = racing_mkdtemp
+    try:
+        w2 = agr.open_working_copy(sess)
+    except OSError as e:
+        w2 = e
+    finally:
+        agr.tempfile.mkdtemp = o_mk
+    check("opening survives another window removing the empty root meanwhile",
+          isinstance(w2, Path) and w2.is_dir() and len(n) == 2, (w2, n))
+    for d in list(agr.WORK_ROOT.iterdir()):
+        agr.discard_working_copy(d)
+    check("_pid_alive: this process yes, a bad pid no",
+          agr._pid_alive(os.getpid()) and not agr._pid_alive(0)
+          and not agr._pid_alive(None))
+
+
 def _menu_texts(menubar):
     out = []
 
@@ -418,12 +636,13 @@ def _menu_texts(menubar):
 
 
 def test_debug_ui_new_session(tmp):
-    print("debug UI on a saved session: Ground truth -> Save as new ground-truth session…:")
+    print("debug UI on a saved session: read-only; Save as new ground-truth session…:")
     from PySide6 import QtWidgets
     import debug_ui
     rolls = Path(tmp) / "UR"                   # test_debug_ui_command's roll
     old = rolls / "2604-05-2" / "gt_ui"
     before = {p.name: p.read_bytes() for p in old.iterdir()}
+    same_old = lambda: {p.name: p.read_bytes() for p in old.iterdir()} == before  # noqa: E731
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])  # noqa: F841
     ui = debug_ui.NegadoctorDebugUI(str(old))
     saved = (agr.ROLLS_DIR, rqt.ROLLS_DIR)
@@ -436,19 +655,32 @@ def test_debug_ui_new_session(tmp):
     ui._gt_new_session_dialog = lambda roll, o, rev: (asked.append((roll, o, rev))
                                                       or (new_name, ["crop", "look"]))
     new = rolls / "2604-05-2" / new_name
+    work0 = Path(ui.session_dir)
     try:
+        check("the window edits a working copy, not the saved session",
+              ui._gt_source == old.resolve() and work0 != old
+              and work0.parent == agr.WORK_ROOT and (work0 / agr.WORK_META).is_file())
+        check("the title names the saved session, read-only",
+              "2604-05-2 · gt_ui" in ui.root.windowTitle()
+              and "read-only" in ui.root.windowTitle(), ui.root.windowTitle())
         items = _menu_texts(ui.root.menuBar())
-        check("the menu offers it (and not the darktable-only save)",
+        check("the menu offers Save as new (and not the darktable-only save)",
               "Save as new ground-truth session…" in items
               and "Save as ground-truth roll…" not in items, [t for t in items if "Save" in t])
+        check("opened, nothing changed", not ui._gt_changed())
         s0, s1 = ui.images[0]["stem"], ui.images[1]["stem"]
         ui.annotations[s1]["crop_correction"] = [20, 20, 180, 140]
-        ui._auto_save(s1)                       # edits save into the opened session…
+        ui._auto_save(s1)                       # edits save into the working copy…
         ui.images[0]["params"]["gamma"] = 9.5   # …and so does a preset switch
         ui._session_switched = True
-        ui._save_as_new_gt_session()
+        check("an edit lands in the working copy only: the saved session is "
+              "unchanged", same_old() and json.loads(
+                  (work0 / f"{s1}_annotations.json").read_text()).get("crop_correction")
+              and ui._gt_changed())
+        ok = ui._save_as_new_gt_session()
         check("dialog: the roll, the opened session, its reviewed kinds",
-              asked == [("2604-05-2", "gt_ui", ["crop", "film_base", "look"])], asked)
+              ok and asked == [("2604-05-2", "gt_ui", ["crop", "film_base", "look"])],
+              asked)
         check("no error box", not errors, errors)
         check("the new session: every frame's files + gt_session.json",
               len(list(new.glob("*_annotations.json"))) == 3
@@ -460,34 +692,46 @@ def test_debug_ui_new_session(tmp):
               .get("crop_correction") is not None
               and json.loads((new / f"{s0}_debug_nega.json").read_text())
               ["params"]["gamma"] == 9.5)
-        check("the opened session is back as it was",
-              {p.name: p.read_bytes() for p in old.iterdir()} == before)
-        check("the window now edits the new session (title too)",
-              Path(ui.session_dir) == new and new_name in ui.root.windowTitle(),
-              ui.root.windowTitle())
+        check("the opened session never changed", same_old())
+        work1 = Path(ui.session_dir)
+        check("the window now shows the new session, on a fresh working copy "
+              "(the old one removed), nothing unsaved",
+              ui._gt_source == new.resolve() and work1 != work0 and work1 != new
+              and not work0.exists() and new_name in ui.root.windowTitle()
+              and not ui._gt_changed(), ui.root.windowTitle())
         report = shown[0] if shown else ""
         check("the message says so + the roll summary",
-              "gt_ui is back as it was" in report and f"now edits {new_name}" in report
+              "gt_ui is unchanged" in report and f"now shows {new_name}" in report
               and "ROLL 2604-05-2" in report, report[:300])
+        new_before = {p.name: p.read_bytes() for p in new.iterdir()}
+        for _i in range(len(ui.images)):        # looking around changes nothing
+            ui._nav_image(+1 if ui.current_idx < len(ui.images) - 1 else -1)
+        check("navigating the new session is no change", not ui._gt_changed())
         ui.annotations[s0]["crop_correction"] = [5, 5, 200, 160]
         ui._auto_save(s0)
-        check("a later edit goes to the new session only",
-              json.loads((new / f"{s0}_annotations.json").read_text())
-              .get("crop_correction") is not None
-              and {p.name: p.read_bytes() for p in old.iterdir()} == before)
+        check("a later edit is unsaved again: the new session doesn't change either",
+              ui._gt_changed()
+              and {p.name: p.read_bytes() for p in new.iterdir()} == new_before)
+        questions = []
+        ui._ask_unsaved_gt = lambda: questions.append(1) or "cancel"
+        ui._on_close()
+        check("closing with unsaved edits asks; Cancel keeps the window open",
+              questions == [1] and ui.alive and work1.is_dir())
+        ui._ask_unsaved_gt = lambda: questions.append(2) or "discard"
     finally:
         agr.ROLLS_DIR, rqt.ROLLS_DIR = saved
         QtWidgets.QMessageBox.information, QtWidgets.QMessageBox.critical = o_i, o_c
         ui.root.close()
-    check("closing writes into the new session, not the opened one",
-          (new / "debug_report.txt").is_file()
-          and {p.name: p.read_bytes() for p in old.iterdir()} == before)
+    check("Discard closes it: the working copy is gone, no session changed",
+          questions == [1, 2] and not ui.alive and not work1.exists()
+          and {p.name: p.read_bytes() for p in new.iterdir()} == new_before
+          and same_old())
 
 
 def test_debug_ui_command(tmp):
     print("debug UI: Ground truth -> Save as ground-truth roll…:")
     import auto_negadoctor as an
-    from test_bw import _make_roll, ORANGE_TINT
+    from test_bw import _make_roll, crop_fallback, ORANGE_TINT
     from PySide6 import QtWidgets
     sess = Path(tmp) / "ui_session"
     sess.mkdir()
@@ -498,14 +742,23 @@ def test_debug_ui_command(tmp):
     (sess / "source_paths.txt").write_text("".join(
         f"{Path(p).stem}|E:\\scans\\2604-05-2\\setup/{Path(p).stem}.nef\n" for p in paths))
     cfg = an.DEFAULT_TUNING      # the NN film base + crop + direct inversion
-    frames, roll = an.process_roll(paths, an.parse_exif_params(
-        str(sess / "exif_params.txt")), cfg=cfg)
+    with crop_fallback():
+        frames, roll = an.process_roll(paths, an.parse_exif_params(
+            str(sess / "exif_params.txt")), cfg=cfg)
     an.write_debug_sessions(frames, roll, str(sess))
+    # a roll whose every frame failed opens an empty window behind a MODAL error
+    # box, which no test can click: fail here instead of hanging there
+    failed = [f.get("error") for f in frames if not f.get("params")]
+    check("the synthetic roll analyses under the default preset", not failed, failed)
+    if failed:
+        return
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])  # noqa: F841
     import debug_ui
     ui = debug_ui.NegadoctorDebugUI(str(sess))
-    check("a darktable temp folder is no saved session: no 'Save as new …'",
-          ui._gt_session_snapshot is None
+    check("a darktable temp folder is no saved session: edited in place, no "
+          "'Save as new …'",
+          ui._gt_source is None and ui._gt_work is None
+          and Path(ui.session_dir) == sess
           and "Save as new ground-truth session…" not in _menu_texts(ui.root.menuBar()))
     stem = ui.images[0]["stem"]
     ui.annotations[stem]["crop_correction"] = [10, 10, 200, 150]
@@ -540,16 +793,722 @@ def test_debug_ui_command(tmp):
           and "film base        : approved_auto" in report, report[-400:])
 
 
+def _changed_analysis(images, base_override=None, keep_dmin=True, move_crop=None):
+    """A re-analysis that differs from `images` in the look, the crop (of the
+    frames at `move_crop`, default all) and the vignette — on the film base
+    `base_override` (what a real re-analysis on a pinned base records; Dmin then
+    stays, unless `keep_dmin` is False). A moved crop that becomes your crop
+    re-runs the frame's NN on it — with THIS fake's unchanged model that gives
+    back the old values, so the look overrides show on the other frames."""
+    import copy
+    out = copy.deepcopy(images)
+    for i, im in enumerate(out):
+        p = im["params"]
+        p["gamma"] = p["gamma"] + 1.0
+        p["black"] = p["black"] + 0.05
+        p["wb_low"] = [v * 0.9 for v in p["wb_low"][:2]] + [1.0]
+        if not keep_dmin:
+            p["Dmin"] = [v * 1.1 for v in p["Dmin"]]
+        im["params_hex"] = debug_ui_nm().encode_negadoctor_params(p)
+        if move_crop is None or i in move_crop:
+            im["border"] = [v + 3 for v in im["border"]]
+        im["film_base"] = dict(im.get("film_base") or {},
+                               applied_dmin=list(p["Dmin"]), marker="new")
+        if base_override:
+            im["film_base"]["base_override"] = dict(base_override)
+        else:
+            im["film_base"].pop("base_override", None)
+        if im.get("vignette"):
+            im["vignette"] = dict(im["vignette"], strength=0.123)
+    return out
+
+
+def debug_ui_nm():
+    import debug_ui
+    return debug_ui.nm
+
+
+def _edits(sess):
+    """Every frame's EDITS (corrected values only), whatever the file layout."""
+    out = {}
+    for p in sorted(Path(sess).glob("*_annotations.json")):
+        a = json.loads(p.read_text())
+        out[p.name] = {k: {n: e.get("corrected") for n, e in (a.get(k) or {}).items()}
+                       for k in ("print_overrides", "wb_overrides", "patch_corrections")}
+        out[p.name]["crop"] = (a.get("crop_correction") or {}).get("corrected")
+        out[p.name]["global_base"] = a.get("global_base")
+    return out
+
+
+def _picture(ui):
+    """What every frame shows: its params with your edits, its crop, its vignette."""
+    shown = ui._shown_params_of(ui.images, "test")
+    return {im["stem"]: (shown.get(im["stem"]), ui._shown_border(im), im.get("vignette"))
+            for im in ui.images}
+
+
+def _same_picture(a, b):
+    import debug_ui
+    same = debug_ui.NegadoctorDebugUI._same_param
+    return a.keys() == b.keys() and all(
+        a[s][1] == b[s][1] and a[s][2] == b[s][2]
+        and a[s][0].keys() == b[s][0].keys()
+        and all(same(a[s][0][k], b[s][0][k]) for k in a[s][0]) for s in a)
+
+
+def _gt_base(sess):
+    g = rqt._load_gt_film_base(sorted(Path(sess).glob("*_annotations.json")))
+    return g and (g["stem"], [round(v, 9) for v in g["rgb_norm"]], g["rect"])
+
+
+def test_debug_ui_gt_frozen(tmp):
+    """2026-12-08: a preset switch re-baked every frame of an opened ground-truth
+    session, so every value never edited (film base, crops, D_max / gamma / wb …)
+    became the new preset's output and the approved picture changed. Now the
+    new preset gives the AUTO values and the approved picture is kept as your
+    overrides: the picture stays, X shows the preset's look, resetting an
+    override falls back to it."""
+    print("debug UI: a ground-truth session keeps the picture it approved:")
+    from PySide6 import QtWidgets
+    import debug_ui
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])  # noqa: F841
+    roll = Path(tmp) / "UR" / "2604-05-2"
+    full, base, part = (roll / "gt_frozen_full", roll / "gt_frozen_base",
+                        roll / "gt_frozen_fb")
+    for d, reviewed in ((full, ["crop", "film_base", "look"]),
+                        (base, ["crop", "film_base", "look"]), (part, ["film_base"])):
+        shutil.copytree(roll / "gt_ui", d)
+        m = json.loads((d / "gt_session.json").read_text())
+        (d / "gt_session.json").write_text(json.dumps(dict(m, reviewed=reviewed)))
+    tmp_ui = debug_ui.NegadoctorDebugUI(str(Path(tmp) / "ui_session"))
+    check("a darktable temp session keeps nothing (a preset switch re-derives)",
+          tmp_ui._gt_frozen == frozenset() and tmp_ui.preset_combo.isEnabled())
+    tmp_ui.root.close()
+
+    gt_before = _gt_base(full)
+    ui = debug_ui.NegadoctorDebugUI(str(full))
+    try:
+        label = ui._current_preset_label
+        check("film base + crops + look reviewed: the preset dropdown stays usable",
+              ui._gt_frozen == frozenset({"film_base", "crop", "look"})
+              and ui.preset_combo.isEnabled())
+        s1, s2 = ui.images[1]["stem"], ui.images[2]["stem"]
+        mine = ui._shown_params_of(ui.images[1:2], "test")[s1]["offset"] + 0.01
+        ui.annotations[s1]["print_overrides"]["offset"] = mine     # your own edit
+        ui._auto_save(s1)
+        before = _picture(ui)
+        ovr = ui._approved_base_override()
+        check("a preset switch is computed on the approved film base",
+              bool(ovr) and ovr.get("winner_rgb") and ovr.get("winner_factor")
+              and ui.global_base_override is None, ovr)
+        new = _changed_analysis(ui.images, base_override=ovr, move_crop=(2,))
+        new[1]["params"]["offset"] = mine         # the new preset agrees with you
+        ui._apply_reanalysis_result(new, "some_other_preset")
+        check("the picture is unchanged: params, crop, vignette",
+              _same_picture(before, _picture(ui)))
+        check("the AUTO column is the new preset's",
+              all(im["params"]["gamma"] == n["params"]["gamma"]
+                  and im["border"] == n["border"] for im, n in zip(ui.images, new)))
+        a1 = ui.annotations[s1]
+        check("…and the approved values became your overrides (print, wheel, crop)",
+              a1["print_overrides"].get("gamma") == before[s1][0]["gamma"]
+              and a1["print_overrides"].get("black") == before[s1][0]["black"]
+              and a1["wb_overrides"].get("shadows") == before[s1][0]["wb_low"]
+              and not a1.get("crop_correction")
+              and list(ui.annotations[s2].get("crop_correction") or [])
+              == [before[s2][1][0], before[s2][1][1],
+                  ui.images[2]["width"] - before[s2][1][0] - before[s2][1][2],
+                  ui.images[2]["height"] - before[s2][1][1] - before[s2][1][3]],
+              (a1, ui.annotations[s2]))
+        check("an override the new auto value equals is dropped",
+              "offset" not in a1["print_overrides"])
+        check("the film base is pinned as your global film base",
+              ui.global_base_override is not None
+              and ui.global_base_source == ovr["source_stem"]
+              and ui.annotations[ovr["source_stem"]].get("global_base"))
+        check("…so the film-base ground truth is the same (what a Save as new "
+              "would give)", _gt_base(ui.session_dir) == gt_before,
+              (gt_before, _gt_base(ui.session_dir)))
+        check("the info text says what was kept",
+              "Kept the picture" in ui._get_info_text(), ui._get_info_text()[:200])
+        check("X has something to compare (your overrides vs the preset's look)",
+              ui._has_corrections())
+        # the preset's own value for this frame (on your crop: a corrected crop
+        # re-runs the preset's NN on it, as always)
+        keep = (dict(a1["print_overrides"]), dict(a1["wb_overrides"]))
+        a1["print_overrides"], a1["wb_overrides"] = {}, {}
+        preset_gamma = ui._shown_params_of([ui.images[1]], "test")[s1]["gamma"]
+        a1["print_overrides"], a1["wb_overrides"] = keep
+        del a1["print_overrides"]["gamma"]
+        check("resetting an override falls back to the new preset's value",
+              ui._shown_params_of([ui.images[1]], "test")[s1]["gamma"] == preset_gamma
+              != before[s1][0]["gamma"], (preset_gamma, before[s1][0]["gamma"]))
+        a1["print_overrides"]["gamma"] = before[s1][0]["gamma"]
+        ui._auto_save(s1)
+        full_bytes = {p.name: p.read_bytes() for p in full.iterdir()}
+        # keep it: closing asks, and Save as new writes a new session
+        ui._ask_unsaved_gt = lambda: "save"
+        ui._gt_new_session_dialog = lambda *a: ("gt_frozen_full2",
+                                                ["crop", "film_base", "look"])
+        o_i = QtWidgets.QMessageBox.information
+        QtWidgets.QMessageBox.information = staticmethod(lambda *a, **k: None)
+    finally:
+        try:
+            ui.root.close()
+        finally:
+            QtWidgets.QMessageBox.information = o_i
+    check("the opened session never changed (read-only)",
+          {p.name: p.read_bytes() for p in full.iterdir()} == full_bytes)
+    ui = debug_ui.NegadoctorDebugUI(str(roll / "gt_frozen_full2"))
+    try:
+        check("the session saved on close, re-opened: the same picture, on the "
+              "new preset", _same_picture(before, _picture(ui))
+              and ui._current_preset_label == "some_other_preset")
+    finally:
+        ui.root.close()
+
+    # you change the film base yourself: the crops stay, the look follows it
+    ui = debug_ui.NegadoctorDebugUI(str(base))
+    try:
+        before = _picture(ui)
+        new = _changed_analysis(ui.images, keep_dmin=False)
+        ui._apply_reanalysis_result(new, ui._current_preset_label, intent="base")
+        after = _picture(ui)
+        s0 = ui.images[0]["stem"]
+        check("a film base you set: crops kept, the look follows the new base "
+              "(no overrides added)",
+              all(after[s][1] == before[s][1] for s in before)
+              and after[s0][0]["Dmin"] == new[0]["params"]["Dmin"]
+              and not any(a["print_overrides"] or a["wb_overrides"]
+                          for a in ui.annotations.values()))
+    finally:
+        ui.root.close()
+
+    ui = debug_ui.NegadoctorDebugUI(str(part))
+    try:
+        check("film base reviewed only", ui._gt_frozen == frozenset({"film_base"}))
+        before = _picture(ui)
+        ovr = ui._approved_base_override()
+        new = _changed_analysis(ui.images, base_override=ovr)
+        ui._apply_reanalysis_result(new, ui._current_preset_label)
+        after = _picture(ui)
+        s1 = ui.images[1]["stem"]                 # a frame you never edited
+        check("…a preset switch keeps the film base and takes the new crop + look",
+              ui.global_base_source == ovr["source_stem"]
+              and after[s1][0]["Dmin"] == before[s1][0]["Dmin"]
+              and after[s1][1] == tuple(new[1]["border"])
+              and after[s1][0]["gamma"] == new[1]["params"]["gamma"]
+              and not ui.annotations[s1]["print_overrides"]
+              and not ui.annotations[s1].get("crop_correction"),
+              (after[s1], ui.annotations[s1]))
+        bw = ui.bw_mode
+        ui._set_bw_mode("on" if bw != "on" else "off")
+        check("the film-type switch is refused (it would re-derive the base)",
+              ui.bw_mode == bw and not ui._reanalyzing)
+    finally:
+        ui.root.close()
+
+
+def test_debug_ui_shown_record(tmp):
+    """2026-12-08, the user: "calibrate to EXACTLY what I saw and saved as GT —
+    film base, crop and look". The stored settings + the overrides did not always
+    add up to the screen (a corrected crop / film base re-runs the NN), so every
+    save records `shown` and the ground-truth loaders read it."""
+    print("debug UI: every save records what the frame shows; calibration reads it:")
+    from PySide6 import QtWidgets
+    import debug_ui
+    import check_gt_rolls
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])  # noqa: F841
+    roll = Path(tmp) / "UR" / "2604-05-2"
+    sess = roll / "gt_shown"
+    shutil.copytree(roll / "gt_ui", sess)
+    fx = lambda: sorted(sess.glob("*_annotations.json"))   # noqa: E731
+    gt_old = rqt._load_ground_truth(fx())
+    crops_old, fb_old = rqt._gt_crops_detail(fx()), rqt._load_gt_film_base(fx())
+    sess_bytes = {p.name: p.read_bytes() for p in sess.iterdir()}
+    ui = debug_ui.NegadoctorDebugUI(str(sess))
+    w = Path(ui.session_dir)        # the saved session is read-only: its working copy
+    fx = lambda: sorted(w.glob("*_annotations.json"))   # noqa: E731
+    try:
+        s0, s1, s2 = (im["stem"] for im in ui.images[:3])
+        img1 = ui.images[1]
+        W1, H1 = img1["width"], img1["height"]
+        # a crop the stored settings can't express: it re-runs the frame's NN
+        ui.annotations[s1]["crop_correction"] = [W1 // 5, H1 // 5, W1 // 2, H1 // 2]
+        ui.annotations[s1]["print_overrides"]["gamma"] = 6.5
+        ui._auto_save(s1)
+        rec = json.loads((w / f"{s1}_annotations.json").read_text()).get("shown")
+        screen = ui._corrected_params(img1)
+        check("a save records the picture: the params on screen, exactly",
+              rec is not None and all(debug_ui.NegadoctorDebugUI._same_param(
+                  rec["params"][k], screen[k]) for k in screen)
+              and rec["params"]["gamma"] == 6.5, rec and rec.get("params"))
+        stored = json.loads((w / f"{s1}_debug_nega.json").read_text())["params"]
+        check("…which the stored settings + your overrides do NOT give (the NN re-ran)",
+              rqt.gt_params_for_frame(None, {"gamma": 6.5}, stored)["exposure"]
+              != screen["exposure"]
+              or rqt.gt_params_for_frame(None, {"gamma": 6.5}, stored)["black"]
+              != screen["black"])
+        check("its crop = your rect (normalized), its vignette, the film base",
+              rec["crop_source"] == "hand"
+              and rec["crop"] == debug_ui._norm_xywh(
+                  ui.annotations[s1]["crop_correction"], W1, H1)
+              and rec["vignette"] == img1.get("vignette")
+              and rec.get("film_base", {}).get("rgb_norm") is not None)
+        ui.vignette_on = False                 # the N view toggle doesn't matter
+        ui._neg_cache_key = None
+        check("recorded with the vignette correction ON whatever N shows",
+              ui._shown_record(img1)["params"] == rec["params"])
+        ui.vignette_on = True
+        ui._neg_cache_key = None
+        # every frame (a GT session holds a marking for each)
+        ui._persist_active_session(ui._current_preset_label)
+        recs = {p.name: json.loads(p.read_text()).get("shown") for p in fx()}
+        check("a re-save of the session records every frame",
+              len(recs) == 3 and all(recs.values()), list(recs))
+        check("an untouched frame's record: the auto crop as the crop GT reads it",
+              recs[f"{s2}_annotations.json"]["crop_source"] == "auto"
+              and recs[f"{s2}_annotations.json"]["crop"] == crops_old[s2]["rect"],
+              (recs[f"{s2}_annotations.json"]["crop"], crops_old.get(s2)))
+        # the loaders
+        gt, base = rqt._load_ground_truth(fx()), rqt._load_gt_base(fx())
+        check("the look GT IS the record on every frame",
+              all(gt[s].get("shown") and rqt.gt_params_for_frame(None, gt[s], base[s])
+                  == json.loads((w / f"{s}_annotations.json").read_text())
+                  ["shown"]["params"] for s in (s0, s1, s2)))
+        check("…an untouched frame stays 'approved' (no explicit edits)",
+              gt[s2].get("approved") and gt_old[s2].get("approved"))
+        check("…your edits stay the explicit fields (reports, the strict gate)",
+              gt[s1].get("gamma") == 6.5 and "exposure" not in gt[s1], gt[s1])
+        nosess = lambda fb: {k: v for k, v in (fb or {}).items()   # noqa: E731
+                             if k != "session"}   # (the copy's folder name)
+        check("the crop + film base GT read from the records: unchanged",
+              {k: v for k, v in rqt._gt_crops_detail(fx())[s2].items()
+               if k != "session"}
+              == {k: v for k, v in crops_old[s2].items() if k != "session"}
+              and nosess(rqt._load_gt_film_base(fx())) == nosess(fb_old),
+              (rqt._load_gt_film_base(fx()), fb_old))
+        fb = rqt._load_gt_film_base(fx())
+        now, how = rqt.gt_film_base_now(fb, 1.0, None, ui.images[0].get("vignette"))
+        check("the film-base calibration takes the recorded base AS SHOWN",
+              fb.get("shown") and how == "as shown" and now == fb["rgb_norm"], (fb, how))
+        check("…but re-measures it under another vignette",
+              rqt.gt_film_base_now(fb, 1.0, None, {"strength": 9.0})[1] != "as shown")
+        # a GT preset switch that could not rebuild a frame exactly keeps its
+        # saved record until you edit that frame
+        held = json.loads((w / f"{s2}_annotations.json").read_text())["shown"]
+        ui._keep_record[s2] = ui._edit_state(s2)
+        ui.images[2]["params"]["gamma"] = ui.images[2]["params"]["gamma"] + 0.5
+        ui._auto_save(s2)                       # e.g. navigating away
+        check("an inexactly rebuilt frame keeps its saved record on a save",
+              json.loads((w / f"{s2}_annotations.json").read_text())["shown"] == held)
+        ui.annotations[s2]["print_overrides"]["black"] = 0.2      # your own edit
+        ui._auto_save(s2)
+        check("…until you edit it: then the screen is recorded",
+              json.loads((w / f"{s2}_annotations.json").read_text())["shown"]
+              ["params"]["black"] == 0.2 and s2 not in ui._keep_record)
+        del ui.annotations[s2]["print_overrides"]["black"]
+        ui.images[2]["params"]["gamma"] -= 0.5
+        ui._auto_save(s2)
+        check("a marking holding only the record is no edit",
+              not agr._has_edits(w / f"{s2}_annotations.json")
+              and agr._has_edits(w / f"{s1}_annotations.json"))
+        # Save as new ground-truth session: every frame's record in the new one
+        res = agr.save_gt_session_as(w, "gt_shown_new", reviewed=["crop", "look"],
+                                     shown=ui._shown_records(), log=quiet,
+                                     source=sess)
+        new = Path(res["session"])
+        check("a saved-as session gets every frame's record",
+              all(json.loads(p.read_text()).get("shown")
+                  for p in new.glob("*_annotations.json"))
+              and res["edited"] == 2, res)
+        # a frame whose model is gone: shown is NOT the approved picture
+        before = json.loads((w / f"{s1}_annotations.json").read_text())["shown"]
+        ui.images[1]["inversion_nn"] = dict(ui.images[1]["inversion_nn"],
+                                            model_ref="nn_direct_gone_for_test")
+        ui._auto_save(s1)
+        after = json.loads((w / f"{s1}_annotations.json").read_text())["shown"]
+        check("a gone model: warned, and the frame's saved record is KEPT",
+              "nn_direct_gone_for_test" in ui._missing_model_refs
+              and s1 in ui._repredict_failed and after == before)
+    finally:
+        ui.root.close()
+    check("the saved session never changed (the window edited a working copy)",
+          not w.exists() and {p.name: p.read_bytes() for p in sess.iterdir()}
+          == sess_bytes)
+    fx = lambda: sorted(sess.glob("*_annotations.json"))   # noqa: E731
+    # check_gt_rolls: a gone model matters only to a frame without the record
+    p = sess / f"{s1}_debug_nega.json"
+    d = json.loads(p.read_text())
+    d["inversion_nn"]["model_ref"] = "nn_direct_gone_for_test"
+    p.write_text(json.dumps(d))
+    shutil.rmtree(new)
+    gone = check_gt_rolls._missing_models(fx(), rqt._load_ground_truth(fx()))
+    check("check_gt_rolls: a gone model is no problem for a frame with the record",
+          gone == {}, gone)
+    a = sess / f"{s1}_annotations.json"         # a crop that re-runs the model,
+    a.write_text(json.dumps(dict(                # without the record
+        {k: v for k, v in json.loads(a.read_text()).items() if k != "shown"},
+        crop_correction={"corrected": [0.2, 0.2, 0.5, 0.5]})))
+    gone = check_gt_rolls._missing_models(fx(), rqt._load_ground_truth(fx()))
+    check("…but names it for one without (its picture can't be rebuilt)",
+          gone == {"nn_direct_gone_for_test": [s1]}, gone)
+    shutil.rmtree(sess)
+
+
+def test_debug_ui_gone_model(tmp):
+    """2026-12-09, the user: "Why would I keep that old models? GTs are supposed
+    to record EVERYTHING I SAW AND APPROVED". A ground-truth session made with an
+    inversion model deleted since moves onto darktable's active preset when it
+    opens, keeping the approved picture from each frame's saved record. Only the
+    window's working copy moves (a saved session is read-only, same day): the
+    move is no edit, so closing asks nothing; Save as new keeps it moved."""
+    print("debug UI: a GT session whose inversion model is gone keeps its picture:")
+    from PySide6 import QtWidgets
+    import debug_ui
+    import heldout_baseline as hb
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])  # noqa: F841
+    same = debug_ui.NegadoctorDebugUI._same_param
+    roll = Path(tmp) / "UR" / "2604-05-2"
+    src = roll / "gt_gone_src"
+    shutil.copytree(roll / "gt_ui", src)
+    o_i = QtWidgets.QMessageBox.information
+    QtWidgets.QMessageBox.information = staticmethod(lambda *a, **k: None)
+    ui = debug_ui.NegadoctorDebugUI(str(src))
+    try:
+        s1 = ui.images[1]["stem"]
+        W1, H1 = ui.images[1]["width"], ui.images[1]["height"]
+        real = ui.images[1]["inversion_nn"]["model_ref"]
+        # approved with the model: a crop (re-runs it) + a print edit, saved
+        ui.annotations[s1]["crop_correction"] = [W1 // 5, H1 // 5, W1 // 2, H1 // 2]
+        ui.annotations[s1]["print_overrides"]["gamma"] = 6.5
+        ui._auto_save(s1)
+        before = _picture(ui)
+        ui._gt_new_session_dialog = lambda *a: ("gt_gone", ["crop", "film_base", "look"])
+        check("(set-up) saved as a new session", ui._save_as_new_gt_session())
+    finally:
+        ui.root.close()
+        QtWidgets.QMessageBox.information = o_i
+    sess = roll / "gt_gone"
+    fx = lambda d=sess: sorted(Path(d).glob("*_annotations.json"))   # noqa: E731
+    recs = {p.name: json.loads(p.read_text())["shown"] for p in fx()}
+    gt_before = rqt._load_ground_truth(fx())
+    base_before = rqt._load_gt_base(fx())
+    fb_before = _gt_base(sess)
+    for p in sess.glob("*_debug_nega.json"):            # the model is deleted
+        d = json.loads(p.read_text())
+        d["inversion_nn"]["model_ref"] = "nn_direct_gone_for_test"
+        p.write_text(json.dumps(d))
+    sess_bytes = {p.name: p.read_bytes() for p in sess.iterdir()}
+    digest_before = hb.gt_digest(fx(), "nn_direct")
+
+    def opened():
+        ui = debug_ui.NegadoctorDebugUI(str(sess))
+        ran = []
+
+        def fake_reanalysis(name, base_override=None, message=None, intent="preset"):
+            ran.append((name, message))
+            new = _changed_analysis(ui.images, base_override=base_override)
+            for im in new:                  # the active preset's (loadable) model
+                im["inversion_nn"] = dict(im["inversion_nn"], model_ref=real)
+            ui._apply_reanalysis_result(new, name, intent)
+
+        ui._start_reanalysis = fake_reanalysis
+        ui._active_preset_name = lambda: "the_active_preset"
+        gone = set(ui._gone_refs)
+        import time
+        t0 = time.time()           # the window's own timers: the first frame
+        while not ran and time.time() - t0 < 5:      # loads, then the move fires
+            app.processEvents()
+        return ui, ran, gone
+
+    ui, ran, gone = opened()
+    asked = []
+    ui._ask_unsaved_gt = lambda: asked.append(1) or "discard"
+    try:
+        w = Path(ui.session_dir)
+        check("opening it finds the gone model (no 'restore it' warning)",
+              gone == {"nn_direct_gone_for_test"}
+              and "WARNING" not in ui._get_info_text(), gone)
+        check("…and moves the window onto darktable's active preset",
+              [r[0] for r in ran] == ["the_active_preset"]
+              and ui._current_preset_label == "the_active_preset"
+              and not ui._gone_refs, ran)
+        after = _picture(ui)
+        check("the picture is the approved one on every frame (from the records)",
+              all(same(recs[f"{s}_annotations.json"]["params"][k], after[s][0][k])
+                  for s in after for k in after[s][0])
+              and all(after[s][1] == before[s][1] and after[s][2] == before[s][2]
+                      for s in after), (after.get(s1), recs.get(f"{s1}_annotations.json")))
+        check("…kept as your overrides on the new preset (approved values differ)",
+              ui.annotations[s1]["print_overrides"].get("gamma") == 6.5
+              and any(a["print_overrides"] for a in ui.annotations.values()))
+        check("the info text says what happened",
+              "is gone" in ui._get_info_text(), ui._get_info_text()[:200])
+        check("the move is no edit of yours: nothing unsaved", not ui._gt_changed())
+        check("the working copy names the active model",
+              all(json.loads(p.read_text())["inversion_nn"]["model_ref"] == real
+                  for p in w.glob("*_debug_nega.json")))
+        now = {p.name: json.loads(p.read_text())["shown"] for p in fx(w)}
+        diff = sorted({(n, k) for n in recs for k in recs[n]["params"]
+                       if not same(recs[n]["params"][k], now[n]["params"].get(k))}
+                      | {(n, k) for n in recs for k in ("crop", "vignette")
+                         if recs[n][k] != now[n][k]})
+        check("every frame's record is unchanged in it (params, crop, vignette)",
+              now.keys() == recs.keys() and not diff, diff)
+        gt, base = rqt._load_ground_truth(fx(w)), rqt._load_gt_base(fx(w))
+        check("…so calibration's look, crop and film base GT would be the same",
+              all(all(same(rqt.gt_params_for_frame(None, gt_before[s], base_before[s])[k],
+                           rqt.gt_params_for_frame(None, gt[s], base[s])[k])
+                      for k in rqt.gt_params_for_frame(None, gt[s], base[s]))
+                  for s in gt_before)
+              and _gt_base(w) == fb_before, (_gt_base(w), fb_before))
+        check("…and so is the direct inversion's digest of it (the picture)",
+              hb.gt_digest(fx(w), "nn_direct") == digest_before)
+    finally:
+        ui.root.close()
+    check("closing asks nothing, and the saved session never changed (it still "
+          "names the gone model)", asked == [] and not w.exists()
+          and {p.name: p.read_bytes() for p in sess.iterdir()} == sess_bytes)
+    ui, ran, gone = opened()
+    try:
+        check("re-opened: it moves again, the same picture",
+              gone == {"nn_direct_gone_for_test"} and len(ran) == 1
+              and all(same(recs[f"{s}_annotations.json"]["params"][k], p[0][k])
+                      for s, p in _picture(ui).items() for k in p[0]))
+    finally:
+        ui.root.close()
+    shutil.rmtree(sess)
+    shutil.rmtree(src)
+
+
+def test_debug_ui_read_only(tmp):
+    """2026-12-09, the user: "make GT immutable: any edits to it should force the
+    user to save new GT if he wants to keep the edits". Closing without Save as
+    new kept every edit IN the opened session before."""
+    print("debug UI: a saved session is read-only (close, crash, apply):")
+    from PySide6 import QtWidgets
+    import debug_ui
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])  # noqa: F841
+    UI = debug_ui.NegadoctorDebugUI
+    roll = Path(tmp) / "UR" / "2604-05-2"
+    sess = roll / "gt_ro"
+    shutil.copytree(roll / "gt_ui", sess)
+    before = {p.name: p.read_bytes() for p in sess.iterdir()}
+    same = lambda: {p.name: p.read_bytes() for p in sess.iterdir()} == before  # noqa: E731
+    copies = lambda: [d for d in (agr.WORK_ROOT.iterdir()           # noqa: E731
+                                  if agr.WORK_ROOT.is_dir() else ())
+                      if (agr._work_meta(d) or {}).get("source") == str(sess.resolve())]
+
+    def edit(ui, gamma=6.25):
+        s1 = ui.images[1]["stem"]
+        ui.annotations[s1]["print_overrides"]["gamma"] = gamma
+        ui._auto_save(s1)
+        return s1
+
+    # looking only: no question, nothing written, the copy removed
+    ui = UI(str(sess))
+    asked = []
+    ui._ask_unsaved_gt = lambda: asked.append(1) or "cancel"
+    for _i in range(len(ui.images) - 1):
+        ui._nav_image(+1)
+    ui.root.close()
+    check("looking around: closing asks nothing, the session unchanged, the "
+          "working copy gone", asked == [] and not ui.alive and same() and not copies())
+
+    # a crash leaves the working copy with your edits behind
+    ui = UI(str(sess))
+    s1 = edit(ui)
+    crashed = Path(ui.session_dir)
+    left = agr.WORK_ROOT / (crashed.name + "_crashed")
+    shutil.copytree(crashed, left)
+    agr._write_work_meta(left, dict(agr._work_meta(left), pid=0))   # a gone process
+    ui._ask_unsaved_gt = lambda: "discard"
+    ui.root.close()
+    check("(set-up) a crashed window's copy with an edit", left.is_dir() and same())
+    keep = UI.GT_RECOVER_CHOICE
+    UI.GT_RECOVER_CHOICE = False
+    try:
+        ui = UI(str(sess))
+    finally:
+        UI.GT_RECOVER_CHOICE = keep
+    check("…declined: discarded, the window shows the saved session",
+          not left.exists() and not ui._gt_changed()
+          and ui.annotations[s1]["print_overrides"].get("gamma") is None)
+    ui.root.close()
+    ui = UI(str(sess))
+    edit(ui, 6.5)
+    shutil.copytree(Path(ui.session_dir), left)
+    agr._write_work_meta(left, dict(agr._work_meta(left), pid=0))
+    ui._ask_unsaved_gt = lambda: "discard"
+    ui.root.close()
+    offered = []
+    ask = UI._ask_recover
+    UI._ask_recover = lambda self, old, frames: offered.append(frames) or True
+    try:
+        ui = UI(str(sess))
+    finally:
+        UI._ask_recover = ask
+    check("…recovered: offered with the changed frame, its edit back as unsaved",
+          offered == [[s1]] and not left.exists() and ui._gt_changed()
+          and ui.annotations[s1]["print_overrides"].get("gamma") == 6.5, offered)
+    ui._ask_unsaved_gt = lambda: "discard"
+    ui.root.close()
+    # a copy left without edits is just removed; a running window's is no leftover
+    plain = agr.open_working_copy(sess)
+    agr._write_work_meta(plain, dict(agr._work_meta(plain), pid=0))
+    running = agr.open_working_copy(sess)          # this process: still running
+    offered = []
+    ask = UI._ask_recover
+    UI._ask_recover = lambda self, old, frames: offered.append(frames) or True
+    try:
+        ui = UI(str(sess))
+    finally:
+        UI._ask_recover = ask
+    check("a left copy without edits is removed silently; a running window's "
+          "copy is left alone", offered == [] and not plain.exists()
+          and running.is_dir())
+    ui.root.close()
+    agr.discard_working_copy(running)
+
+    # Save as new from the close question
+    ui = UI(str(sess))
+    edit(ui, 6.75)
+    ui._ask_unsaved_gt = lambda: "save"
+    ui._gt_new_session_dialog = lambda *a: ("gt_ro_saved", ["crop", "film_base", "look"])
+    o_i = QtWidgets.QMessageBox.information
+    QtWidgets.QMessageBox.information = staticmethod(lambda *a, **k: None)
+    try:
+        ui.root.close()
+    finally:
+        QtWidgets.QMessageBox.information = o_i
+    saved = roll / "gt_ro_saved"
+    check("closing → Save as new: the new session holds the edit, the window "
+          "closed, the opened session unchanged, no working copy left",
+          not ui.alive and same() and not copies() and json.loads(
+              (saved / f"{s1}_annotations.json").read_text())
+          ["print_overrides"]["gamma"]["corrected"] == 6.75)
+
+    # darktable's Apply From Folder on a saved session
+    attrs = {k: UI.__dict__.get(k) for k in ("apply_mode", "CLOSE_DIALOG",
+                                             "CLOSE_DIALOG_AUTOCONFIRM",
+                                             "CLOSE_APPLY_DEFAULT")}
+    UI.apply_mode = UI.CLOSE_DIALOG = UI.CLOSE_DIALOG_AUTOCONFIRM = True
+    UI.CLOSE_APPLY_DEFAULT = True
+    try:
+        ui = UI(str(sess))
+        edit(ui, 7.0)
+        want = ui._corrected_params(ui.images[1])
+        ui._ask_unsaved_gt = lambda: "discard"
+        ui.root.close()
+    finally:
+        for k, v in attrs.items():
+            if v is None:
+                delattr(UI, k) if k in UI.__dict__ else None
+            else:
+                setattr(UI, k, v)
+    import nega_model as nm
+    res = (sess / "applied_results.txt").read_text() if (sess / "applied_results.txt").is_file() else ""
+    line = next((l for l in res.splitlines() if f"|{s1}|" in l), "")
+    hexp = line.split("params=")[1].split("|")[0] if "params=" in line else ""
+    check("Apply From Folder: darktable gets your edit (applied_results.txt + "
+          "close_choices.txt where its Lua reads them: the chosen folder)…",
+          hexp and nm.decode_negadoctor_params(hexp)["gamma"] == want["gamma"] == 7.0
+          and (sess / "close_choices.txt").is_file(), line[:120])
+    (sess / "applied_results.txt").unlink(missing_ok=True)
+    (sess / "close_choices.txt").unlink(missing_ok=True)
+    check("…but the ground truth doesn't (discarded)", same() and not copies())
+    shutil.rmtree(saved)
+    shutil.rmtree(sess)
+
+
+def test_debug_ui_orientation(tmp):
+    """The window's orientation marking reaches the ground truth: your turn is
+    saved as a marking + in the record of what the screen showed, darktable's
+    own turn is the approved one for an untouched frame."""
+    print("debug UI: orientation marking -> ground truth:")
+    from PySide6 import QtWidgets
+    import debug_ui
+    from common import orientation as ori
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])  # noqa: F841
+    rolls = Path(tmp) / "UR"
+    roll = rolls / "2604-05-2"
+    sess = roll / "gt_orient"
+    shutil.copytree(roll / "gt_ui", sess)
+    stems = sorted(p.name[:-len("_debug_nega.json")] for p in sess.glob("*_debug_nega.json"))
+    _write_orientation_state(sess, [(stems[0], 1, 1), (stems[1], 1, 4),
+                                    (stems[2], 1, 1)])
+    sess_bytes = {p.name: p.read_bytes() for p in sess.iterdir()}
+    saved = (agr.ROLLS_DIR, rqt.ROLLS_DIR)
+    agr.ROLLS_DIR, rqt.ROLLS_DIR = rolls, rolls
+    o_i, o_c = QtWidgets.QMessageBox.information, QtWidgets.QMessageBox.critical
+    errors = []
+    QtWidgets.QMessageBox.information = staticmethod(lambda *a, **k: None)
+    QtWidgets.QMessageBox.critical = staticmethod(lambda *a, **k: errors.append(a[2]))
+    ui = debug_ui.NegadoctorDebugUI(str(sess))
+    new = roll / "gt_orient_new"
+    try:
+        by = {im["stem"]: im for im in ui.images}
+        i0, i1 = by[stems[0]], by[stems[1]]
+        check("darktable's turn is read from the session's state file",
+              ui._auto_turn(i1) == ori.CW and ui._turn_of(i1) == ori.CW
+              and ui._turn_of(i0) == ori.NONE)
+        check("opened, nothing changed", not ui._gt_changed())
+        ui._set_turn(i1, ori.CW)
+        check("turning a frame to darktable's own turn is no marking",
+              ui.annotations[stems[1]].get("orientation") is None and not ui._gt_changed())
+        ui._set_turn(i0, ori.CW)
+        ann0 = json.loads((Path(ui.session_dir) / f"{stems[0]}_annotations.json").read_text())
+        check("your turn is saved: the marking + the record of the screen",
+              ann0.get("orientation") == {"auto": ori.NONE, "corrected": ori.CW}
+              and ann0["shown"].get("orientation") == ori.CW, ann0.get("orientation"))
+        check("…and is an unsaved edit of the read-only session", ui._gt_changed())
+        ui._gt_new_session_dialog = lambda r, o, rev: (
+            new.name, ["crop", "film_base", "look", "orientation"])
+        ok = ui._save_as_new_gt_session()
+        got = rqt._load_gt_orientation(sorted(roll.rglob("*_annotations.json")))
+        check("Save as new (orientation ticked): yours, darktable's, as exported",
+              ok and not errors
+              and {s: (g["turn"], g["marked"]) for s, g in got.items()}
+              == {stems[0]: (ori.CW, True), stems[1]: (ori.CW, False),
+                  stems[2]: (ori.NONE, False)}
+              and all(g["session"] == new.name for g in got.values()), (got, errors))
+        check("every frame's record says how it was shown",
+              [json.loads((new / f"{s}_annotations.json").read_text())["shown"]
+               .get("orientation") for s in stems] == [ori.CW, ori.CW, ori.NONE])
+    finally:
+        agr.ROLLS_DIR, rqt.ROLLS_DIR = saved
+        QtWidgets.QMessageBox.information, QtWidgets.QMessageBox.critical = o_i, o_c
+        ui.root.close()
+    check("the opened session never changed",
+          {p.name: p.read_bytes() for p in sess.iterdir()} == sess_bytes)
+    shutil.rmtree(new, ignore_errors=True)
+    shutil.rmtree(sess)
+
+
 def main():
     sys.stdout.reconfigure(errors="replace")
+    import debug_ui
     with tempfile.TemporaryDirectory() as tmp:
+        # working copies of the saved sessions the tests open stay in tmp, and a
+        # window closed with unsaved edits discards them unless a test says else
+        agr.WORK_ROOT = Path(tmp) / "work"
+        debug_ui.NegadoctorDebugUI.GT_UNSAVED_CHOICE = "discard"
+        debug_ui.NegadoctorDebugUI.GT_RECOVER_CHOICE = False
+        test_working_copy(tmp)
         test_save(tmp)
         test_manager_gt_tab(tmp)
         test_legacy_then_saved(tmp)
         test_film_base_only(tmp)
+        test_orientation_files(tmp)
         test_new_session_files(tmp)
         test_debug_ui_command(tmp)
         test_debug_ui_new_session(tmp)      # re-opens test_debug_ui_command's roll
+        test_debug_ui_gt_frozen(tmp)        # …and copies its gt_ui session
+        test_debug_ui_shown_record(tmp)     # …and again
+        test_debug_ui_gone_model(tmp)       # …and again
+        test_debug_ui_read_only(tmp)        # …and again
+        test_debug_ui_orientation(tmp)      # …and again
     print()
     if FAILURES:
         print(f"FAILED ({len(FAILURES)}): {', '.join(FAILURES)}")

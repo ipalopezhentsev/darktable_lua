@@ -56,6 +56,12 @@ roll's film base.
       the true picture content, or drag single edges.
    3. **Look.** Where a frame looks wrong, use the wb wheels and the print
       parameters (`4`–`7`).
+   4. **Orientation** (optional, any time). Where a frame isn't upright, turn
+      it with **Ctrl+]** (90° clockwise) or **Ctrl+[** (counter-clockwise);
+      **Adjust → Orientation** also has 180° and *Back to darktable's
+      orientation*. It only turns the view, so crops and patches stay put. On
+      apply, darktable gets the turn as well. No model learns it yet: the
+      marking is kept for a future one.
 
 **Marking everything in one session is fine.** The chain still trains the stages
 in pipeline order, because each marking is stored as a target that doesn't
@@ -91,10 +97,14 @@ dialog asks for:
 - **I reviewed the film base / crops / look**: all ticked by default. For each
   ticked kind, an untouched frame counts as correct as shown. Untick what you
   didn't look at, e.g. the look on a crops-only evening.
+- **orientation (every frame upright)**: NOT ticked by default. Tick it only
+  when every frame is shown upright: an untouched frame then counts as upright
+  as shown (darktable's orientation, or the export's).
 
   The ticks also decide which calibrations use the roll: film base → the film
-  base ones, crops → the crop ones, look → the inversion ones. The vignette
-  check uses every roll. Every roll goes to `tests/fixtures/rolls/<roll>/`.
+  base ones, crops → the crop ones, look → the inversion ones. Orientation is
+  recorded only (`check_gt_rolls.py` lists it). The vignette check uses every
+  roll. Every roll goes to `tests/fixtures/rolls/<roll>/`.
 
 It then:
 
@@ -116,7 +126,13 @@ It then:
 
 It refuses rather than overwrites:
 - a session folder that already exists;
-- a TIFF of the same name but different size (a re-export at another width);
+- a TIFF of the same name but a different picture: a re-export at another width,
+  or after mirroring, rotating or cropping the raw in darktable. A re-export
+  whose pixels are identical passes. Until 2026-12-08 only the file SIZE was
+  compared. A mirrored re-export of 2410-1 kept its size, so the old TIFFs
+  stayed, and the markings sat on a mirrored image. If you changed the raw on
+  purpose, move the roll's old TIFFs out first. Its older sessions were marked
+  on them, so they no longer match.
 - missing EXIF;
 - missing settings files.
 
@@ -138,7 +154,7 @@ temp folder can now be deleted.
 **Without the UI**, for a temp folder you kept:
 
 ```
-uv run python auto_negadoctor/tests/add_gt_roll.py "%TEMP%\darktable_autonegadoctor_<n>" [--roll 2603-1] [--reviewed film_base,crop,look]
+uv run python auto_negadoctor/tests/add_gt_roll.py "%TEMP%\darktable_autonegadoctor_<n>" [--roll 2603-1] [--reviewed film_base,crop,look[,orientation]]
 ```
 
 To check every ground-truth roll at any time:
@@ -164,6 +180,11 @@ a variant with **Save As…** like any config.
 - **start_at / stop_after**: the first and last step; all four by default.
 - **activate**: yes switches `presets/active.txt` to the final preset, when it
   is consistent.
+- **adopt_all**: yes adopts every retrained step even when its held-out verdict
+  loses (the report still shows each verdict, and marks such a step "verdict
+  lost, ADOPTED anyway"), and the inversion's B&W prior is the one fitted now,
+  never the old model's. Use it to retrain from scratch. No (the default) adopts
+  only the winners.
 - **vignette_config / film_base_config / crop_config / inversion_config**: which
   config each step runs. Each dropdown offers that kind's configs; **Open ▸**
   beside it loads the chosen config into the editor, asking first if you have
@@ -339,39 +360,104 @@ Afterwards:
    what the roll is ground truth for and which calibrations use it.
 2. Click **Open in debug UI ▸**, or double-click the roll. This opens the
    roll's newest session; the session dropdown picks an older one.
-3. Fix what's wrong. Your changes are saved straight into that folder, which
-   stays in the new format: untouched = approved. Nothing is applied to
-   darktable. When you close the debug UI, the tab refreshes.
+3. Fix what's wrong. A saved session never changes: the window edits a copy of
+   it in the temp folder (the title says "read-only"). To keep your changes,
+   use **Ground truth → Save as new ground-truth session…** (below). If you close
+   with unsaved changes, the window asks: **Save as new session…**, **Discard
+   edits** or **Cancel**. Looking around without changing anything closes
+   without a question. Nothing is applied to darktable. When you close the
+   debug UI, the tab refreshes.
+
+Why read-only: calibrations were run on the session as it is. Until 2026-12-09
+the window saved every edit straight into it, so just opening a roll, trying
+something and closing changed that ground truth, and the recorded results of
+those calibrations no longer matched it.
+
+If the window crashes, the next open of that session offers its unsaved edits
+back (**Yes** recovers them into the window, still unsaved; **No** discards
+them).
 
 Without the manager, the same thing from a terminal:
 `uv run python auto_negadoctor/debug_ui.py <roll>/<session>`.
 
-Don't switch the debug UI's preset dropdown while reviewing in place. It
-re-saves every frame's stored settings under that preset, so your look edits
-then sit on the new analysis. Only do it on purpose, and then better as a new
-session (below).
+**A saved session keeps the picture you approved.** Every frame's film base, crop
+and look are stored in the session, including the values you never touched.
+Switching the preset doesn't change the picture:
+- The new preset's values go in the **auto** column, and **X** shows its look.
+- Every approved value that differs from the new auto value becomes **your
+  override**: the film base becomes your global film base, crops become your
+  crop, and print params and both wheels become your overrides. Reset an
+  override to take the preset's value; where your crop differs from the
+  preset's, that is what the preset suggests for your crop.
+- An override the new auto value already equals is dropped.
+- Two things have no override and are kept from the approved frames: the
+  vignette, and a B&W frame's own neutralization.
+- **Setting or clearing the film base** keeps your crops as approved. The look
+  follows the new base, as it does anywhere else; retune what then looks off.
+- The **B&W / colour** switch is refused: the film type is part of what you
+  approved.
+- In a session that reviewed only part (for example the film base), only that
+  part is kept. The preset fills in the rest, computed on the approved film base.
 
-**Saving a new session instead** (keeps the old one), e.g. to move a roll's
-ground truth onto the current preset while keeping your edits:
+Until 2026-12-08, a preset switch re-saved every frame's stored settings under
+that preset. Every value you hadn't edited, the film base and uncorrected crops
+included, became the new preset's output, and the approved picture changed.
+Checked on copies of real sessions (2506-1, a legacy converted 2506-1, 2410-1, and
+B&W 2209-3): after a switch, every frame's params, crop and vignette are the same
+as before, also after reopening. The film-base ground truth is unchanged.
+
+**Calibration trains on exactly what you saw.** Every save writes, into each
+frame's annotation file, a record (`shown`) of the picture on screen: every
+negadoctor value, the crop, the vignette and the roll's film base. The
+calibrations take their ground truth from that record. Before 2026-12-08 they
+rebuilt the look from the stored settings plus your overrides, which missed
+what a corrected crop does on screen: it re-runs the inversion model inside your
+crop, and black / exposure / wb move even where you set no override. On roll
+2209-3 that put one frame 19 levels off the picture you approved. The record was
+added to the latest session of all 12 rolls (values unchanged, crops and film
+bases identical). The vignette correction is always ON in the record, whatever
+**N** shows, because darktable applies it. The film base is trained to the
+colour the screen used too, not re-measured on the pixels (unless the vignette
+has been re-fitted since).
+
+After a preset switch, a frame the window can't rebuild exactly under the new
+preset (the message names them) keeps its saved record until you edit it, so
+a save never records a picture you didn't approve.
+
+**Starting a frame's look over:** **Adjust → Reset look on this frame** (or **on
+ALL frames…**, which asks first) removes every print-param and wheel edit, as
+**C** on each would, so the preset's look shows. Your crop, film base and notes
+stay. **Z** brings a frame's look back.
+
+Old models can be deleted. Calibration only reads the record. The debug UI
+re-runs a session's inversion model inside your corrected crops, so when you
+open a session whose model is gone, it moves the session onto darktable's active
+preset by itself. That works like a preset switch: the picture stays exactly as
+recorded and your approved values become overrides. It happens in the window's
+copy only and counts as no change of yours: closing asks nothing, the next open
+moves it again, and **Save as new** keeps it moved. Only a frame without a
+record still needs its model. Every frame
+of the latest sessions has one, and `tests/check_gt_rolls.py` lists any that don't.
+
+**Saving a new session** (the only way to keep edits; the old one stays), e.g.
+to rework a roll's look:
 1. Open the roll from the **Ground truth** tab as above.
-2. Pick the preset in the dropdown (darktable's active one is `chain_06Dec2026`
-   as of 2026-12-07). Your edits stay. Every value you never edited now comes
-   from that preset.
-3. Review the frames and fix what's wrong.
-4. **Ground truth → Save as new ground-truth session…**: name and "I reviewed"
+2. Review the frames and fix what's wrong. Everything you don't touch stays
+   as the opened session approved it.
+3. **Ground truth → Save as new ground-truth session…**: name and "I reviewed"
    ticks as in step 2, pre-ticked like the session you opened.
 
-The old session goes back to exactly how it was when you opened the window. The
-window then keeps editing the new session, so later edits and the close go
-there. The new session's name sorts last, so it's the roll's ground truth now.
-Run `retrain_chain` afterwards.
-
-Closing writes a `debug_report.txt` into the folder; git ignores it.
+The old session is never written. The window then shows the new session, which
+is read-only too: later edits need another **Save as new**. The new session's
+name sorts last, so it's the roll's ground truth now. Run `retrain_chain`
+afterwards.
 
 From inside darktable, **AutoNegadoctor_Apply_From_Folder** opens a session too.
 It needs at least one image selected. On close its "apply annotations back to
-darktable" is ticked by default, which writes the ground truth into the selected
-images, matched only by file name. Untick it if you only reviewed.
+darktable" is ticked by default, which writes the window's picture into the
+selected images, matched only by file name. Untick it if you only reviewed. The
+same read-only rule holds: your edits reach darktable, but the session keeps
+them only through **Save as new**.
 
 ## Variants
 

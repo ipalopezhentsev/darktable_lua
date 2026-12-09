@@ -3,9 +3,8 @@ Debug UI for auto-negadoctor patch annotation.
 
 Shows each frame ALREADY INVERTED (the Python-rendered negadoctor preview)
 with the roll-wide film base (highlighted on the frame it comes from — the roll
-opens there, ★ marks it in the strip, G jumps back) and the highlights neutral
-patch behind wb_high. The user marks
-wrong patches by placing the correct position; corrections + notes go into
+opens there, ★ marks it in the strip, G jumps back). The user marks a wrong
+film base by placing the correct position; corrections + notes go into
 {stem}_annotations.json and debug_report.txt for algorithm tuning.
 
 Built on the shared viewer base in common/debug_ui_base.py.
@@ -20,7 +19,7 @@ Writes: {session_dir}/{stem}_annotations.json  (auto-saved per image)
         {session_dir}/debug_report.txt          (on window close)
 
 Interaction (same idiom as the crop UI: select, then Ctrl+Click / scroll):
-    Click patch rect / 1/2/3 keys — select patch (1=film base 2=shadows 3=highlights)
+    Click patch rect / 1 key — select the film-base patch
     Ctrl+Click — place the selected patch's window at the clicked position
     Scroll (patch selected) — nudge corrected patch 1 px vertically (Shift = 10 px)
     C — clear the correction for the selected patch
@@ -51,21 +50,21 @@ from common.debug_ui_base import (
 from PySide6 import QtWidgets
 from PySide6.QtCore import Qt
 import nega_model as nm
+from common import orientation as ori
 
 
-# wb_low is region-based (no shadow patch); only the film-base and the
-# light-neutral highlight patch (wb_high source) remain as on-image patches.
-# The shadows WHEEL (WB_NAMES below) is the manual wb_low control.
-PATCHES = ("film_base", "highlights")
-PATCH_KEYS = {"1": "film_base", "3": "highlights"}
+# The film base is the only on-image patch. The shadow patch went first (wb_low
+# is region-based); the highlights patch (darktable's wb_high picker, a tool of
+# the analytical inversion) was removed 2026-12-08 — the direct NN sets wb_high
+# and the highlights WHEEL (WB_NAMES below) is its manual control. Such patches
+# in older annotation files are ignored on load.
+PATCHES = ("film_base",)
+PATCH_KEYS = {"1": "film_base"}
 # side of a film-base box placed by hand (frac of width): small enough to fit
 # inside a thin rebate / divider strip (the removed analytical search's window)
 FILM_BASE_PICK_WIN_FRAC = 0.016
-# side of a highlights (light-neutral) box placed by hand (frac of width; the
-# removed analytical neutral-patch search's window)
-HIGHLIGHT_PICK_WIN_FRAC = 0.04
-PATCH_COLORS = {"film_base": "#ff9900", "highlights": "#ffffff"}
-PATCH_SHORT = {"film_base": "base", "highlights": "high"}
+PATCH_COLORS = {"film_base": "#ff9900"}
+PATCH_SHORT = {"film_base": "base"}
 
 # Print-page params (negadoctor "print properties" tab), adjustable in the
 # UI with live preview: select with 4/5/6/7, scroll to adjust (Shift = big
@@ -198,6 +197,22 @@ def _norm_ltrb(border, w, h):
     """[left, top, right, bottom] margins in pixels -> fractions."""
     l, t, r, b = border
     return [l / w, t / h, r / w, b / h]
+
+
+def _jsonable(v):
+    """A params value as plain JSON types (numpy scalars / arrays -> float / int
+    / list); floats keep full precision (json writes repr, which round-trips)."""
+    if isinstance(v, dict):
+        return {str(k): _jsonable(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple, np.ndarray)):
+        return [_jsonable(x) for x in v]
+    if isinstance(v, (bool, np.bool_)):
+        return bool(v)
+    if isinstance(v, (int, np.integer)):
+        return int(v)
+    if isinstance(v, (float, np.floating)):
+        return float(v)
+    return v
 
 
 # --- color-wheel widget -------------------------------------------------------
@@ -447,14 +462,40 @@ class NegadoctorDebugUI(DebugUIBase):
     # ------------------------------------------------------------------
 
     def __init__(self, session_dir):
-        # A saved ground-truth session opened for editing (the manager's Ground
-        # truth tab): remember its files as they are NOW, before anything writes,
-        # so "Save as new ground-truth session…" can put it back afterwards.
-        self._gt_session_snapshot = None
-        if not (self.run_mode or self.apply_mode) and session_dir:
+        # stems whose last NN re-run failed (the session's model can't be loaded):
+        # their screen is NOT the picture the session approved (_shown_params)
+        self._repredict_failed = set()
+        self._missing_model_refs = set()
+        # inversion models a ground-truth session was made with that are gone:
+        # the session moves onto darktable's active preset (_rebase_off_gone_models)
+        self._gone_refs = set()
+        self._rebase_note = None
+        # {stem: edit state}: frames whose saved `shown` record is kept (a GT
+        # preset switch could not rebuild their picture exactly) — _record_kept
+        self._keep_record = {}
+        # A saved ground-truth session is READ-ONLY (2026-12-09, the user: closing
+        # without "Save as new …" used to keep every edit IN the opened session —
+        # they auto-saved into it — so the ground truth changed under the models
+        # trained on it). The window edits a WORKING COPY in the temp folder
+        # (add_gt_roll.open_working_copy); `_gt_source` is the saved session (its
+        # roll's TIFFs + EXIF, the title, where Save as new writes next to), and
+        # "Save as new ground-truth session…" is the only way to keep edits —
+        # closing with unsaved ones asks (_on_close). Opened from the manager's
+        # Ground truth tab or by darktable's Apply From Folder.
+        self._gt_source = None
+        self._gt_work = None
+        self._gt_force_dirty = False
+        if not self.run_mode and session_dir:
             agr = self._add_gt_roll()
             if agr.gt_session_roll(session_dir) is not None:
-                self._gt_session_snapshot = agr.snapshot_session(session_dir)
+                self._gt_source = Path(session_dir).resolve()
+                self._gt_work = self._open_gt_working_copy(self._gt_source)
+                session_dir = str(self._gt_work)
+        # What a saved ground-truth session APPROVED (film_base / crop / look):
+        # its picture never moves unless you change it yourself — a preset
+        # switch keeps it as your overrides (see _gt_capture / _gt_materialize).
+        self._gt_frozen = (self._gt_frozen_kinds(self._gt_source or session_dir)
+                           if session_dir and not self.run_mode else frozenset())
         super().__init__(session_dir)
         # Run mode (Lua launches --run): the full UI is already built and shown
         # (empty); analyze the roll on a background thread and stream each frame
@@ -462,6 +503,8 @@ class NegadoctorDebugUI(DebugUIBase):
         # in-window feel as switching a preset, no separate modal popup.
         if self.run_mode and self.alive:
             self.after(150, self._start_initial_analysis)
+        if self._gone_refs and self.alive:
+            self.after(200, self._rebase_off_gone_models)
         # Calibration review. If the session opened EMPTY (meta-only), build the
         # first roll IN-WINDOW now (same path as a roll switch) so the window
         # appears immediately instead of blocking before launch; prefetch of the
@@ -486,7 +529,7 @@ class NegadoctorDebugUI(DebugUIBase):
         if not images and (Path(session_dir) / "review_meta.json").exists():
             self.ALLOW_EMPTY_SESSION = True
             return [], {}
-        self._relocate_negatives(images, session_dir)
+        self._relocate_negatives(images, self._gt_source or session_dir)
         self._repair_missing_exif(images)
         # a B&W session stored before the per-frame neutralization printed each
         # frame's own scan tint (sepia on some) — neutralize it in memory
@@ -494,7 +537,68 @@ class NegadoctorDebugUI(DebugUIBase):
         if n:
             print(f"Black & white: neutralized {n} stored frame(s) from their own "
                   "pixels (per-frame Dmin + wb; your tone edits kept)")
+        if self._gt_frozen and not getattr(self, "review_mode", False):
+            # made with an inversion model deleted since: the session moves onto
+            # darktable's active preset once the window is up
+            self._gone_refs = set(self._gone_models(images))
         return images, constants
+
+    def _gone_models(self, images=None):
+        """{model ref: error} of the direct-NN models the frames were inverted
+        with that can't be loaded any more (deleted / unreadable)."""
+        import nn_direct as nd
+        out, seen = {}, set()
+        for img in self.images if images is None else images:
+            inv = self._nn_inversion_of(img)
+            ref = inv.get("model_ref") if inv else None
+            if not ref or ref in seen:
+                continue
+            seen.add(ref)
+            try:
+                nd.get_model(ref)
+            except Exception as e:        # noqa: BLE001 - any load failure
+                out[ref] = e
+        return out
+
+    def _frame_model_gone(self, img_dict):
+        inv = self._nn_inversion_of(img_dict)
+        return bool(inv) and inv.get("model_ref") in self._gone_refs
+
+    def _rebase_off_gone_models(self):
+        """A ground-truth session made with an inversion model deleted since
+        (user, 2026-12-09: "Why would I keep that old models? GTs are supposed to
+        record EVERYTHING I SAW AND APPROVED"). Its frames can't re-run that model
+        (a corrected crop / film base does, on screen), so the session moves onto
+        darktable's ACTIVE preset exactly like a preset switch: the new analysis
+        gives the AUTO values, and the approved picture — taken from each frame's
+        saved `shown` record (_gt_capture) — is kept as your overrides. Only the
+        window's working copy moves (a saved session is read-only): it moves
+        again on every open until you Save as new. Calibration never needed the
+        model: it reads the records."""
+        gone = sorted(self._gone_refs)
+        if not gone or not self.alive or self._reanalyzing or not self.images:
+            return
+        target = self._active_preset_name()
+        ovr = self._override_for_analysis()
+        if self._gt_frozen & {"film_base", "look"}:
+            ovr = self._approved_base_override()
+            if ovr is None:
+                self._set_info_text(
+                    f"This session's inversion model {', '.join(gone)} is gone, and "
+                    "its stored settings don't say which film base you approved, so "
+                    "it can't move onto another preset. Its saved records (what "
+                    "calibration reads) are kept.")
+                return
+        self._rebase_note = (
+            f"This session was made with inversion model {', '.join(gone)}, which "
+            f"is gone, so this window runs it on darktable's preset '{target}'. The "
+            "picture you approved is kept, from each frame's saved record. The "
+            "saved session itself doesn't change: Save as new to keep it moved.")
+        self.preset_var.set(target)
+        self._start_reanalysis(
+            target, base_override=ovr,
+            message=f"Model {', '.join(gone)} is gone — moving this session onto "
+                    f"'{target}' (your approved picture is kept)…")
 
     def _repair_missing_exif(self, images):
         """Self-heal a loaded base whose exif was lost (`missing_exif=True`) — e.g.
@@ -764,7 +868,7 @@ class NegadoctorDebugUI(DebugUIBase):
         cands = []
         if image_paths:
             cands.append(Path(image_paths[0]).parent)
-        d = Path(self.session_dir)
+        d = Path(self._gt_source or self.session_dir)
         for _ in range(self._NEG_SEARCH_PARENTS + 1):
             cands.append(d)
             if d.parent == d:
@@ -823,6 +927,9 @@ class NegadoctorDebugUI(DebugUIBase):
             # set on the ONE frame chosen as the roll-wide film-base source:
             # {"winner_rgb": [r,g,b], "winner_factor": float}
             "global_base": None,
+            # your turn of the frame: a darktable flip code RELATIVE TO THE
+            # EXPORT (orientation.py); None = darktable's own (_auto_turn)
+            "orientation": None,
         }
 
     def serialize_annotations(self, stem):
@@ -874,7 +981,27 @@ class NegadoctorDebugUI(DebugUIBase):
                 "winner_rgb": [float(v) for v in gb["winner_rgb"]],
                 "winner_factor": float(gb["winner_factor"]),
             }
+        if ann.get("orientation") is not None and img_dict is not None:
+            out["orientation"] = {"auto": self._auto_turn(img_dict),
+                                  "corrected": int(ann["orientation"])}
+        # what the frame SHOWS (params, crop, vignette, film base, its turn) —
+        # calibration trains on exactly this picture (see _shown_record)
+        if img_dict is not None and not getattr(self, "review_mode", False):
+            rec = self._shown_record(img_dict) or self._saved_shown(stem)
+            if rec:        # a kept record: the turn is still today's
+                out["shown"] = dict(rec, orientation=int(self._turn_of(img_dict)))
         return out
+
+    def _saved_shown(self, stem):
+        """The `shown` record already in the frame's annotation file (kept when
+        the frame can't be shown as approved now — its model is gone), or None."""
+        path = os.path.join(self.session_dir, f"{stem}{self.ANNOTATION_SUFFIX}")
+        try:
+            with open(path, encoding="utf-8") as fh:
+                rec = json.load(fh).get("shown")
+        except (OSError, ValueError, AttributeError):
+            return None
+        return rec if isinstance(rec, dict) else None
 
     def deserialize_annotations(self, img_dict, data):
         stem = img_dict["stem"]
@@ -919,6 +1046,14 @@ class NegadoctorDebugUI(DebugUIBase):
                     ann["global_base"] = {"winner_rgb": rgb, "winner_factor": fac}
             except (KeyError, ValueError, TypeError):
                 pass
+        o = data.get("orientation")
+        if isinstance(o, dict):
+            try:
+                code = int(o["corrected"])
+                if 0 <= code < 8:
+                    ann["orientation"] = code
+            except (KeyError, ValueError, TypeError):
+                pass
 
     # ------------------------------------------------------------------
     # Patch geometry helpers
@@ -951,9 +1086,7 @@ class NegadoctorDebugUI(DebugUIBase):
         det = self._detected_rect(img_dict, patch)
         if det:
             return det[2]
-        frac = (FILM_BASE_PICK_WIN_FRAC if patch == "film_base"
-                else HIGHLIGHT_PICK_WIN_FRAC)
-        return max(int(img_dict["width"] * frac), 16)
+        return max(int(img_dict["width"] * FILM_BASE_PICK_WIN_FRAC), 16)
 
     # ------------------------------------------------------------------
     # Negative-space color access (live wb feedback for corrections)
@@ -992,13 +1125,17 @@ class NegadoctorDebugUI(DebugUIBase):
     _neg_tls = threading.local()
 
     @contextlib.contextmanager
-    def _private_neg_loader(self):
+    def _private_neg_loader(self, vignette=None):
         """Within this block, _neg_lin on the CURRENT thread loads negatives
-        independently (one-frame memo per thread, same vignette choice as the
-        view) instead of using the GUI thread's cache — so close-time work can
-        run on worker threads, in parallel, without racing the GUI."""
+        independently (one-frame memo per thread) instead of using the GUI
+        thread's cache — so close-time work can run on worker threads, in
+        parallel, without racing the GUI. `vignette`: None = the view's choice
+        (the N toggle); True = always corrected — the apply-back and the record
+        of what a frame shows use that, as darktable applies the correction
+        whatever the view shows."""
         import auto_negadoctor
-        vig_on = bool(getattr(self, "vignette_on", True))
+        vig_on = (bool(getattr(self, "vignette_on", True)) if vignette is None
+                  else bool(vignette))
         memo = {}
 
         def load(img_dict):
@@ -1024,8 +1161,10 @@ class NegadoctorDebugUI(DebugUIBase):
             self._neg_tls.loader = prev
 
     def close_work_context(self):
-        """Base hook: the close worker thread must not use the GUI's cache."""
-        return self._private_neg_loader()
+        """Base hook: the close worker thread must not use the GUI's cache. The
+        vignette correction is ON there: what is applied to darktable (which
+        applies the correction) must not depend on the N view toggle."""
+        return self._private_neg_loader(vignette=True)
 
     def _invert_pil(self, lin, params):
         """sRGB PIL inversion of a linear negative for the given params
@@ -1119,19 +1258,6 @@ class NegadoctorDebugUI(DebugUIBase):
             return None
         return [float(v) for v in lin[y0:y1, x0:x1].reshape(-1, 3).mean(axis=0)]
 
-    def _wb_for_patch(self, img_dict, patch, rgb):
-        """What wb the given negative-space patch color would produce."""
-        p = img_dict.get("params") or {}
-        if not rgb or not p:
-            return None
-        try:
-            if patch == "highlights":
-                return nm.compute_wb_high(p["Dmin"], rgb, p["D_max"],
-                                          p["offset"], p["wb_low"])
-        except (ValueError, ZeroDivisionError, OverflowError):
-            return None
-        return None
-
     # ------------------------------------------------------------------
     # Live re-render from corrections
     # ------------------------------------------------------------------
@@ -1140,9 +1266,8 @@ class NegadoctorDebugUI(DebugUIBase):
         """Negadoctor params recomputed from the user's corrections, or None
         when there are none. A corrected crop / film base re-runs the frame's
         direct NN inversion on them (`_nn_repredict`; a frame of an older session
-        without one keeps its params); a corrected highlight patch re-derives
-        wb_high; the wheel overrides set wb_low/wb_high directly; print overrides
-        replace their values.
+        without one keeps its params); the wheel overrides set wb_low/wb_high
+        directly; print overrides replace their values.
         """
         ann = self.annotations[img_dict["stem"]]
         corr = ann["patch_corrections"]
@@ -1176,7 +1301,7 @@ class NegadoctorDebugUI(DebugUIBase):
                 out["Dmin"] = dmin
         # film_base_changed: Dmin actually moved off the analyzed one (global
         # preview and/or a per-frame film-base rect), so the direct NN re-runs on
-        # it and a hand-placed highlight patch is re-derived against it.
+        # it.
         # Compared by VALUE: after a re-analysis against the override, the source
         # frame's own film-base rect reproduces the analyzed Dmin exactly.
         film_base_changed = not self._same_rgb(dmin, p["Dmin"])
@@ -1197,22 +1322,6 @@ class NegadoctorDebugUI(DebugUIBase):
                 for k in ("wb_low", "wb_high", "D_max", "offset", "black", "gamma",
                           "soft_clip", "exposure"):
                     out[k] = p_nn[k]
-
-        def patch_rgb(patch):
-            if patch in corr:
-                return self._neg_rgb_at(img_dict, corr[patch])
-            if film_base_changed:   # Dmin changed: re-derive detected wb too
-                det = (img_dict.get("patches") or {}).get(patch) or {}
-                return det.get("rgb_neg_linear")
-            return None
-
-        hi_rgb = patch_rgb("highlights")
-        if hi_rgb:
-            try:
-                out["wb_high"] = nm.compute_wb_high(dmin, hi_rgb, out["D_max"],
-                                                    out["offset"], out["wb_low"])
-            except (ValueError, ZeroDivisionError, OverflowError):
-                pass
 
         # Wheel overrides set the abstract wb directly and WIN over any
         # patch-derived value. WB-only: black/exposure keep their values.
@@ -1274,8 +1383,9 @@ class NegadoctorDebugUI(DebugUIBase):
         """Normalized [left, top, right, bottom] crop positions in [0,1] for the
         darktable crop module: the user's crop annotation when present, else the
         auto-detected content border. None when neither yields a valid box.
-        The TIFF is exported post-orientation, so these displayed-frame fractions
-        map straight onto the crop module."""
+        In the EXPORT's frame (the frame's base orientation); write_apply_results
+        maps them into the frame darktable will show (darktable's crop runs
+        after its flip)."""
         W, H = img_dict["width"], img_dict["height"]
         if not W or not H:
             return None
@@ -1295,11 +1405,35 @@ class NegadoctorDebugUI(DebugUIBase):
             return None
         return [left, top, right, bottom]
 
+    def _apply_flip(self, img_dict):
+        """((flip, flip_base), turn) for applying this frame to darktable:
+        `flip` = the flip code it must carry to show what this window shows
+        (darktable's own `now` while you didn't turn it — no new entry — else
+        the base composed with your turn), `flip_base` = its base orientation
+        at export (the Lua side turns + crops only while that is unchanged);
+        `turn` = the frame darktable will show relative to the export (the crop
+        is mapped by it). (None, auto turn) when the frame's orientation is not
+        known (an older session) or a turn of yours can't be expressed (an
+        autodetect base whose EXIF can't be read) — darktable's is kept."""
+        st = self._orient_states().get(img_dict["stem"])
+        auto = self._auto_turn(img_dict)
+        if not st or st.get("base") is None:
+            return None, auto
+        turn = self._turn_of(img_dict)
+        if turn == auto:
+            return (st["now"], st["base"]), auto
+        code = ori.apply_code(st, turn)
+        if code is None:
+            return None, auto
+        return (code, st["base"]), turn
+
     def write_apply_results(self):
         """Write applied_results.txt: one `OK|stem|params=<hex>|crop=L,T,R,B`
         line per frame, params being the user's corrections applied over
         the auto analysis (auto where the user added none). Crop is `none` when
-        there is no usable box. Read back by the Lua apply step.
+        there is no usable box. When the frame's orientation is known, `|flip=
+        <code>|flip_base=<code>` follow (_apply_flip) and the crop is in that
+        flip's frame. Read back by the Lua apply step.
 
         Frames are re-derived IN PARALLEL (a corrected crop re-runs the print
         tune on the full negative), each worker with its own negative loader;
@@ -1309,7 +1443,7 @@ class NegadoctorDebugUI(DebugUIBase):
         todo = [img for img in self.images if img.get("params")]
 
         def one(img):
-            with self._private_neg_loader():
+            with self._private_neg_loader(vignette=True):
                 return self._corrected_params(img) or img["params"]
 
         finals = {}
@@ -1335,10 +1469,16 @@ class NegadoctorDebugUI(DebugUIBase):
                 print(f"  {stem}: param encode failed ({e}); skipped")
                 continue
             crop = self._crop_positions(img)
+            flip, turn = self._apply_flip(img)
+            if crop is not None and turn:
+                crop = ori.map_positions(turn, crop)
             crop_str = ("none" if crop is None else
                         ",".join(f"{v:.6f}" for v in crop))
-            lines.append(f"OK|{stem}|params={params_hex}|crop={crop_str}")
-        path = Path(self.session_dir) / self.APPLIED_RESULTS_FILENAME
+            line = f"OK|{stem}|params={params_hex}|crop={crop_str}"
+            if flip is not None:
+                line += f"|flip={flip[0]}|flip_base={flip[1]}"
+            lines.append(line)
+        path = Path(self.handoff_dir()) / self.APPLIED_RESULTS_FILENAME
         path.write_text("\n".join(lines) + ("\n" if lines else ""),
                         encoding="utf-8")
         print(f"Applied results written to: {path} ({len(lines)} frame(s))")
@@ -1351,9 +1491,21 @@ class NegadoctorDebugUI(DebugUIBase):
         if (self.images and getattr(self, "_session_switched", False)
                 and not getattr(self, "review_mode", False)):
             self._persist_active_session(self._current_preset_label)
+        # A saved ground-truth session is read-only: unsaved edits are kept only
+        # by "Save as new …" — ask (Cancel returns to the window).
+        if self._gt_work is not None and self.images:
+            self._auto_save(self.images[self.current_idx]["stem"])
+            if self._gt_changed():
+                choice = self._ask_unsaved_gt()
+                if choice == "cancel":
+                    return
+                if choice == "save" and not self._save_as_new_gt_session():
+                    return
         # The base pops the close dialog (when CLOSE_DIALOG) and calls
         # write_apply_results() only if the user chose to apply.
         super()._on_close()
+        if not self.alive and self._gt_work is not None:
+            self._add_gt_roll().discard_working_copy(self._gt_work)
 
     def _schedule_live_render(self, delay_ms=250):
         """Debounced re-render: scroll-resizing / wheel dragging fire many
@@ -1632,7 +1784,6 @@ class NegadoctorDebugUI(DebugUIBase):
     _LEGEND_ENTRIES = [
         ("□", PATCH_COLORS["film_base"], "Film-base box (selected, key 1)"),
         ("◈", "#ffd700", "GLOBAL film base (its frame: ★ in the strip, G)"),
-        ("□", PATCH_COLORS["highlights"], "Highlights patch (wb_high)"),
         ("┊", "#00ff88", "Corrected position"),
         ("▒", "#ff6060", "Rejected outside crop (M)"),
         ("□", "#44ee44", "User crop (true content)"),
@@ -1652,14 +1803,14 @@ class NegadoctorDebugUI(DebugUIBase):
         "  Scroll (patch sel'd)  resize patch (Shift = 10 px)\n"
         "  Middle drag           pan\n"
         "  Click                 select patch\n"
-        "  Drag a patch          move it (film base / shadows / highlights)\n"
+        "  Drag a patch          move the film-base box\n"
         "  Ctrl+Click            place selected patch\n"
         "  Ctrl+drag             zoom to rectangle\n"
         "  Drag a crop edge      adjust that edge (any mode)\n\n"
         "KEYS\n"
         "  Space / B   next / previous image\n"
         "  G           go to the film-base frame (★ in the strip)\n"
-        "  1 / 3       film base / highlights patch\n"
+        "  1           film base patch\n"
         "              (film base sel'd: drag a RECTANGLE around the true\n"
         "               unexposed strip; scroll grows/shrinks, C clears)\n"
         "  4 / 5 / 6 / 7   paper black / gamma / gloss / print exposure\n"
@@ -1672,12 +1823,18 @@ class NegadoctorDebugUI(DebugUIBase):
         "              (scroll grows/shrinks, C clears)\n"
         "  ] / [       brighter / darker (raises/lowers paper black,\n"
         "              then re-solves exposure to hold the highlights)\n"
+        "  Ctrl+] / Ctrl+[  turn the frame 90° clockwise / counter-clockwise\n"
+        "              (darktable gets the turn on apply; Adjust →\n"
+        "              Orientation → back to darktable's undoes it)\n"
         "  Ctrl+C / Ctrl+V  copy this frame's look (print params + wb wheels),\n"
         "              paste it onto another frame (annotated values\n"
         "              are copied where present, else the auto ones).\n"
         "              NO CROP, NO FILM BASE: the target frame keeps its\n"
         "              own crop and film base\n"
         "  C           clear the selected correction\n"
+        "  Adjust → Reset look on this frame / ALL frames: clear every\n"
+        "              print + wheel edit (as C on each); crop, film base\n"
+        "              and notes stay; Z on a frame brings its look back\n"
         "  S / Z       snapshot current settings / restore to snapshot\n"
         "  D           compare snapshot render with the current one\n"
         "  V           inverted preview / raw negative\n"
@@ -1748,7 +1905,6 @@ class NegadoctorDebugUI(DebugUIBase):
         cmd = self.menu_command
         sel = self.menu_cascade(menubar, "Select")
         cmd(sel, "Film base patch", lambda: self._select_patch("film_base"), "1")
-        cmd(sel, "Highlights patch", lambda: self._select_patch("highlights"), "3")
         sel.addSeparator()
         cmd(sel, "D max (dynamic range)", lambda: self._select_patch("D_max"), "0")
         cmd(sel, "Scan exposure bias", lambda: self._select_patch("offset"), "9")
@@ -1765,6 +1921,12 @@ class NegadoctorDebugUI(DebugUIBase):
         adj = self.menu_cascade(menubar, "Adjust")
         cmd(adj, "Brighter (black ↑, hold highlights)", lambda: self._brighten(False), "]")
         cmd(adj, "Darker (black ↓, hold highlights)", lambda: self._brighten(True), "[")
+        adj.addSeparator()
+        orient = self.menu_cascade(adj, "Orientation")
+        cmd(orient, "Turn 90° clockwise", lambda: self._turn_frame(1), "Ctrl+]")
+        cmd(orient, "Turn 90° counter-clockwise", lambda: self._turn_frame(-1), "Ctrl+[")
+        cmd(orient, "Turn 180°", lambda: self._turn_frame(2))
+        cmd(orient, "Back to darktable's orientation", self._reset_turn)
         adj.addSeparator()
         cmd(adj, "Set global film base from this frame", self._set_global_base_from_current)
         cmd(adj, "Clear global film-base override", self._clear_global_base_override)
@@ -1786,6 +1948,9 @@ class NegadoctorDebugUI(DebugUIBase):
             self._copy_params, "Ctrl+C")
         cmd(adj, "Paste look onto this frame (keeps its crop)",
             self._paste_params, "Ctrl+V")
+        cmd(adj, "Reset look on this frame (print + wheels, as C on each — "
+            "keeps crop + film base)", lambda: self._reset_look())
+        cmd(adj, "Reset look on ALL frames…", lambda: self._reset_look(all_frames=True))
         adj.addSeparator()
         cmd(adj, "Snapshot current settings", self._take_snapshot, "S")
         cmd(adj, "Restore to snapshot", self._restore_snapshot, "Z")
@@ -1796,8 +1961,9 @@ class NegadoctorDebugUI(DebugUIBase):
         if self.run_mode:
             gt = self.menu_cascade(menubar, "Ground truth")
             cmd(gt, "Save as ground-truth roll…", self._save_as_gt_roll)
-        elif getattr(self, "_gt_session_snapshot", None) is not None:
-            # a saved ground-truth session (the manager's Ground truth tab)
+        elif getattr(self, "_gt_source", None) is not None:
+            # a saved ground-truth session (the manager's Ground truth tab, or
+            # darktable's Apply From Folder): read-only, this keeps your edits
             gt = self.menu_cascade(menubar, "Ground truth")
             cmd(gt, "Save as new ground-truth session…", self._save_as_new_gt_session)
 
@@ -2276,6 +2442,17 @@ class NegadoctorDebugUI(DebugUIBase):
                 self._update_review_btn()
             return
         ovr = self._override_for_analysis()
+        if self._gt_frozen & {"film_base", "look"}:
+            # a ground-truth session: the new preset computes ON the approved
+            # film base (pinned as your override when it lands, _gt_materialize)
+            ovr = self._approved_base_override()
+            if ovr is None:
+                self.preset_var.set(self._current_preset_label)
+                self._set_info_text(
+                    "Can't switch the preset here: this ground-truth session's "
+                    "stored settings don't say which film base you approved, so "
+                    "the new analysis couldn't keep it.")
+                return
         if name == self._PRESET_AS_EXPORTED:
             if self._current_preset_label == self._PRESET_AS_EXPORTED:
                 return
@@ -2307,13 +2484,32 @@ class NegadoctorDebugUI(DebugUIBase):
             return {"vignette": new_img.get("vignette")}
         return None
 
-    def _apply_reanalysis_result(self, new_images, label):
+    def _apply_reanalysis_result(self, new_images, label, intent="preset"):
         """Install a preset re-analysis. NORMALLY replaces the working img_dicts.
         In a calibration-review session the working dicts carry the fitted/GT/live
         `review` payload and the dropdown is the authority ONLY for the 'live'
         source, so redirect each frame's new params into review['live'] and
         re-render only when live is on screen. GT is UNMOVABLE — the fixed stored
-        GT-folder settings + annotations — and fitted stays frozen too."""
+        GT-folder settings + annotations — and fitted stays frozen too.
+
+        In a saved ground-truth session the picture it approved stays exactly as
+        it is (_gt_capture / _gt_materialize): the new analysis becomes the AUTO
+        values, and every approved value that differs from it becomes one of
+        your overrides — X then shows the new preset's own look, and resetting
+        an override falls back to it. `intent` "preset" = a preset switch (keeps
+        film base, crops and look); "base" = you set / cleared the film base
+        yourself (keeps the crops; the look follows the new base)."""
+        # the automatic move off a deleted model (_rebase_off_gone_models) is no
+        # edit of yours: what it gives is where the working copy starts. Anything
+        # you changed before it landed stays unsaved.
+        auto_move = bool(self._rebase_note) and self._gt_work is not None
+        edited_before = False
+        if auto_move and self.images:
+            self._auto_save(self.images[self.current_idx]["stem"])
+            edited_before = self._gt_changed()
+        keep = (self._gt_capture(intent)
+                if self._gt_frozen and not getattr(self, "review_mode", False)
+                else None)
         self._current_preset_label = label
         if getattr(self, "review_mode", False):
             by_stem = {im["stem"]: im for im in new_images}
@@ -2331,20 +2527,443 @@ class NegadoctorDebugUI(DebugUIBase):
                 self._update_review_btn()
             return
         self.images[:] = new_images
+        # the frames now carry the new preset's model: nothing is gone any more
+        self._gone_refs = set()
+        self._repredict_failed.clear()
+        note, touched = (self._gt_materialize(keep) if keep is not None
+                         else (None, set()))
+        if self._rebase_note:
+            note = self._rebase_note + ("\n" + note if note else "")
+            self._rebase_note = None
         self._session_switched = True
-        self._persist_active_session(label)
+        self._persist_active_session(label, also=touched)
+        if auto_move:
+            self._add_gt_roll().set_baseline(self._gt_work)
+            self._gt_force_dirty = self._gt_force_dirty or edited_before
         self._after_reanalysis(label)
+        if note:
+            self._set_info_text(note)
 
-    def _persist_active_session(self, label):
+    # -- a saved ground-truth session keeps the picture it approved --------------
+    # (2026-12-08, user rules "untouched = approved" + "GT is immutable": a preset
+    # switch used to re-bake every frame's stored settings, so every value never
+    # edited — the film base, the crops, D_max / gamma / wb … — silently became the
+    # new preset's output and the approved picture changed. Now the new preset
+    # gives the AUTO values and what was approved is kept as your overrides.)
+    _GT_KINDS = frozenset(("film_base", "crop", "look"))
+
+    @classmethod
+    def _gt_frozen_kinds(cls, session_dir):
+        """The kinds a saved ground-truth session reviewed (gt_session.json), so
+        approved; every kind for a legacy one without the manifest (its look
+        renders from its stored settings). Empty for any other folder."""
+        try:
+            if cls._add_gt_roll().gt_session_roll(session_dir) is None:
+                return frozenset()
+            manifest = Path(session_dir) / "gt_session.json"
+            if not manifest.is_file():
+                return cls._GT_KINDS
+            reviewed = json.loads(manifest.read_text()).get("reviewed") or ()
+            return cls._GT_KINDS & frozenset(reviewed)
+        except (OSError, ValueError):
+            return frozenset()
+
+    def _shown_border(self, img_dict):
+        """The crop the picture shows, as a clamped (l, t, r, b) border in px:
+        your crop rect when you drew one, else the analysis' border."""
+        crop = self.annotations[img_dict["stem"]].get("crop_correction")
+        if crop:
+            x, y, cw, ch = [int(v) for v in crop]
+            W, H = img_dict["width"], img_dict["height"]
+            return (max(x, 0), max(y, 0), max(W - x - cw, 0), max(H - y - ch, 0))
+        return tuple(int(v) for v in (img_dict.get("border") or (0, 0, 0, 0)))
+
+    def _shown_params_of(self, images, text):
+        """{stem: the params the picture shows} — your edits applied over the
+        auto analysis — derived in parallel threads (a corrected crop / film base
+        re-runs the frame's NN on the full negative; each thread has its own
+        negative loader, as write_apply_results) behind the canvas progress
+        overlay."""
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        import auto_negadoctor as an
+        todo = [img for img in images if img.get("params")]
+        if not todo:
+            return {}
+
+        def one(img):
+            with self._private_neg_loader(vignette=True):
+                return self._corrected_params(img) or copy.deepcopy(img["params"])
+
+        def work():
+            out, total = {}, len(todo)
+            with ThreadPoolExecutor(max_workers=an._proc_workers(total),
+                                    thread_name_prefix=nm._POOL_PREFIX) as ex:
+                futs = {ex.submit(one, img): img["stem"] for img in todo}
+                for k, fut in enumerate(as_completed(futs), 1):
+                    out[futs[fut]] = fut.result()
+                    self.close_progress(k, total, f"{text} ({k}/{total} frames)…")
+            return out
+
+        return self._run_with_progress(f"{text}…", work)
+
+    # -- the record of what each frame shows (2026-12-08) ------------------------
+    # User: "GT I SHOW I APPROVED THE FRAME … WE SHOULD CALIBRATE TO EXACTLY WHAT I
+    # SAW AND SAVED AS GT, THAT INCLUDES FILM BASE, CROP AND LOOK". The stored
+    # settings + your overrides did not always add up to the screen: a corrected
+    # crop / film base re-runs the NN, a B&W film-base pick re-levels Dmin, a B&W
+    # frame ignores wheel overrides. So every save writes `shown` into the frame's
+    # annotation file, and the calibration's ground-truth loaders read it first
+    # (run_quality_tests: _load_gt_base / gt_params_for_frame, _gt_crops_detail,
+    # _load_gt_film_base).
+    def _edit_state(self, stem):
+        """Your edits of a frame, comparable (to tell whether you changed it)."""
+        ann = self.annotations[stem]
+        return json.dumps({k: ann.get(k) for k in SNAPSHOT_FIELDS if k != "patch_notes"},
+                          sort_keys=True, default=str)
+
+    def _record_kept(self, stem):
+        """True while the frame's saved `shown` record must stay as it is: a GT
+        preset switch could not rebuild its approved picture exactly and you
+        have not edited it since."""
+        held = self._keep_record.get(stem)
+        if held is None:
+            return False
+        if held != self._edit_state(stem):
+            del self._keep_record[stem]        # your own edit: record the screen
+            return False
+        return True
+
+    def _shown_params(self, img_dict):
+        """The params this frame shows (your edits over the analysis), derived
+        with the roll's vignette correction ON (darktable applies it whatever the
+        N view toggle shows). A bulk precompute (_shown_precomputed) serves it
+        when installed; else the GUI's negative cache when the view has the
+        correction on; else the negative is loaded for it."""
+        if self._record_kept(img_dict["stem"]):
+            return None      # keep the saved record of the approved picture
+        cache = getattr(self, "_shown_cache", None)
+        if cache is not None and img_dict["stem"] in cache:
+            if img_dict["stem"] in self._repredict_failed:
+                return None
+            return cache[img_dict["stem"]]
+        if (getattr(self, "vignette_on", True)
+                and getattr(self._neg_tls, "loader", None) is None
+                and threading.current_thread() is threading.main_thread()):
+            p = self._corrected_params(img_dict)
+        else:
+            with self._private_neg_loader(vignette=True):
+                p = self._corrected_params(img_dict)
+        if img_dict["stem"] in self._repredict_failed:
+            return None      # not the approved picture: its model can't be loaded
+        return p or copy.deepcopy(img_dict.get("params"))
+
+    def _shown_film_base(self):
+        """The roll's film base the frames show, in the shape (and with the
+        arithmetic) of the film-base ground-truth loader (rqt._load_gt_film_base):
+        your global film base — its colour ÷ its exposure factor, at your film-base
+        rect on its frame, else the analysis' rect there — else the analysis'
+        winner (its applied Dmin ÷ its exposure factor). None when the frames
+        don't say."""
+        by_stem = {im["stem"]: im for im in self.images}
+        ovr = self.global_base_override
+        if ovr and ovr.get("source_stem") in by_stem:
+            img = by_stem[ovr["source_stem"]]
+            W, H = img["width"], img["height"]
+            fac = float(ovr["winner_factor"])
+            corr = self.annotations[img["stem"]]["patch_corrections"].get("film_base")
+            win = (img.get("film_base") or {}).get("global_rect_on_winner")
+            rect = (_norm_xywh(corr, W, H) if corr
+                    else _norm_xywh(win, W, H) if win else None)
+            return {"source": "override", "stem": img["stem"], "rect": rect,
+                    "rgb_norm": [float(v) / fac for v in ovr["winner_rgb"]]}
+        for img in sorted(self.images, key=lambda im: im["stem"]):
+            fb = img.get("film_base") or {}
+            fac = (img.get("exif") or {}).get("exposure_factor")
+            if not fb.get("is_global_winner") or not fac or not fb.get("applied_dmin"):
+                continue
+            win = fb.get("global_rect_on_winner")
+            return {"source": "approved_auto", "stem": img["stem"],
+                    "rect": (_norm_xywh(win, img["width"], img["height"])
+                             if win else None),
+                    "rgb_norm": [float(v) / fac for v in fb["applied_dmin"]]}
+        return None
+
+    def _shown_record(self, img_dict):
+        """What this frame shows, for its annotation file: `params` (every
+        negadoctor value of the picture, full precision), `crop` (normalized
+        [x, y, w, h] as the crop ground-truth loader reads it) + `crop_source`
+        (hand = your rect, auto = the analysis' border), the `vignette` its
+        negative is corrected with, the roll's `film_base` (_shown_film_base),
+        the `orientation` it is shown in (the turn relative to the export).
+        None for a frame without params."""
+        params = self._shown_params(img_dict)
+        if not params:
+            return None
+        W, H = img_dict["width"], img_dict["height"]
+        crop = self.annotations[img_dict["stem"]].get("crop_correction")
+        if crop:
+            rect, src = _norm_xywh(crop, W, H), "hand"
+        else:
+            left, top, right, bottom = (float(v) for v in
+                                        (img_dict.get("border") or (0, 0, 0, 0)))
+            rect = [left / W, top / H, (W - left - right) / W, (H - top - bottom) / H]
+            src = "auto"
+        rec = {"params": _jsonable(params), "crop": rect, "crop_source": src,
+               "vignette": _jsonable(img_dict.get("vignette")),
+               "orientation": int(self._turn_of(img_dict))}
+        fb = self._shown_film_base()
+        if fb:
+            rec["film_base"] = _jsonable(fb)
+        return rec
+
+    @contextlib.contextmanager
+    def _shown_precomputed(self, images, text="Recording what each frame shows"):
+        """Within this block _shown_params serves `images` from one parallel
+        pass (behind the progress overlay) — for saves of many frames at once."""
+        prev = getattr(self, "_shown_cache", None)
+        self._shown_cache = dict(prev or {}, **self._shown_params_of(images, text))
+        try:
+            yield
+        finally:
+            self._shown_cache = prev
+
+    def _shown_records(self):
+        """{stem: _shown_record} of every frame (one parallel pass)."""
+        with self._shown_precomputed(self.images):
+            return {img["stem"]: rec for img in self.images
+                    if (rec := self._shown_record(img))}
+
+    @staticmethod
+    def _same_value(a, b, rel=1e-6):
+        a, b = float(a), float(b)
+        return abs(a - b) <= max(rel * max(abs(a), abs(b)), 1e-9)
+
+    def _gt_capture(self, intent):
+        """What a ground-truth session approved, as the picture shows it NOW —
+        taken before a re-analysis replaces the frames (_gt_materialize keeps it
+        afterwards). Per frame: the crop (crop approved); the vignette the frames
+        are corrected with + every params value on screen, + a B&W frame's own
+        neutralization (look approved; the params only on a preset switch — a film
+        base you change yourself re-derives the look). Plus, on a preset switch with the film base or the look
+        approved and no film base of yours set, the approved film base to pin as
+        your override (`pin`), so the new preset computes on it."""
+        frozen = self._gt_frozen
+        look = "look" in frozen
+        state = {"pin": None, "frames": {}}
+        if (intent == "preset" and frozen & {"film_base", "look"}
+                and not self.global_base_override):
+            state["pin"] = self._approved_base_override()
+        shown = {}
+        if look and intent == "preset":
+            # where the screen can't show the approved picture any more (its
+            # model is gone), or a frame keeps its saved record, the record IS it
+            for img in self.images:
+                if self._frame_model_gone(img) or self._record_kept(img["stem"]):
+                    rec = self._saved_shown(img["stem"])
+                    if rec and rec.get("params"):
+                        shown[img["stem"]] = copy.deepcopy(rec["params"])
+            rest = [img for img in self.images if img["stem"] not in shown]
+            if rest:
+                shown.update(self._shown_params_of(rest, "Reading your approved look"))
+        for img in self.images:
+            st = {}
+            if "crop" in frozen:
+                st["border"] = self._shown_border(img)
+            if look:
+                st["vignette"] = copy.deepcopy(
+                    {k: img[k] for k in ("vignette", "vignette_info") if k in img})
+            if img["stem"] in shown:
+                st["params"] = shown[img["stem"]]
+                if self._is_bw(img):
+                    # a B&W frame's own neutralization (Dmin chroma + wb, fit over
+                    # its auto crop) has no override: it is kept as it was
+                    p = img["params"]
+                    st["bw_neutral"] = copy.deepcopy(
+                        {"params": {k: p[k] for k in ("Dmin", "wb_low", "wb_high")
+                                    if k in p},
+                         "record": img.get("bw_neutral")})
+            state["frames"][img["stem"]] = st
+        return state
+
+    def _gt_materialize(self, state):
+        """Keep a ground-truth session's approved picture on the new analysis now
+        in self.images: the new values are the AUTO ones, and every approved
+        value that differs from them becomes your override — the film base
+        (`pin` -> your global film base), the crop (-> your crop rect), the print
+        params + both wb wheels (-> your print / wheel overrides); an override
+        the new auto value already equals is dropped. What has no override stays
+        in the frames as approved: the vignette, and a B&W frame's neutralization
+        (its Dmin chroma + wb; B&W shows no wheels). Changed annotations are
+        saved by the caller (_persist_active_session, with what each frame now
+        shows). Returns (the info text or None when nothing was kept, the stems
+        whose annotations changed)."""
+        frames, pin = state["frames"], state["pin"]
+        touched = set()
+        if pin and pin.get("source_stem") in self.annotations:
+            src = pin["source_stem"]
+            snap = {"winner_rgb": [float(v) for v in pin["winner_rgb"]],
+                    "winner_factor": float(pin["winner_factor"])}
+            for s, a in self.annotations.items():
+                if s != src and a.get("global_base"):
+                    a["global_base"] = None
+                    touched.add(s)
+            self.annotations[src]["global_base"] = snap
+            self.global_base_source = src
+            self.global_base_override = dict(snap, source_stem=src)
+            touched.add(src)
+        crops = 0
+        for img in self.images:
+            st = frames.get(img["stem"]) or {}
+            ann = self.annotations[img["stem"]]
+            if "vignette" in st:
+                for k in ("vignette", "vignette_info"):
+                    if k in st["vignette"]:
+                        img[k] = copy.deepcopy(st["vignette"][k])
+                    else:
+                        img.pop(k, None)
+            if "border" in st:
+                want = tuple(st["border"])
+                old = ann.get("crop_correction")
+                if want == tuple(int(v) for v in (img.get("border") or (0, 0, 0, 0))):
+                    new = None                        # the new auto crop IS it
+                elif old and self._shown_border(img) == want:
+                    new = old                         # your rect, as you drew it
+                else:
+                    W, H = img["width"], img["height"]
+                    new = [want[0], want[1], W - want[0] - want[2],
+                           H - want[1] - want[3]]
+                crops += new is not None
+                if new != old:
+                    ann["crop_correction"] = new
+                    touched.add(img["stem"])
+        self._neg_cache_key = None
+        need = [img for img in self.images if "params" in (frames.get(img["stem"]) or {})]
+        kept = {}
+        if need:
+            before = {}
+            for img in need:
+                bwn = frames[img["stem"]].get("bw_neutral")
+                if bwn and self._is_bw(img) and img.get("params"):
+                    img["params"].update(copy.deepcopy(bwn["params"]))
+                    img["params_hex"] = nm.encode_negadoctor_params(img["params"])
+                    img["bw_neutral"] = copy.deepcopy(bwn["record"])
+                ann = self.annotations[img["stem"]]
+                before[img["stem"]] = (ann["print_overrides"], ann["wb_overrides"])
+                ann["print_overrides"] = {}
+                if not self._is_bw(img):   # a B&W frame ignores wb overrides
+                    ann["wb_overrides"] = {}
+            base = self._shown_params_of(need, "Keeping your approved look")
+            for img in need:
+                stem = img["stem"]
+                ann, want, b = self.annotations[stem], frames[stem]["params"], base[stem]
+                po = {n: float(want[n]) for n in PRINT_PARAMS
+                      if n in want and n in b and not self._same_value(want[n], b[n])}
+                wo = dict(ann["wb_overrides"])
+                if not self._is_bw(img):
+                    for name in WB_NAMES:
+                        p = WB_NAME_PARAM[name]
+                        if want.get(p) and not self._same_rgb(want[p], b.get(p)):
+                            wo[WB_NAME_OVR[name]] = [float(v) for v in want[p]]
+                ann["print_overrides"], ann["wb_overrides"] = po, wo
+                if (po, wo) != before[stem]:
+                    touched.add(stem)
+                # what the picture now shows = b with those overrides on top
+                final = dict(b)
+                for n, v in po.items():
+                    final[n] = nm.clamp(v, self._print_range(n))
+                for key, wb in wo.items():
+                    if not self._is_bw(img):
+                        final["wb_low" if key == "shadows" else "wb_high"] = wb
+                kept[stem] = [k for k in want if not self._same_param(want[k], final.get(k))]
+        if not pin and not any(frames.values()):
+            return None, touched
+        n_over = sum(1 for s in kept if self.annotations[s]["print_overrides"]
+                     or self.annotations[s]["wb_overrides"])
+        off = {s: k for s, k in kept.items() if k}
+        # a frame whose approved picture could not be rebuilt exactly keeps its
+        # saved record of it — until you edit that frame yourself
+        for s in off:
+            self._keep_record[s] = self._edit_state(s)
+        lines = ["Kept the picture this ground-truth session approved: the new "
+                 "analysis gives the AUTO values (X shows them), and what you "
+                 "approved is kept as your overrides where it differs "
+                 "(reset an override to take the preset's value)."]
+        if pin:
+            lines.append(f"Film base: pinned as your global film base on "
+                         f"{pin.get('source_stem')}.")
+        if any("border" in (st or {}) for st in frames.values()):
+            lines.append(f"Crops: {crops} frame(s) differ from the new auto crop.")
+        if need:
+            lines.append(f"Look: {n_over} of {len(need)} frame(s) carry overrides.")
+        if off:
+            lines.append("NOT kept exactly on " + ", ".join(
+                f"{s} ({'/'.join(k)})" for s, k in sorted(off.items())[:6])
+                + (" …" if len(off) > 6 else "")
+                + " — no override exists for that value. Their saved record "
+                "of the approved picture is kept (calibration uses it) until you "
+                "edit them.")
+        return "\n".join(lines), touched
+
+    @classmethod
+    def _same_param(cls, a, b):
+        if isinstance(a, (list, tuple)) or isinstance(b, (list, tuple)):
+            return (isinstance(a, (list, tuple)) and isinstance(b, (list, tuple))
+                    and len(a) == len(b)
+                    and all(cls._same_value(x, y) for x, y in zip(a, b)))
+        if a is None or b is None or isinstance(a, str) or isinstance(b, str):
+            return a == b
+        return cls._same_value(a, b)
+
+    def _approved_base_override(self):
+        """The session's approved film base as a process_roll `base_override`, so
+        a preset switch in a session that approved the film base (or the look)
+        but not everything computes the rest ON that base: the active override,
+        else the one the frames were analyzed with, else the stored auto winner.
+        None when the stored frames don't say."""
+        ovr = self._override_for_analysis()
+        if ovr:
+            return ovr
+        fbs = [im.get("film_base") or {} for im in self.images]
+        baked = next((fb["base_override"] for fb in fbs if fb.get("base_override")),
+                     None)
+        if baked:
+            return dict(baked)
+        for fb in fbs:
+            nn = fb.get("nn") or {}
+            stem = nn.get("winner_stem") or fb.get("global_winner_stem")
+            if stem and nn.get("winner_rgb") and nn.get("winner_factor"):
+                out = {"source_stem": stem,
+                       "winner_rgb": [float(v) for v in nn["winner_rgb"]],
+                       "winner_factor": float(nn["winner_factor"])}
+                rect = nn.get("rect") or fb.get("global_rect_on_winner")
+                if rect:
+                    out["rect"] = [int(v) for v in rect]
+                return out
+        # a session older than the NN film base: its winner frame's applied Dmin
+        # (what _load_gt_film_base approves for it too)
+        for img in self.images:
+            fb = img.get("film_base") or {}
+            fac = self._frame_factor(img)
+            if fb.get("is_global_winner") and fb.get("applied_dmin") and fac:
+                out = {"source_stem": img["stem"],
+                       "winner_rgb": [float(v) for v in fb["applied_dmin"][:3]],
+                       "winner_factor": float(fac)}
+                if fb.get("global_rect_on_winner"):
+                    out["rect"] = [int(v) for v in fb["global_rect_on_winner"]]
+                return out
+        return None
+
+    def _persist_active_session(self, label, also=()):
         """Bake the active preset's FULL state into the on-disk session so a
         copied folder is self-contained ground truth (and preset-deletion
         resilient — the render reads the baked params, never the named preset).
 
         Re-writes every {stem}_debug_nega.json from self.images with the active
         preset's constant block + its name, refreshes the in-memory constants
-        (so the report + UI agree), and refreshes the `applied` baseline of any
-        EXISTING annotation file against the new params. Non-review only — in a
-        review session the dropdown drives review['live'], not the base."""
+        (so the report + UI agree), and re-saves every EXISTING annotation file
+        (+ those of the stems in `also`) — its `applied` baseline and its record
+        of what the frame shows (`shown`, one parallel pass). Non-review only —
+        in a review session the dropdown drives review['live'], not the base."""
         if getattr(self, "review_mode", False) or not self.images:
             return
         import auto_negadoctor as an
@@ -2368,14 +2987,17 @@ class NegadoctorDebugUI(DebugUIBase):
             return
         self.constants = constants
         self.data["constants"] = constants
-        # Refresh `applied` in already-annotated frames against the new base
-        # (don't create files for un-annotated frames — keeps the GT folder clean).
-        for img in self.images:
-            stem = img["stem"]
-            ann_path = os.path.join(self.session_dir,
-                                    f"{stem}{self.ANNOTATION_SUFFIX}")
-            if os.path.exists(ann_path):
-                self._auto_save(stem)
+        # Refresh `applied` + `shown` in already-annotated frames against the new
+        # base (don't create files for un-annotated frames — keeps the GT folder
+        # clean; a saved GT session has one for every frame).
+        also = set(also or ())
+        save = [img for img in self.images
+                if img["stem"] in also or os.path.exists(os.path.join(
+                    self.session_dir, f"{img['stem']}{self.ANNOTATION_SUFFIX}"))]
+        if save:
+            with self._shown_precomputed(save):
+                for img in save:
+                    self._auto_save(img["stem"])
 
     # -- Ground truth → Save as ground-truth roll… (docs/adding_a_gt_roll.md) ----
     @staticmethod
@@ -2391,7 +3013,8 @@ class NegadoctorDebugUI(DebugUIBase):
                         title="Save as ground-truth roll", intro_text=None):
         """Ask roll id / session folder / what was reviewed. Returns
         (roll_id, session_name, reviewed kinds) or None. `fixed_roll`: the roll
-        id is shown, not asked; `reviewed`: the kinds ticked at first (all)."""
+        id is shown, not asked; `reviewed`: the kinds ticked at first (default:
+        all but the orientation)."""
         from PySide6 import QtWidgets
         agr = self._add_gt_roll()
         dlg = QtWidgets.QDialog(self.root)
@@ -2413,15 +3036,20 @@ class NegadoctorDebugUI(DebugUIBase):
         form.addRow("session folder", sess_edit)
         boxes = {}
         for kind, text in (("film_base", "film base"), ("crop", "crops"),
-                           ("look", "look (wb + print)")):
+                           ("look", "look (wb + print)"),
+                           ("orientation", "orientation (every frame upright)")):
             boxes[kind] = QtWidgets.QCheckBox(f"I reviewed the {text}")
-            boxes[kind].setChecked(reviewed is None or kind in reviewed)
+            # orientation: only when you went through the frames' turns (Ctrl+]
+            # / Ctrl+[) — ticked, every untouched frame counts as upright as shown
+            boxes[kind].setChecked(kind in reviewed if reviewed is not None
+                                   else kind != "orientation")
             form.addRow(boxes[kind])
         where = QtWidgets.QLabel()
 
         def _where():
             used = ["vignette"] + [u for k, u in (
-                ("film_base", "film base"), ("crop", "crop"), ("look", "inversion"))
+                ("film_base", "film base"), ("crop", "crop"), ("look", "inversion"),
+                ("orientation", "orientation (recorded for a future model)"))
                 if boxes[k].isChecked()]
             where.setText("→ tests/fixtures/rolls/<roll id>/ — used by the "
                           + ", ".join(used) + " calibrations")
@@ -2462,6 +3090,7 @@ class NegadoctorDebugUI(DebugUIBase):
             agr.save_gt_roll(self.session_dir, roll_id, session_name,
                                    reviewed=reviewed,
                                    stems=[im["stem"] for im in self.images],
+                                   shown=self._shown_records(),
                                    log=lines.append)
             report = agr.check_text(roll_id)
         except Exception as e:   # noqa: BLE001
@@ -2481,56 +3110,51 @@ class NegadoctorDebugUI(DebugUIBase):
             title="Save as new ground-truth session",
             intro_text=(
                 f"Saves what this window shows as a NEW session of roll {roll_id}. "
-                f"{old_session} goes back to how it was when you opened it; this "
-                "window then edits the new session.\n\n"
+                f"{old_session} stays as it is (a saved session never changes); "
+                "this window then shows the new one.\n\n"
                 "Tick what you REVIEWED: for those, a frame you didn't touch counts "
                 "as correct exactly as shown."))
         return (got[1], got[2]) if got else None
 
     def _save_as_new_gt_session(self):
-        """Ground truth → Save as new ground-truth session… (a saved session
-        opened from the manager's Ground truth tab): write what the window shows
-        as a new session of the same roll, put the opened session back as it was
-        when the window opened, and keep editing the new one."""
+        """Ground truth → Save as new ground-truth session… (a saved session,
+        which is read-only): write what the window shows — its working copy — as
+        a new session of the same roll; the window then shows the new session
+        (read-only too, on a fresh working copy). The opened session is never
+        written. Returns True when a session was saved."""
         from PySide6 import QtWidgets
         agr = self._add_gt_roll()
         title = "Save as new ground-truth session"
-        if not self.images or self._gt_session_snapshot is None:
-            return
+        if not self.images or self._gt_source is None:
+            return False
         if getattr(self, "_reanalyzing", False):
             QtWidgets.QMessageBox.information(
                 self.root, title, "Wait for the re-analysis to finish first.")
-            return
-        src = Path(self.session_dir)
-        roll_dir, old = agr.gt_session_roll(src)
-        # the on-disk session must be what the screen shows (as on close)
+            return False
+        roll_dir, old = agr.gt_session_roll(self._gt_source)
+        # the working copy must be what the screen shows (as on close)
         if getattr(self, "_session_switched", False):
             self._persist_active_session(self._current_preset_label)
         self._auto_save(self.images[self.current_idx]["stem"])
         got = self._gt_new_session_dialog(roll_dir.name, old,
-                                          agr.session_reviewed(src))
+                                          agr.session_reviewed(self._gt_source))
         if not got:
-            return
+            return False
         name, reviewed = got
         lines = []
         try:
-            res = agr.save_gt_session_as(src, name, reviewed=reviewed,
+            res = agr.save_gt_session_as(self.session_dir, name, reviewed=reviewed,
                                          stems=[im["stem"] for im in self.images],
-                                         log=lines.append)
+                                         shown=self._shown_records(),
+                                         log=lines.append, source=self._gt_source)
         except Exception as e:   # noqa: BLE001
             QtWidgets.QMessageBox.critical(self.root, title, str(e))
-            return
+            return False
         new = Path(res["session"])
-        try:
-            agr.restore_session(src, self._gt_session_snapshot)
-            lines.append(f"{old} is back as it was when you opened it.")
-        except Exception as e:   # noqa: BLE001
-            lines.append(f"! could not put {old} back as it was: {e}")
-        # from here on this window edits the new session
-        self.session_dir = self.export_dir = str(new)
-        self._gt_session_snapshot = agr.snapshot_session(new)
-        self._update_title()
-        lines.append(f"This window now edits {new.name}.")
+        lines.append(f"{old} is unchanged (a saved session never changes).")
+        self._gt_repoint(new)
+        lines.append(f"This window now shows {new.name}: further edits need "
+                     "another Save as new.")
         try:
             report = agr.check_text(roll_dir.name)
         except Exception as e:   # noqa: BLE001
@@ -2539,6 +3163,107 @@ class NegadoctorDebugUI(DebugUIBase):
             self.root, title,
             "\n".join(lines) + "\n\n" + report + "\n\nNext: calibration manager → "
             "Configs → retrain_chain → Enqueue (docs/adding_a_gt_roll.md).")
+        return True
+
+    # -- a saved ground-truth session is read-only: the working copy ------------
+    # GT_UNSAVED_CHOICE / GT_RECOVER_CHOICE answer the two questions without a
+    # dialog (tests): "save" / "discard" / "cancel", and True (recover) / False.
+    GT_UNSAVED_CHOICE = None
+    GT_RECOVER_CHOICE = None
+
+    def _open_gt_working_copy(self, source):
+        """A fresh working copy of saved session `source`, after dealing with
+        the copies a crashed window left behind: one holding edits is offered
+        back (newest first; the edits then count as unsaved), one without is
+        removed. A copy of a window still running is left alone, and one that
+        another window opening this session takes first is skipped."""
+        agr = self._add_gt_roll()
+        work = agr.open_working_copy(source)
+        for old, changed in agr.leftover_copies(source):
+            old = agr.claim_leftover(old)
+            if old is None:         # another window opening this session took it
+                continue
+            if not changed:
+                agr.discard_working_copy(old)
+                continue
+            if self._ask_recover(old, agr.changed_frames(old)):
+                agr.recover_into(old, work)
+                agr.discard_working_copy(old)
+                break               # any older ones are offered next time
+            agr.discard_working_copy(old)
+        return work
+
+    def _ask_recover(self, old, frames):
+        """A window editing this session ended without closing (a crash) and
+        left unsaved edits in `old`: recover them? True = yes."""
+        if self.GT_RECOVER_CHOICE is not None:
+            return bool(self.GT_RECOVER_CHOICE)
+        from PySide6 import QtWidgets
+        import datetime as _dt
+        when = _dt.datetime.fromtimestamp(Path(old).stat().st_mtime)
+        shown = ", ".join(frames[:8]) + (" …" if len(frames) > 8 else "")
+        ans = QtWidgets.QMessageBox.question(
+            None, "Unsaved ground-truth edits found",
+            f"A window editing {self._gt_source.parent.name} · "
+            f"{self._gt_source.name} ended without closing "
+            f"({when:%Y-%m-%d %H:%M}) and left unsaved edits on "
+            f"{len(frames)} frame(s): {shown}\n\n"
+            "Recover them into this window? (No discards them. The saved session "
+            "itself never changed.)",
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+            QtWidgets.QMessageBox.Yes)
+        return ans == QtWidgets.QMessageBox.Yes
+
+    def _gt_changed(self):
+        """Is there anything to save? The working copy (as saved by now) differs
+        from the session it started from."""
+        if self._gt_work is None:
+            return False
+        return self._gt_force_dirty or self._add_gt_roll().work_changed(self._gt_work)
+
+    def _gt_repoint(self, session):
+        """Show saved session `session` (just saved): a fresh working copy of it,
+        the old one removed."""
+        agr = self._add_gt_roll()
+        old = self._gt_work
+        self._gt_source = Path(session).resolve()
+        self._gt_work = agr.open_working_copy(self._gt_source)
+        self.session_dir = self.export_dir = str(self._gt_work)
+        agr.discard_working_copy(old)
+        self._gt_force_dirty = False
+        self._session_switched = False      # the new session holds the preset
+        self._gt_frozen = self._gt_frozen_kinds(self._gt_source)   # what IT approved
+        self._update_title()
+
+    def _ask_unsaved_gt(self):
+        """Closing with unsaved edits in a saved (read-only) session: "save" /
+        "discard" / "cancel"."""
+        if self.GT_UNSAVED_CHOICE is not None:
+            return self.GT_UNSAVED_CHOICE
+        from PySide6 import QtWidgets
+        box = QtWidgets.QMessageBox(self.root)
+        box.setWindowTitle("Unsaved ground-truth edits")
+        box.setIcon(QtWidgets.QMessageBox.Warning)
+        frames = self._add_gt_roll().changed_frames(self._gt_work)
+        box.setText(
+            f"{self._gt_source.name} is a saved ground-truth session: it never "
+            "changes, so your edits in this window are not saved anywhere yet"
+            + (f" ({len(frames)} frame(s) changed)." if frames else ".")
+            + "\n\nSave them as a new ground-truth session, or discard them?")
+        save = box.addButton("Save as new session…", QtWidgets.QMessageBox.AcceptRole)
+        discard = box.addButton("Discard edits", QtWidgets.QMessageBox.DestructiveRole)
+        box.addButton("Cancel", QtWidgets.QMessageBox.RejectRole)
+        box.setDefaultButton(save)
+        box.exec()
+        clicked = box.clickedButton()
+        return "save" if clicked is save else "discard" if clicked is discard \
+            else "cancel"
+
+    def handoff_dir(self):
+        """darktable's hand-off files (applied_results.txt, close_choices.txt) go
+        where its Lua reads them: the chosen folder itself, not the working copy
+        (they are no ground truth; git ignores them under fixtures/)."""
+        return str(self._gt_source) if self._gt_source is not None else self.session_dir
 
     def _capture_exported_baseline(self):
         """Remember the constants + preset name the baked "(as exported)" state
@@ -2560,11 +3285,37 @@ class NegadoctorDebugUI(DebugUIBase):
             return
         if mode == getattr(self, "bw_mode", "auto"):
             return
+        if self._gt_frozen & {"film_base", "look"}:
+            if getattr(self, "_bw_mode_var", None) is not None:
+                self._bw_mode_var.set(self.bw_mode)    # revert the radio
+            self._set_info_text(
+                "This ground-truth session approved its film base / look for the "
+                "film type it shows; switching colour ↔ B&W would re-derive them. "
+                "Run AutoNegadoctor on the roll in darktable to redo it as the "
+                "other film type.")
+            return
         self.bw_mode = mode
         self._preset_cache = {}                    # cached results are per bw_mode
         self._start_reanalysis(self._current_preset_label)
 
     _ACTIVE_BASE = object()   # sentinel: "use the active film-base override"
+
+    def _preset_loads(self, name):
+        try:
+            self._cfg_for_preset(name)
+            return True
+        except Exception:   # noqa: BLE001 — deleted / unreadable preset
+            return False
+
+    @staticmethod
+    def _active_preset_name():
+        """darktable's active preset (presets/active.txt), else "default"."""
+        import auto_negadoctor as an
+        try:
+            name, _entry = an.read_active_preset()
+        except ValueError:
+            name = None
+        return name or "default"
 
     def _preset_to_run(self, label):
         """The preset process_roll actually runs for a dropdown label. A named
@@ -2573,6 +3324,10 @@ class NegadoctorDebugUI(DebugUIBase):
         DEFAULT_TUNING (e.g. an old session baked under a spec-07 "nn: NAME"
         label, gone since 2026-12-05)."""
         if label != self._PRESET_AS_EXPORTED:
+            if self._gt_frozen and not self._preset_loads(label):
+                # a ground-truth session's baked preset may be deleted by now; what
+                # it approved stays as stored, so run darktable's active preset
+                return self._active_preset_name()
             return label
         name = getattr(self, "_exported_preset_name", None)
         if name and name != self._PRESET_AS_EXPORTED:
@@ -2584,7 +3339,7 @@ class NegadoctorDebugUI(DebugUIBase):
         return label
 
     def _start_reanalysis(self, preset_name, base_override=_ACTIVE_BASE,
-                          message=None):
+                          message=None, intent="preset"):
         """Kick off process_roll under `preset_name` (a dropdown label) on a
         background thread; the result + progress are marshalled back to the GUI
         thread via a queue (the worker must not touch widgets — same pattern as
@@ -2600,10 +3355,12 @@ class NegadoctorDebugUI(DebugUIBase):
         self._show_canvas_message(message or f"Applying preset '{preset_name}'…")
         self._reanalysis_queue = queue.Queue()
         threading.Thread(target=self._reanalysis_worker,
-                         args=(preset_name, base_override), daemon=True).start()
+                         args=(preset_name, base_override, intent),
+                         daemon=True).start()
         self.after(100, self._poll_reanalysis)
 
-    def _reanalysis_worker(self, preset_name, base_override=_ACTIVE_BASE):
+    def _reanalysis_worker(self, preset_name, base_override=_ACTIVE_BASE,
+                           intent="preset"):
         import auto_negadoctor as an
         q = self._reanalysis_queue
         if base_override is self._ACTIVE_BASE:
@@ -2613,7 +3370,7 @@ class NegadoctorDebugUI(DebugUIBase):
             q.put(("progress", done, total))
 
         result = {"preset": preset_name, "images": None, "error": None,
-                  "base_override": base_override}
+                  "base_override": base_override, "intent": intent}
         try:
             frames, roll = self._call_process_roll(
                 self._preset_to_run(preset_name), progress,
@@ -2656,13 +3413,15 @@ class NegadoctorDebugUI(DebugUIBase):
             QtWidgets.QMessageBox.critical(self.root, "Preset analysis failed", f"Could not apply preset '{result['preset']}':\n{result['error']}")
             self.preset_var.set(self._current_preset_label)
             self._base_reanalysis_pending = False   # don't loop on a failing run
+            self._rebase_note = None
             return
         # Memoize so a later switch back to this preset (+ film base) is instant
         # (see _preset_cache note in init_selection_state).
         ovr = result.get("base_override")
         self._preset_cache[self._analysis_cache_key(result["preset"], ovr)] = \
             copy.deepcopy(result["images"])
-        self._apply_reanalysis_result(result["images"], result["preset"])
+        self._apply_reanalysis_result(result["images"], result["preset"],
+                                      result.get("intent", "preset"))
         # the film base changed again while this run was busy -> catch up
         if self._base_reanalysis_pending:
             self._base_reanalysis_pending = False
@@ -3065,6 +3824,9 @@ class NegadoctorDebugUI(DebugUIBase):
         # ] brighter / [ darker: black + exposure in unison (see _brighten)
         self.bind_key("<bracketright>", lambda e: self._brighten(False))
         self.bind_key("<bracketleft>", lambda e: self._brighten(True))
+        # darktable's own rotate shortcuts
+        self.bind_key("<Control-bracketright>", lambda e: self._turn_frame(1))
+        self.bind_key("<Control-bracketleft>", lambda e: self._turn_frame(-1))
         # Ctrl+C / Ctrl+V: copy the frame's params, paste onto another frame.
         # These modifier combos beat the plain <c> (clear) binding in Tk's
         # most-specific-wins dispatch, so Ctrl+C never also clears a correction.
@@ -3101,8 +3863,8 @@ class NegadoctorDebugUI(DebugUIBase):
         return "\n".join(lines)
 
     def default_info_text(self):
-        hint = ("Nothing selected — click a patch or press 1/2/3 (base/shadows/"
-                "highlights), 4/5/6/7 (black/gamma/gloss/exposure), 8 (crop).")
+        hint = ("Nothing selected — click the film-base patch or press 1, "
+                "4/5/6/7 (black/gamma/gloss/exposure), 8 (crop).")
         imgs = getattr(self, "images", None)
         if not imgs:
             return hint
@@ -3398,9 +4160,9 @@ class NegadoctorDebugUI(DebugUIBase):
         ovr = self._override_for_analysis()
         hit = self._lookup_analysis(label, ovr)
         if hit is not None:
-            self._apply_reanalysis_result(hit, label)
+            self._apply_reanalysis_result(hit, label, intent="base")
             return
-        self._start_reanalysis(label, base_override=ovr,
+        self._start_reanalysis(label, base_override=ovr, intent="base",
                                message="Re-analyzing roll with the "
                                        + ("chosen" if ovr else "auto") + " film base…")
 
@@ -3537,6 +4299,76 @@ class NegadoctorDebugUI(DebugUIBase):
             "own. C clears a selected param, X compares with the algorithm "
             "default.")
 
+    def _confirm_reset_look(self, n):
+        """Ask before resetting the look of many frames (a hook for the tests)."""
+        ans = QtWidgets.QMessageBox.question(
+            self.root, "Reset look on all frames",
+            f"Remove your print-param and wheel edits on {n} frame(s)? Each "
+            "then shows the preset's values.\n\nCrops, the film base and notes "
+            "stay. Every reset frame is snapshotted first: Z on it brings its "
+            "look back (this window only).")
+        return ans == QtWidgets.QMessageBox.Yes
+
+    def _reset_look(self, all_frames=False):
+        """Adjust → Reset look: drop your print-param + both wheels' overrides —
+        as C on each of them — on this frame or (after asking) on every frame,
+        so the frame shows the preset's look. The crop, film-base edits and notes
+        stay. Each reset frame is snapshotted first (its S slot), so Z brings
+        its look back."""
+        if not self.images:
+            return
+        imgs = list(self.images) if all_frames else [self.images[self.current_idx]]
+        stems = [im["stem"] for im in imgs
+                 if self.annotations[im["stem"]]["print_overrides"]
+                 or self.annotations[im["stem"]]["wb_overrides"]]
+        if not stems:
+            self._set_info_text("No look edits to reset "
+                                + ("on any frame." if all_frames else "on this frame."))
+            return
+        if all_frames and not self._confirm_reset_look(len(stems)):
+            return
+        by = {im["stem"]: im for im in self.images}
+        if len(stems) > 1:
+            before = self._shown_params_of([by[s] for s in stems],
+                                           "Snapshotting your looks")
+        else:
+            img = by[stems[0]]
+            before = {stems[0]: self._corrected_params(img) or img.get("params")}
+        for s in stems:
+            ann = self.annotations[s]
+            self.snapshots[s] = {
+                "fields": {k: copy.deepcopy(ann.get(k)) for k in SNAPSHOT_FIELDS},
+                "params": copy.deepcopy(before.get(s))}
+            ann["print_overrides"] = {}
+            ann["wb_overrides"] = {}
+        if len(stems) > 1:
+            with self._shown_precomputed([by[s] for s in stems], "Saving"):
+                for s in stems:
+                    self._auto_save(s)
+        else:
+            self._auto_save(stems[0])
+        cur = self.images[self.current_idx]["stem"]
+        self.compare_snapshot = False
+        self._showing_snapshot = False
+        self._sync_wheels()
+        self._update_snapshot_btn()
+        self._update_count_label()
+        self._populate_items_list()
+        self._reposition_inline_slider()
+        self._update_info_from_selection()
+        self._redraw_markers()
+        self._schedule_live_render(delay_ms=10)
+        baked = getattr(self, "_corrected_thumbs", None) or set()
+        for i, im in enumerate(self.images):      # the other frames' thumbnails
+            if im["stem"] in stems and im["stem"] != cur:
+                baked.discard(i)
+                self._stream_thumb(i, im)
+        where = (f"{len(stems)} frame(s)" if all_frames else cur)
+        self._set_info_text(
+            f"Reset the look of {where}: every print-param and wheel edit removed, "
+            "so the preset's values show (X compares nothing now). Crop, film base "
+            "and notes kept. Z on a frame brings its look back (its snapshot).")
+
     # ------------------------------------------------------------------
     # Color-wheel shadows/highlights
     # ------------------------------------------------------------------
@@ -3581,9 +4413,35 @@ class NegadoctorDebugUI(DebugUIBase):
                 float(inv.get("exposure_ratio", 1.0)), bw=bw,
                 film_stock=int(out.get("film_stock", 1)),
                 bw_wb=(out["wb_low"], out["wb_high"]) if bw else None)
+            self._repredict_failed.discard(img_dict["stem"])
             return p
-        except Exception:
+        except Exception as e:
+            self._repredict_failed.add(img_dict["stem"])
+            self._warn_model_missing(inv.get("model_ref"), e)
             return None
+
+    def _warn_model_missing(self, ref, err):
+        """Say (once per model) that a frame's direct-NN model can't be loaded:
+        a corrected crop / film base then shows the stored settings, NOT the
+        picture you approved with that model."""
+        if ref in self._missing_model_refs:
+            return
+        self._missing_model_refs.add(ref)
+        if ref in self._gone_refs:
+            # a ground-truth session: it moves onto darktable's active preset in
+            # a moment, keeping the approved picture (_rebase_off_gone_models)
+            print(f"Inversion model '{ref}' is gone: moving this ground-truth "
+                  "session onto darktable's active preset.")
+            return
+        msg = (f"WARNING: this session's inversion model '{ref}' can't be loaded "
+               f"({type(err).__name__}: {err}). Frames whose crop / film base you "
+               "corrected re-run it on screen, so they now show the stored settings "
+               "instead of the picture the session was made with. Their saved "
+               "record of what was shown is kept. Pick a preset in the dropdown to "
+               "move the session onto it.")
+        print(msg)
+        if threading.current_thread() is threading.main_thread():
+            self.after_idle(self._set_info_text, msg)
 
     @staticmethod
     def _bw_level(analyzed, picked):
@@ -3918,8 +4776,10 @@ class NegadoctorDebugUI(DebugUIBase):
 
     def _display_rgb_array(self):
         """The undecorated true-sRGB displayed image (no clip overlay / mask
-        blanking) — what the histogram + pipette must read."""
-        return self._display_base_array()
+        blanking) — what the pipette reads, turned like the canvas (the
+        histogram reads _histogram_pixels, in the export's frame)."""
+        arr = self._display_base_array()
+        return None if arr is None else ori.turn_array(arr, self._cur_turn())
 
     def _histogram_pixels(self):
         """Pixels for the shared histogram. In hide-rejected mode restrict to the
@@ -4339,7 +5199,8 @@ class NegadoctorDebugUI(DebugUIBase):
         (add_gt_roll.guess_roll_id over source_paths.txt). None = unknown."""
         if getattr(self, "review_mode", False):
             return getattr(self, "_review_current_roll", None)
-        sd = getattr(self, "session_dir", None)
+        # a saved ground-truth session: the window edits a working copy of it
+        sd = getattr(self, "_gt_source", None) or getattr(self, "session_dir", None)
         if not sd:
             return None
         cached = getattr(self, "_roll_title_cache", None)
@@ -4351,6 +5212,8 @@ class NegadoctorDebugUI(DebugUIBase):
             got = agr.gt_session_roll(sd)          # a saved ground-truth session
             if got is not None:
                 title = f"{got[0].name} · {got[1]}"
+                if getattr(self, "_gt_work", None) is not None:
+                    title += " (read-only: Save as new to keep edits)"
             else:
                 try:
                     rel = Path(sd).resolve().relative_to(agr.ROLLS_DIR.resolve()).parts
@@ -4407,13 +5270,138 @@ class NegadoctorDebugUI(DebugUIBase):
     # Drawing
     # ------------------------------------------------------------------
 
+    # ------------------------------------------------------------------
+    # Orientation: the frame shown turned (darktable's flip, or your turn)
+    # ------------------------------------------------------------------
+    # Everything of a frame — its pixels, rects, masks, annotations — stays in
+    # the EXPORT's frame (the analysis export is always taken at the frame's base
+    # orientation, see orientation.py); only the canvas, the pipette and the
+    # thumbnail show it turned. The base UI asks view_size / view_image /
+    # present_thumb, and canvas <-> image conversions here go through the turn.
+
+    def _orient_states(self):
+        """{stem: orientation.frame_state} of this session's frames, from the
+        orientation_state.txt next to its debug files (Lua writes it with the
+        export; a saved ground-truth session keeps its own copy). {} when there
+        is none (an older session): every frame then shows as exported."""
+        st = getattr(self, "_orient_cache", None)
+        if st is None:
+            import auto_negadoctor as an
+            dirs = [d for d in (self.session_dir, getattr(self, "_gt_source", None)) if d]
+            path = ori.find_state_file(*dirs, parents=0)
+            src = {}
+            for d in dirs:
+                for cand in (Path(d), Path(d).parent):
+                    if (cand / "source_paths.txt").is_file():
+                        src = an.parse_source_paths(str(cand / "source_paths.txt"))
+                        break
+                if src:
+                    break
+            st = self._orient_cache = ori.load_states(path, src) if path else {}
+        return st
+
+    def _auto_turn(self, img_dict):
+        """What darktable shows relative to the export (0 = as exported)."""
+        return (self._orient_states().get(img_dict["stem"]) or {}).get("auto", ori.NONE)
+
+    def _turn_of(self, img_dict):
+        """The turn this window shows: yours, else darktable's."""
+        o = (self.annotations.get(img_dict["stem"]) or {}).get("orientation")
+        return self._auto_turn(img_dict) if o is None else o
+
+    def _cur_turn(self):
+        if not self.images or not (0 <= self.current_idx < len(self.images)):
+            return ori.NONE
+        return self._turn_of(self.images[self.current_idx])
+
+    def view_size(self, img_dict):
+        return ori.out_size(self._turn_of(img_dict), img_dict["width"],
+                            img_dict["height"])
+
+    def view_image(self, pil):
+        return ori.turn_pil(pil, self._cur_turn())
+
+    def _view_key(self):
+        return self._cur_turn()
+
+    def present_thumb(self, i, pil):
+        if 0 <= i < len(self.images):
+            return ori.turn_pil(pil, self._turn_of(self.images[i]))
+        return pil
+
+    def _turn_dims(self, img_dict=None):
+        img_dict = img_dict or self.images[self.current_idx]
+        return self._turn_of(img_dict), img_dict["width"], img_dict["height"]
+
+    def _c2i(self, cx, cy):
+        """Canvas point -> export-frame image point."""
+        t, W, H = self._turn_dims()
+        vx, vy = canvas_to_image(cx, cy, self.offset_x, self.offset_y, self.zoom)
+        return ori.unmap_point(t, vx, vy, W, H)
+
+    def _view_rect(self, rect):
+        """An export-frame [x, y, w, h] rect in the view's frame."""
+        t, W, H = self._turn_dims()
+        return [int(round(v)) for v in ori.map_rect(t, list(rect), W, H)]
+
+    def _unview_rect(self, vrect):
+        """A view-frame [x, y, w, h] rect back in the export's frame."""
+        t, W, H = self._turn_dims()
+        vw, vh = ori.out_size(t, W, H)
+        return [int(round(v)) for v in ori.map_rect(ori.inverse(t), list(vrect), vw, vh)]
+
+    def _rect_to_canvas(self, rect):
+        """Canvas (x0, y0, x1, y1), x0 <= x1 and y0 <= y1, of an export-frame
+        [x, y, w, h] rect as it shows."""
+        t, W, H = self._turn_dims()
+        x, y, w, h = ori.map_rect(t, list(rect), W, H)
+        x0, y0 = image_to_canvas(x, y, self.offset_x, self.offset_y, self.zoom)
+        x1, y1 = image_to_canvas(x + w, y + h, self.offset_x, self.offset_y, self.zoom)
+        return x0, y0, x1, y1
+
+    def _turn_frame(self, quarters):
+        """Turn the current frame `quarters` × 90° clockwise (negative:
+        counter-clockwise) — your orientation marking (Ctrl+] / Ctrl+[)."""
+        if not self.images or self._analysis_busy_for_turn():
+            return
+        img = self.images[self.current_idx]
+        self._set_turn(img, ori.turned(self._turn_of(img), quarters))
+
+    def _reset_turn(self):
+        """Adjust → Orientation → back to darktable's: drop your turn."""
+        if self.images and not self._analysis_busy_for_turn():
+            self._set_turn(self.images[self.current_idx], None)
+
+    def _analysis_busy_for_turn(self):
+        return bool(getattr(self, "_analyzing", False))
+
+    def _set_turn(self, img_dict, code):
+        """Mark the frame's orientation (None or darktable's own turn = no
+        marking) and show it: the view re-fits, the thumbnail turns, the
+        annotation is saved."""
+        if code is not None and code == self._auto_turn(img_dict):
+            code = None
+        ann = self.annotations[img_dict["stem"]]
+        if ann.get("orientation") == code:
+            return
+        ann["orientation"] = code
+        self._crop_drag_edge = None
+        self._patch_drag = None
+        self._auto_save(img_dict["stem"])
+        idx = self.images.index(img_dict)
+        self.refresh_thumb_views([idx])
+        if idx == self.current_idx:
+            self._fit_to_window()
+            self._refresh_histogram()
+            if self.REFLOW_TO_IMAGE:
+                self.after(60, self._reflow_panes)
+        self._update_count_label()
+
     def overlay_tags(self):
         return ("patches", "corrections", "labels", "badges")
 
     def _draw_rect(self, rect, color, tags, width=2, dash=None, label=None):
-        x, y, w, h = rect
-        x0, y0 = image_to_canvas(x, y, self.offset_x, self.offset_y, self.zoom)
-        x1, y1 = image_to_canvas(x + w, y + h, self.offset_x, self.offset_y, self.zoom)
+        x0, y0, x1, y1 = self._rect_to_canvas(rect)
         kwargs = {"outline": color, "width": width, "tags": tags}
         if dash:
             kwargs["dash"] = dash
@@ -4427,7 +5415,6 @@ class NegadoctorDebugUI(DebugUIBase):
         img_dict = self.images[self.current_idx]
         ann = self.annotations[img_dict["stem"]]
         fb = img_dict.get("film_base") or {}
-        patches = img_dict.get("patches") or {}
 
         for patch in PATCHES:
             det = self._detected_rect(img_dict, patch)
@@ -4438,11 +5425,8 @@ class NegadoctorDebugUI(DebugUIBase):
                 continue
             color = "#ffff00" if sel else PATCH_COLORS[patch]
             if det:
-                label = PATCH_SHORT[patch]
-                if patch != "film_base" and patches.get(patch, {}).get("used_fallback"):
-                    label += " (fb!)"
                 self._draw_rect(det, color, "patches", width=3 if sel else 2,
-                                label=label)
+                                label=PATCH_SHORT[patch])
             corr = ann["patch_corrections"].get(patch)
             if corr:
                 self._draw_rect(corr, "#00ff88", "corrections", width=2,
@@ -4521,6 +5505,15 @@ class NegadoctorDebugUI(DebugUIBase):
                           + ("re-analyzing…" if getattr(self, "_reanalyzing", False)
                              else "Adjust → Re-analyze roll"), "#ff9944"))
 
+        turn, auto = self._turn_of(img_dict), self._auto_turn(img_dict)
+        if ann.get("orientation") is not None:
+            mine = f"TURNED: {ori.describe(turn)} (yours; darktable's: {ori.describe(auto)})"
+            if self._apply_flip(img_dict)[0] is None:
+                mine += " — not applied to darktable: no orientation info"
+            parts.append((mine, "#66ddff"))
+        elif turn:
+            parts.append((f"{ori.describe(turn)} (darktable's orientation)", "#88aacc"))
+
         if self.mask_view == 1:
             parts.append(("ANALYSIS CROP: red = rejected (drag to correct)",
                           "#ff8888"))
@@ -4545,9 +5538,7 @@ class NegadoctorDebugUI(DebugUIBase):
             rect = self._effective_rect(img_dict, patch)
             if not rect:
                 continue
-            x, y, w, h = rect
-            x0, y0 = image_to_canvas(x, y, self.offset_x, self.offset_y, self.zoom)
-            x1, y1 = image_to_canvas(x + w, y + h, self.offset_x, self.offset_y, self.zoom)
+            x0, y0, x1, y1 = self._rect_to_canvas(rect)
             dx = max(x0 - canvas_x, 0, canvas_x - x1)
             dy = max(y0 - canvas_y, 0, canvas_y - y1)
             d = (dx * dx + dy * dy) ** 0.5
@@ -4564,9 +5555,7 @@ class NegadoctorDebugUI(DebugUIBase):
             rect = self._effective_rect(img_dict, patch)
             if not rect:
                 continue
-            x, y, w, h = rect
-            x0, y0 = image_to_canvas(x, y, self.offset_x, self.offset_y, self.zoom)
-            x1, y1 = image_to_canvas(x + w, y + h, self.offset_x, self.offset_y, self.zoom)
+            x0, y0, x1, y1 = self._rect_to_canvas(rect)
             if x0 - pad <= canvas_x <= x1 + pad and y0 - pad <= canvas_y <= y1 + pad:
                 area = max(1.0, (x1 - x0) * (y1 - y0))
                 if area < best_area:
@@ -4574,9 +5563,9 @@ class NegadoctorDebugUI(DebugUIBase):
         return best
 
     def _select_patch(self, patch):
-        if (patch in WB_NAMES or patch == "highlights") and self.images \
+        if patch in WB_NAMES and self.images \
                 and self._is_bw(self.images[self.current_idx]):
-            return                 # B&W: no colour controls to select (keys 2/3)
+            return                 # B&W: no colour controls to select
         self.selected_patch = patch
         self._update_info_from_selection()
         self._redraw_markers()
@@ -4597,8 +5586,7 @@ class NegadoctorDebugUI(DebugUIBase):
             canvas_x, canvas_y, max_dist=float("inf")) or "film_base"
         img_dict = self.images[self.current_idx]
         stem = img_dict["stem"]
-        ix, iy = canvas_to_image(canvas_x, canvas_y,
-                                 self.offset_x, self.offset_y, self.zoom)
+        ix, iy = self._c2i(canvas_x, canvas_y)
         win = self._default_win(img_dict, patch)
         x = int(round(ix - win / 2))
         y = int(round(iy - win / 2))
@@ -4659,37 +5647,16 @@ class NegadoctorDebugUI(DebugUIBase):
             return True   # nothing placed yet: Ctrl+Click first
         x, y, w, h = [int(v) for v in rect]
 
-        if self.selected_patch == "film_base":
-            # grow/shrink ALL sides, keeping the (possibly non-square) rectangle
-            # the user drew — collapsing it to a square would undo the rubber-band
-            d = delta * step
-            x, y = x - d, y - d
-            w, h = w + 2 * d, h + 2 * d
-            x = max(0, x)
-            y = max(0, y)
-            w = max(6, min(img_dict["width"] - x, w))
-            h = max(6, min(img_dict["height"] - y, h))
-            self.annotations[stem]["patch_corrections"]["film_base"] = [x, y, w, h]
-            self._auto_save(stem)
-            self._redraw_markers()
-            self._update_count_label()
-            self._populate_items_list()
-            self._update_info_from_selection()
-            self._schedule_live_render()
-            return True
-
-        min_sz = 10
-        max_sz = int(min(img_dict["width"], img_dict["height"]) * 0.4)
-        new_sz = max(min_sz, min(max_sz, w + delta * step))
-        if new_sz == w:
-            return True
-        cx, cy = x + w / 2.0, y + h / 2.0
-        nx = int(round(cx - new_sz / 2.0))
-        ny = int(round(cy - new_sz / 2.0))
-        nx = max(0, min(img_dict["width"] - new_sz, nx))
-        ny = max(0, min(img_dict["height"] - new_sz, ny))
-        self.annotations[stem]["patch_corrections"][self.selected_patch] = \
-            [nx, ny, new_sz, new_sz]
+        # the film base (the only patch): grow/shrink ALL sides, keeping the
+        # (possibly non-square) rectangle the user drew
+        d = delta * step
+        x, y = x - d, y - d
+        w, h = w + 2 * d, h + 2 * d
+        x = max(0, x)
+        y = max(0, y)
+        w = max(6, min(img_dict["width"] - x, w))
+        h = max(6, min(img_dict["height"] - y, h))
+        self.annotations[stem]["patch_corrections"]["film_base"] = [x, y, w, h]
         self._auto_save(stem)
         self._redraw_markers()
         self._update_count_label()
@@ -4848,10 +5815,8 @@ class NegadoctorDebugUI(DebugUIBase):
             return None
         img_dict = self.images[self.current_idx]
         rect = self._crop_rect(img_dict) or self._auto_content_rect(img_dict)
-        x, y, cw, ch = rect
-        x0, y0 = image_to_canvas(x, y, self.offset_x, self.offset_y, self.zoom)
-        x1, y1 = image_to_canvas(x + cw, y + ch,
-                                 self.offset_x, self.offset_y, self.zoom)
+        # the edge as SEEN (top/left/… of the turned view)
+        x0, y0, x1, y1 = self._rect_to_canvas(rect)
         tol = self.CROP_EDGE_GRAB_PX
         within_y = y0 - tol <= canvas_y <= y1 + tol
         within_x = x0 - tol <= canvas_x <= x1 + tol
@@ -4871,8 +5836,8 @@ class NegadoctorDebugUI(DebugUIBase):
         """Grab a crop edge OR a patch rectangle to drag it.
 
         Crop-edge grab works in ANY mode (precise proximity to the rect edge,
-        so it doesn't collide with patch clicks). A NON-Ctrl press INSIDE a
-        film-base / shadows / highlights patch starts moving that patch (Ctrl
+        so it doesn't collide with patch clicks). A NON-Ctrl press INSIDE the
+        film-base patch starts moving it (Ctrl
         stays reserved for Ctrl+Click place / Ctrl+drag zoom-to-rect). Dragging
         a detected patch records a correction at the moved spot; a press with no
         movement is treated as a plain select (on release)."""
@@ -4882,8 +5847,9 @@ class NegadoctorDebugUI(DebugUIBase):
         if edge is not None:
             img_dict = self.images[self.current_idx]
             self._crop_drag_edge = edge
-            self._crop_drag_rect = list(self._crop_rect(img_dict)
-                                        or self._auto_content_rect(img_dict))
+            # dragged in the VIEW's frame (the edge you see), stored unturned
+            self._crop_drag_rect = self._view_rect(
+                self._crop_rect(img_dict) or self._auto_content_rect(img_dict))
             self.selected_patch = CROP_NAME
             # the base class only routes B1-Motion to handle_drag_override when
             # drag_start is set, and it skips setting it for consumed presses
@@ -4894,8 +5860,7 @@ class NegadoctorDebugUI(DebugUIBase):
             if patch is not None:
                 img_dict = self.images[self.current_idx]
                 rect = self._effective_rect(img_dict, patch)
-                ix, iy = canvas_to_image(event.x, event.y,
-                                         self.offset_x, self.offset_y, self.zoom)
+                ix, iy = self._c2i(event.x, event.y)
                 self.selected_patch = patch
                 self._patch_drag = {"patch": patch, "ox": ix - rect[0],
                                     "oy": iy - rect[1], "w": int(rect[2]),
@@ -4911,8 +5876,7 @@ class NegadoctorDebugUI(DebugUIBase):
         if pd:
             img_dict = self.images[self.current_idx]
             stem = img_dict["stem"]
-            ix, iy = canvas_to_image(event.x, event.y,
-                                     self.offset_x, self.offset_y, self.zoom)
+            ix, iy = self._c2i(event.x, event.y)
             w, h = pd["w"], pd["h"]
             nx = max(0, min(img_dict["width"] - w, int(round(ix - pd["ox"]))))
             ny = max(0, min(img_dict["height"] - h, int(round(iy - pd["oy"]))))
@@ -4924,8 +5888,11 @@ class NegadoctorDebugUI(DebugUIBase):
             return False
         img_dict = self.images[self.current_idx]
         stem = img_dict["stem"]
+        # all in the VIEW's frame (the turned picture): the grabbed edge is the
+        # one you see; the rect is stored back in the export's frame
         ix, iy = canvas_to_image(event.x, event.y,
                                  self.offset_x, self.offset_y, self.zoom)
+        vw, vh = self.view_size(img_dict)
         x, y, cw, ch = self._crop_drag_rect
         x2, y2 = x + cw, y + ch
         min_sz = 40
@@ -4933,13 +5900,14 @@ class NegadoctorDebugUI(DebugUIBase):
         if edge == "left":
             x = int(round(max(0, min(ix, x2 - min_sz))))
         elif edge == "right":
-            x2 = int(round(min(img_dict["width"], max(ix, x + min_sz))))
+            x2 = int(round(min(vw, max(ix, x + min_sz))))
         elif edge == "top":
             y = int(round(max(0, min(iy, y2 - min_sz))))
         else:
-            y2 = int(round(min(img_dict["height"], max(iy, y + min_sz))))
+            y2 = int(round(min(vh, max(iy, y + min_sz))))
         self._crop_drag_rect = [x, y, x2 - x, y2 - y]
-        self.annotations[stem]["crop_correction"] = list(self._crop_drag_rect)
+        self.annotations[stem]["crop_correction"] = self._unview_rect(
+            self._crop_drag_rect)
         self._redraw_markers()
         return True
 
@@ -4984,6 +5952,11 @@ class NegadoctorDebugUI(DebugUIBase):
         discarded unless crop was also selected)."""
         img_dict = self.images[self.current_idx]
         stem = img_dict["stem"]
+        # the base hands over VIEW coordinates (the turned picture): back to
+        # the export's frame
+        t, W, H = self._turn_dims(img_dict)
+        ix1, iy1 = ori.unmap_point(t, ix1, iy1, W, H)
+        ix2, iy2 = ori.unmap_point(t, ix2, iy2, W, H)
         x0 = max(0, int(round(min(ix1, ix2))))
         y0 = max(0, int(round(min(iy1, iy2))))
         x1 = min(img_dict["width"], int(round(max(ix1, ix2))))
@@ -5167,26 +6140,14 @@ class NegadoctorDebugUI(DebugUIBase):
         det = self._detected_rect(img_dict, patch)
         lines = [f"Patch: {patch.upper()}"]
 
-        det_rgb = None
-        if patch == "film_base":
-            local = (img_dict.get("film_base") or {}).get("local")
-            if local:
-                det_rgb = local.get("rgb_linear")
-            eff = self._effective_film_base_rgb(img_dict)
-            if eff:
-                lines.append(f"  D min (negadoctor): {self._fmt_dmin_pct(eff)}")
-        else:
-            p = (img_dict.get("patches") or {}).get(patch) or {}
-            det_rgb = p.get("rgb_neg_linear")
-            if p.get("used_fallback"):
-                lines.append("  WB FELL BACK to roll median (no usable patch found)")
+        det_rgb = ((img_dict.get("film_base") or {}).get("local") or {}).get("rgb_linear")
+        eff = self._effective_film_base_rgb(img_dict)
+        if eff:
+            lines.append(f"  D min (negadoctor): {self._fmt_dmin_pct(eff)}")
 
-        # The film base is shown as darktable's D min (percent); other patches
-        # keep their negative-linear RGB.
-        if patch == "film_base":
-            val = lambda rgb: f"D min {self._fmt_dmin_pct(rgb)}"
-        else:
-            val = lambda rgb: f"neg RGB {self._fmt_rgb(rgb)}"
+        # the film base is shown as darktable's D min (percent)
+        def val(rgb):
+            return f"D min {self._fmt_dmin_pct(rgb)}"
 
         if det:
             lines.append(f"  detected rect (x,y,w,h frac): "
@@ -5199,11 +6160,6 @@ class NegadoctorDebugUI(DebugUIBase):
             corr_rgb = self._neg_rgb_at(img_dict, corr)
             lines.append(f"  CORRECTED rect: {self._fmt_rect(corr, img_dict)}"
                          f"  {val(corr_rgb)}")
-            wb = self._wb_for_patch(img_dict, patch, corr_rgb)
-            if wb:
-                applied = (img_dict.get("params") or {}).get("wb_high")
-                lines.append(f"  -> would give wb {self._fmt_rgb(wb)}"
-                             f"  (applied: {self._fmt_rgb(applied)})")
             lines.append("  Drag to move, scroll resizes, Ctrl+Click re-places, C clears.")
         else:
             lines.append("  Drag the patch to move it, or Ctrl+Click at the correct spot;")
@@ -5227,59 +6183,48 @@ class NegadoctorDebugUI(DebugUIBase):
         img = self.images[self.current_idx]
         ann = self.annotations[img["stem"]]
         crop = ", crop✓" if ann.get("crop_correction") else ""
+        crop += ", turned✓" if ann.get("orientation") is not None else ""
         snap = ", snap✓" if self._snapshot_for_current() else ""
         if self._is_bw(img):       # B&W: only the film base + print + crop
             base = "1" if "film_base" in ann["patch_corrections"] else "0"
             return (f"B&W · {base}/1 base, "
                     f"{len(ann['print_overrides'])}/{len(PRINT_PARAMS)} print"
                     f"{crop}{snap}")
-        return (f"{len(ann['patch_corrections'])}/2 patches, "
+        base = "1" if "film_base" in ann["patch_corrections"] else "0"
+        return (f"{base}/1 base, "
                 f"{len(ann['wb_overrides'])}/2 wb, "
                 f"{len(ann['print_overrides'])}/{len(PRINT_PARAMS)} print{crop}{snap}")
 
     def item_rows(self):
         img_dict = self.images[self.current_idx]
         ann = self.annotations[img_dict["stem"]]
-        patches = img_dict.get("patches") or {}
         params = img_dict.get("params") or {}
 
         rows = []
         bw = self._is_bw(img_dict)
         for k, patch in enumerate(PATCHES):
-            if bw and patch == "highlights":
-                continue                   # the neutral wb patch: colour only
             det = self._detected_rect(img_dict, patch)
             corr = ann["patch_corrections"].get(patch)
             has_note = bool(ann["patch_notes"].get(patch))
-            fallback = (patch != "film_base"
-                        and patches.get(patch, {}).get("used_fallback", False))
-            if patch == "film_base":
-                # Show the film base as darktable's negadoctor D min (percent) —
-                # the value the user compares against darktable, not the patch
-                # position (which still lives in the info panel).
-                base_rgb = ((img_dict.get("film_base") or {}).get("local")
-                            or {}).get("rgb_linear")
-                det_str = (self._fmt_dmin_pct(base_rgb) if base_rgb
-                           else self._fmt_pos(det, img_dict))
-                corr_str = (self._fmt_dmin_pct(self._neg_rgb_at(img_dict, corr))
-                            if corr else "")
-            else:
-                det_str = self._fmt_pos(det, img_dict)
-                corr_str = self._fmt_pos(corr, img_dict) if corr else ""
-            # the highlights box is a hand-placed tool (nothing detects one since
-            # the analytical inversion went, 2026-12-05): none is normal
-            tag = "corr" if corr else (
-                "fallback" if fallback or (not det and patch == "film_base")
-                else "det")
+            # the film base as darktable's negadoctor D min (percent) — the value
+            # the user compares against darktable, not the patch position (which
+            # still lives in the info panel)
+            base_rgb = ((img_dict.get("film_base") or {}).get("local")
+                        or {}).get("rgb_linear")
+            det_str = (self._fmt_dmin_pct(base_rgb) if base_rgb
+                       else self._fmt_pos(det, img_dict))
+            corr_str = (self._fmt_dmin_pct(self._neg_rgb_at(img_dict, corr))
+                        if corr else "")
+            tag = "corr" if corr else ("fallback" if not det else "det")
             rows.append({
                 "iid": f"patch_{patch}",
-                "values": (PATCH_SHORT[patch], det_str, "!" if fallback else "",
-                           corr_str, "✎" if has_note else ""),
+                "values": (PATCH_SHORT[patch], det_str, "", corr_str,
+                           "✎" if has_note else ""),
                 "tag": tag,
                 "name": patch,
                 "sort": {"patch": k,
                          "det": det[0] if det else -1,
-                         "fb": 1 if fallback else 0,
+                         "fb": 0,
                          "corr": corr[0] if corr else -1,
                          "nt": 1 if has_note else 0},
             })
@@ -5395,7 +6340,6 @@ class NegadoctorDebugUI(DebugUIBase):
             ann = self.annotations[stem]
             p = img_dict.get("params") or {}
             fb = img_dict.get("film_base") or {}
-            patches = img_dict.get("patches") or {}
             corrections = ann["patch_corrections"]
             overrides = ann["print_overrides"]
             wb_overrides = ann["wb_overrides"]
@@ -5416,8 +6360,6 @@ class NegadoctorDebugUI(DebugUIBase):
                              f"  paper grade(gamma)={self._fmt_print('gamma', p['gamma'])}"
                              f"  paper gloss={self._fmt_print('soft_clip', p['soft_clip'])}"
                              f"  print exposure={self._fmt_print('exposure', p['exposure'])}")
-            if patches.get("highlights", {}).get("used_fallback"):   # older sessions
-                lines.append("  NOTE: highlights wb fell back to roll median")
 
             crop = ann.get("crop_correction")
             if (not corrections and not overrides and not wb_overrides
@@ -5460,12 +6402,6 @@ class NegadoctorDebugUI(DebugUIBase):
                         W, H = img_dict["width"], img_dict["height"]
                         lines.append(f"      size changed {det[2]/W:.3f}x{det[3]/H:.3f}"
                                      f" -> {corr[2]/W:.3f}x{corr[3]/H:.3f} (frac)")
-                    wb = self._wb_for_patch(img_dict, patch, corr_rgb)
-                    if wb:
-                        applied = p.get("wb_high")
-                        lines.append(f"      -> wb from corrected patch: "
-                                     f"({', '.join(f'{v:.4f}' for v in wb)})"
-                                     f"  vs applied ({', '.join(f'{v:.4f}' for v in applied)})")
 
             if overrides:
                 lines.append("")

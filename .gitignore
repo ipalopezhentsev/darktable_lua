@@ -8,9 +8,12 @@ __pycache__/
 # regenerate locally from darktable; see auto_negadoctor/tests/fixtures/rolls/README.md.
 # Each annotated roll keeps its TIFFs alongside its committed annotations.
 auto_negadoctor/tests/fixtures/rolls/**/*.tif
-# the debug UI writes a report on close when a ground-truth session is opened for
-# editing (manager: Ground truth tab) — not ground truth
+# reports older debug UIs wrote into an opened ground-truth session (since
+# 2026-12-09 it edits a working copy in the temp folder) — not ground truth
 auto_negadoctor/tests/fixtures/rolls/**/debug_report.txt
+# darktable's Apply From Folder hand-off files (no ground truth)
+auto_negadoctor/tests/fixtures/rolls/**/applied_results.txt
+auto_negadoctor/tests/fixtures/rolls/**/close_choices.txt
 .claude/settings.local.json
 
 # NN training caches (auto_negadoctor/tests/*_dataset.py: crop/, direct/,

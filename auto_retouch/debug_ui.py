@@ -167,12 +167,20 @@ class DustDebugUI(DebugUIBase):
         # captured per frame in _poll_bg_detect after detection lands. Otherwise a
         # frame where detection merely ADDS spots (which the user didn't touch)
         # would be flagged changed and get re-applied on a no-op close.
+        # That rule is only for frames darktable ALREADY retouches: a frame with
+        # no film-dust retouch in darktable (_import_unretouched) is written on
+        # apply even untouched — everything on screen is new to darktable, and
+        # untouched = approved (import_retouch.needs_apply).
         self._import_baseline = {}
+        self._import_unretouched = set()
         if self.import_gt:
             try:
                 import import_retouch
                 seeded = import_retouch.seed_import_annotations(session_dir)
                 print(f"Import-GT: seeded {len(seeded)} frame(s) from existing retouch")
+                self._import_unretouched = import_retouch.unretouched_stems(session_dir)
+                print(f"Import-GT: {len(self._import_unretouched)} frame(s) have no "
+                      f"film-dust retouch in darktable yet")
             except Exception as e:   # pragma: no cover - defensive
                 print(f"Import-GT seeding failed: {e}")
         images, constants = detect_dust.load_debug_spots_dir(session_dir)
@@ -271,8 +279,9 @@ class DustDebugUI(DebugUIBase):
         transforms = detect_dust.parse_transform_params(
             os.path.join(session_dir, "transform_params.txt"))
         results = []
-        changed = []          # import-GT: stems whose committed set differs from import
+        changed = []          # import-GT: stems Lua must (re)write (needs_apply)
         baseline = getattr(self, "_import_baseline", None) or {}
+        unretouched = getattr(self, "_import_unretouched", None) or set()
         for img_dict in self.images:
             stem = img_dict["stem"]
             w, h = img_dict.get("width"), img_dict.get("height")
@@ -289,7 +298,8 @@ class DustDebugUI(DebugUIBase):
             if self.import_gt:
                 import import_retouch
                 min_dim = min(w or 0, h or 0)
-                if import_retouch.spots_differ(baseline.get(stem), spots, min_dim):
+                if import_retouch.needs_apply(baseline.get(stem), spots, min_dim,
+                                              stem not in unretouched):
                     changed.append(stem)
         results.sort(key=lambda r: r[0])
         path = detect_dust.write_dust_results(results, session_dir)
@@ -300,7 +310,8 @@ class DustDebugUI(DebugUIBase):
             with open(os.path.join(session_dir, "import_changed.txt"), "w") as f:
                 for stem in sorted(changed):
                     f.write(stem + "\n")
-            print(f"Import-GT: {len(changed)} frame(s) changed vs imported retouch")
+            print(f"Import-GT: {len(changed)} frame(s) to write into darktable "
+                  f"(edited, or new to darktable)")
 
     # _on_close is inherited from the base: it pops the close dialog (when
     # CLOSE_DIALOG) and calls write_apply_results() only if the user chose apply.
@@ -703,9 +714,10 @@ class DustDebugUI(DebugUIBase):
                     self._load_existing_annotations_for(img)
                     if getattr(self, "import_gt", False):
                         # Snapshot the INITIAL committed set (detection + seeded
-                        # imports, no user edits yet) so on close we re-apply ONLY
-                        # frames the user actually changed — a no-op close leaves
-                        # the frame's existing retouch untouched.
+                        # imports, no user edits yet) so on close a frame that
+                        # already carries retouch is re-applied only if the user
+                        # changed it (a frame with none is always written —
+                        # import_retouch.needs_apply).
                         try:
                             self._import_baseline[img["stem"]] = \
                                 self._final_spots_for_apply(img)

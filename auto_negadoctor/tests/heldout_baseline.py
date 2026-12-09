@@ -32,6 +32,14 @@ live score stays the baseline (`stale_reason`, reported with ‡). Older records
 carry no digest: the models adopted 2026-12-05 got one backfilled into their
 model.json (`heldout_gt_digests`: their ground truth was unchanged since their
 training sessions); any other record without one is trusted, as before.
+
+The direct inversion's digest hashes the PICTURE it trains on (2026-12-09,
+"2:…"): each frame's GT params as the trainer renders them, whether it has a
+`shown` record, and the crop it is scored over — not the explicit edits + the
+stored settings they combine with, which change when a session moves onto
+another preset with the picture unchanged (the approved values become overrides).
+A record made with the older formula (no "2:") is compared with the same
+ground truth's digest by that formula (`.legacy` of the digest).
 """
 
 import hashlib
@@ -87,14 +95,45 @@ GT_PARTS = {"crop_nn": ("crops",), "nn_direct": ("look", "base", "crops"),
             "film_base_nn": ("film_base",)}
 
 
+class Digest(str):
+    """A ground-truth digest; `legacy` = the same ground truth's digest by the
+    formula an older record was made with (None: the formula never changed)."""
+    legacy = None
+
+
+def _sha(part):
+    return hashlib.sha256(json.dumps(part, sort_keys=True, default=str)
+                          .encode()).hexdigest()[:16]
+
+
+def _picture_part(fixtures):
+    """What the direct inversion trains + scores on (nn_direct_dataset): each
+    look frame's GT params (a frame without stored settings: its explicit
+    edits — the live model stands in for the rest there), whether it has a
+    `shown` record (a B&W GT without one is re-neutralized), and the crops."""
+    import run_quality_tests as rqt
+    gt, base = rqt._load_ground_truth(fixtures), rqt._load_gt_base(fixtures)
+    pic = {}
+    for s, g in gt.items():
+        if base.get(s) is not None:
+            p = rqt.gt_params_for_frame(None, g, base[s])
+        else:
+            p = {"edits": {k: v for k, v in g.items() if k != "session"}}
+        pic[s] = {"params": p, "shown": bool(g.get("shown"))}
+    return {"crops": rqt._load_gt_crops(fixtures), "picture": pic}
+
+
 def gt_digest(fixtures, key):
     """Digest of what trainer `key` reads from one roll's ground truth (its
     annotation files `fixtures`)."""
     import convert_legacy_gt as clg
     fp = clg.fingerprint(fixtures)
-    part = {k: fp.get(k) for k in GT_PARTS[key]}
-    return hashlib.sha256(json.dumps(part, sort_keys=True, default=str)
-                          .encode()).hexdigest()[:16]
+    v1 = _sha({k: fp.get(k) for k in GT_PARTS[key]})
+    if key != "nn_direct":
+        return v1
+    d = Digest("2:" + _sha(_picture_part(fixtures)))
+    d.legacy = v1
+    return d
 
 
 def gt_digests(rolls, key):
@@ -114,7 +153,11 @@ def stale_reason(record, roll, now, model=None):
     meta = getattr(model, "meta", None) or {}
     then = (record or {}).get("gt_digest") or \
         (meta.get("heldout_gt_digests") or {}).get(roll)
-    if not then or then == now:
+    if not then:
+        return None
+    if not str(then).startswith("2:") and getattr(now, "legacy", None):
+        now = now.legacy            # a record made with the older formula
+    if then == now:
         return None
     return (f"its ground truth changed since that session (digest {then} -> "
             f"{now})")

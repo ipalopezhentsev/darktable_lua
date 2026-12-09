@@ -424,7 +424,8 @@ ordinary session folders here. The chain records one of its own,
 configs), results.json, report.md (one row per step: config, base, sessions,
 verdict, action), chain.log; plus a row in `INDEX_retrain_chain.md`. Parameters
 (`fit`): method run / plan, base_preset ("" = darktable's active preset), tag,
-start_at / stop_after, activate (0/1), `<step>_config`. (`chains/` holds the
+start_at / stop_after, activate (0/1), adopt_all (0/1: adopt every retrained step
+even when its verdict loses, marked so in the report), `<step>_config`. (`chains/` holds the
 summary of one earlier run, from before the chain recorded sessions.) Walkthrough:
 [`../../docs/adding_a_gt_roll.md`](../../docs/adding_a_gt_roll.md).
 

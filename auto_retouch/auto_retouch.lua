@@ -24,6 +24,9 @@ local script_dir = debug.getinfo(1).source:match("@?(.*[/\\])")
 -- helpers shared by all three auto_* plugins.
 package.path = package.path .. ";" .. script_dir .. "../common/?.lua"
 local dtu = require("dt_utils")
+-- common/dt_flip.lua = the flip (orientation) module's entries in an XMP,
+-- shared with auto_negadoctor (which also writes them)
+local dtflip = require("dt_flip")
 
 -- Set up logging
 --NOTE in event handlers it won't apply and needs to be set up again!
@@ -207,24 +210,15 @@ local function find_last_enabled_params(xmp_content, history_end, operation)
   return best_params
 end
 
-local function parse_flip_param(xmp_content, history_end)
-  local params_hex = find_last_enabled_params(xmp_content, history_end, "flip")
-  if not params_hex or #params_hex < 8 then
-    return 0
-  end
-
-  -- Decode params: 4-byte LE int32
-  local flip_val = string.unpack("<i4",
-    string.char(tonumber(params_hex:sub(1, 2), 16)) ..
-    string.char(tonumber(params_hex:sub(3, 4), 16)) ..
-    string.char(tonumber(params_hex:sub(5, 6), 16)) ..
-    string.char(tonumber(params_hex:sub(7, 8), 16)))
-
-  -- Auto (-1) treated as 0 for now
-  if flip_val < 0 then
-    return 0
-  end
-  return flip_val
+-- The orientation code darktable shows (0..7), or -1 = "autodetect" (the raw's
+-- EXIF orientation — darktable's default, also when the XMP has no flip entry);
+-- detect_dust.parse_transform_params resolves -1 from the raw (source_paths.txt).
+-- darktable's rule: the LATEST flip entry below history_end is the module's
+-- state, a disabled one = no orientation (dt_flip.state). (Until 2026-12-09
+-- this took the last ENABLED entry up to AND INCLUDING history_end, and wrote
+-- -1 as 0.)
+local function parse_flip_param(xmp_content)
+  return dtflip.state(xmp_content).now
 end
 
 -- Extract the ashift gz16 base64 blob from XMP content.
@@ -827,7 +821,7 @@ write_frame_manifests = function(filename_to_image, export_dir)
           local xmp = xf:read("*all")
           xf:close()
           local history_end = tonumber(xmp:match('darktable:history_end="(%d+)"')) or 999
-          flip_val = parse_flip_param(xmp, history_end)
+          flip_val = parse_flip_param(xmp)
           cl, ct, cr, cb = parse_crop_params(xmp, history_end)
           ashift_b64 = parse_ashift_params(xmp, history_end)
           dlog.msg(dlog.info, "export_frames",
@@ -1288,9 +1282,11 @@ local function export_import_and_edit()
         cf:close()
       end
 
-      -- 7. Apply ONLY the changed frames: disable prior dust instances (keep
+      -- 7. Apply ONLY the frames listed in import_changed.txt — those the user
+      --    edited, plus those darktable had no film-dust retouch on yet
+      --    (import_retouch.needs_apply): disable prior dust instances (keep
       --    sensor) and add the final set as a new instance; remove all dust if
-      --    the final set is empty. Unchanged frames are left exactly as they were.
+      --    the final set is empty. Other frames are left exactly as they were.
       local stats = { applied = 0, removed = 0, unchanged = 0, failed = 0, not_selected = 0 }
       for filename, dust_data in pairs(dust_results) do
         local original_image = filename_to_image_sel[filename]
@@ -1324,9 +1320,11 @@ local function export_import_and_edit()
         end
       end
 
-      dt.print(string.format(
+      local summary = string.format(
         _("Edit complete: %d applied, %d emptied, %d unchanged, %d failed, %d not selected"),
-        stats.applied, stats.removed, stats.unchanged, stats.failed, stats.not_selected))
+        stats.applied, stats.removed, stats.unchanged, stats.failed, stats.not_selected)
+      dt.print(summary)
+      dlog.msg(dlog.info, "export_import_and_edit", summary)
     end
   end
 
@@ -1418,6 +1416,130 @@ local function edit_sensor_dust()
 end
 
 -- ===================================================================
+-- Remove our retouch (film dust + sensor dust)
+-- ===================================================================
+
+-- Take auto_retouch's own retouch instances — the ones labelled "film dust" and
+-- "sensor dust" — out of the selected frames' history, for a clean re-run.
+-- Retouch the user drew by hand (any other label) stays. The XMP surgery is
+-- remove_retouch.py: telling which mask forms belong to our instances needs the
+-- compressed params decoded, which Lua can't do. It renumbers the history, moves
+-- the forms' snapshots with it and drops our forms; each changed XMP is backed
+-- up into a temp folder first. Then darktable reloads the changed sidecars.
+local function remove_auto_retouch_selected()
+  dlog.log_level(dlog.info)
+
+  local images = dt.gui.selection()
+  if #images == 0 then
+    dt.print(_("No images selected"))
+    return
+  end
+
+  local labels = { _("film dust"), _("sensor dust") }
+  local temp_dir = os.getenv("TEMP") or os.getenv("TMP") or "/tmp"
+  local work_dir = temp_dir .. "/darktable_autoretouch_remove_" .. os.time()
+  if not df.mkdir(work_dir) then
+    dt.print(_("Failed to create temp directory: " .. work_dir))
+    return
+  end
+
+  -- Frames are keyed by their selection index (stems may repeat across rolls).
+  local manifest = work_dir .. "/remove_manifest.txt"
+  local mf = io.open(manifest, "w")
+  if not mf then
+    dt.print(_("Could not write the remove manifest: " .. manifest))
+    return
+  end
+  for i, label in ipairs(labels) do
+    mf:write("LABEL|" .. label .. "\n")
+  end
+  local no_sidecar = 0
+  for i, image in ipairs(images) do
+    if image.sidecar then
+      mf:write(i .. "|" .. image.sidecar .. "\n")
+    else
+      no_sidecar = no_sidecar + 1
+    end
+  end
+  mf:close()
+
+  local script = script_dir .. "remove_retouch.py"
+  local command = string.format('%s -u "%s" "%s" --backup-dir "%s"',
+    dtu.python_command(script_dir), script, manifest, work_dir .. "/backup")
+  dlog.msg(dlog.info, "remove_auto_retouch_selected", "COMMAND: " .. command)
+  local pipe = io.popen(dtu.shell_command(command .. " 2>&1"))
+  if not pipe then
+    dt.print(_("Failed to launch remove_retouch.py"))
+    return
+  end
+
+  local stats = { removed = 0, none = 0, failed = 0, entries = 0, forms = 0 }
+  local per_label = {}
+  for i = 1, #labels do per_label[i] = 0 end
+  local reload, other = {}, {}
+  for line in pipe:lines() do
+    local key, entries, forms, counts =
+      line:match("^REMOVED|(%d+)|entries=(%d+)|forms=(%d+)|by_label=([%d,]*)")
+    if key then
+      stats.removed = stats.removed + 1
+      stats.entries = stats.entries + tonumber(entries)
+      stats.forms = stats.forms + tonumber(forms)
+      local j = 0
+      for n in counts:gmatch("%d+") do
+        j = j + 1
+        per_label[j] = (per_label[j] or 0) + tonumber(n)
+      end
+      reload[#reload + 1] = tonumber(key)
+    elseif line:match("^NONE|") then
+      stats.none = stats.none + 1
+    else
+      local ekey, msg = line:match("^ERR|([^|]*)|(.*)$")
+      if ekey then
+        stats.failed = stats.failed + 1
+        local image = images[tonumber(ekey) or 0]
+        dt.print(string.format(_("  *** FAILED to remove retouch from %s: %s ***"),
+          image and image.filename or ekey, msg))
+        dlog.msg(dlog.error, "remove_auto_retouch_selected",
+          (image and image.filename or ekey) .. ": " .. msg)
+      elseif line ~= "" then
+        other[#other + 1] = line
+      end
+    end
+  end
+  pipe:close()
+
+  if stats.removed + stats.none + stats.failed == 0 then
+    -- Python never reported a frame: it didn't start, or crashed
+    dlog.msg(dlog.error, "remove_auto_retouch_selected",
+      "remove_retouch.py produced no results:\n" .. table.concat(other, "\n"))
+    local log = io.open(work_dir .. "/remove.log", "w")
+    if log then
+      log:write("COMMAND: " .. command .. "\n" .. table.concat(other, "\n") .. "\n")
+      log:close()
+    end
+    dtu.append_launch_diagnostics(work_dir .. "/remove.log", script_dir)
+    dt.print(string.format(_("Remove failed: remove_retouch.py did not run (see %s)"),
+      work_dir .. "/remove.log"))
+    return
+  end
+
+  for i, idx in ipairs(reload) do
+    local image = images[idx]
+    image:apply_sidecar(image.sidecar)
+    dlog.msg(dlog.info, "remove_auto_retouch_selected",
+      "Removed our retouch from " .. image.filename)
+  end
+
+  local summary = string.format(
+    _("Remove retouch: %d frame(s) cleaned (%d film dust, %d sensor dust instance(s); %d history entries, %d mask rows), %d had none, %d failed%s"),
+    stats.removed, per_label[1] or 0, per_label[2] or 0, stats.entries, stats.forms,
+    stats.none + no_sidecar, stats.failed,
+    stats.removed > 0 and string.format(_(" - originals backed up in %s"), work_dir .. "/backup") or "")
+  dt.print(summary)
+  dlog.msg(dlog.info, "remove_auto_retouch_selected", summary)
+end
+
+-- ===================================================================
 -- Plugin registration
 -- ===================================================================
 
@@ -1449,10 +1571,12 @@ local function destroy()
     dt.gui.libs.image.destroy_action("AutoRetouch")
     dt.gui.libs.image.destroy_action("AutoRetouch_SensorDust")
     dt.gui.libs.image.destroy_action("AutoRetouch_Apply_From_Folder")
+    dt.gui.libs.image.destroy_action("AutoRetouch_Remove")
     -- pcall: darktable throws if the event is already gone (e.g. double-destroy on reload)
     pcall(dt.destroy_event, "AutoRetouch", "shortcut")
     pcall(dt.destroy_event, "AutoRetouch_SensorDust", "shortcut")
     pcall(dt.destroy_event, "AutoRetouch_Apply_From_Folder", "shortcut")
+    pcall(dt.destroy_event, "AutoRetouch_Remove", "shortcut")
 end
 
 -- ============ Film dust ============
@@ -1511,6 +1635,24 @@ dt.register_event(
     "shortcut",
     function(event, shortcut) edit_sensor_dust() end,
     "AutoRetouch_SensorDust"
+)
+
+-- ============ Remove ============
+
+-- Strip our retouch instances (film dust + sensor dust) from history, for a
+-- clean re-run; hand-drawn retouch stays.
+dt.gui.libs.image.register_action(
+    "AutoRetouch_Remove",
+    _("Remove auto retouch (film dust + sensor dust) from history"),
+    function() remove_auto_retouch_selected() end,
+    _("Strip the retouch instances auto retouch added (labelled 'film dust' and 'sensor dust') from the selected images' history, with their masks; retouch you drew yourself stays. The original sidecars are backed up to a temp folder")
+)
+
+dt.register_event(
+    "AutoRetouch_Remove",
+    "shortcut",
+    function(event, shortcut) remove_auto_retouch_selected() end,
+    "AutoRetouch_Remove"
 )
 
 -- Calibration manager (configs / run queue / results + review), non-blocking.

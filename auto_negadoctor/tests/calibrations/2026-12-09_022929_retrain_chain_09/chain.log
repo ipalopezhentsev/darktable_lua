@@ -1,0 +1,425 @@
+
+######################################################################
+# STEP 3/5  NN crop   (config crop_nn_cv_nn_base, base preset chain_08Dec2026b_2_film_base)
+######################################################################
+$ C:\Users\ilyap\AppData\Local\darktable\lua\ilya\auto_negadoctor\tests\run_calibration.py --config C:\Users\ilyap\AppData\Local\darktable\lua\ilya\auto_negadoctor\tests\calibrations\configs\crop_nn_cv_nn_base.json --base-preset chain_08Dec2026b_2_film_base --comment Chain 08Dec2026b resumed after the user adopted the film base retrain nn_base_08Dec2026b (session 2026-12-08_203415_film_base_nn_07) despite its lost verdict: 7/8 rolls closer, median 0.0080 -> 0.0022 D, 2510-11-1 0.0206 -> 0.0281 D — retrain chain 08Dec2026b, step 3 (crop) on chain_08Dec2026b_2_film_base
+======================================================================
+CALIBRATION  kind=crop_nn  method=train + cross-validation  rolls=12 (1905-1, 2209-3, 2305-1, 2306-07-1, 2308-10-1, 2404-06-1, 2406-07-1, 2410-1, 2506-1, 2510-11-1, 2511-12-1, 2512-2601-1)
+  metric: crop objective of the NN crop vs your hand-drawn crop: over-trim + W*under-trim (frame-area fractions; the crop kind's soft containment), vs the base preset's own crop (its model); with cross-validation every frame is scored by a model that never saw its roll
+======================================================================
+[crop-data] roll 1905-1: 37 hand-cropped frame(s); running vignette + film base under chain_08Dec2026b_2_film_base…
+Vignette estimate: strength=0.100 radius=0.000 steepness=0.925 (corner falloff 15.6%, fit residual 0.0302) — darktable lens module manual vignette values
+Film type: black & white ({'median_rg': -0.004, 'threshold': 0.15, 'bw': True})
+Global film base (NN model nn_base_08Dec2026b, B&W): Dslr0099 rect=[300, 120, 45, 120] rgb=['0.5927', '0.5906', '0.6339'] factor=2.0661
+[crop-data] roll 1905-1: 37 frame(s) in 33.4s
+[crop-data] roll 2209-3: 37 hand-cropped frame(s); running vignette + film base under chain_08Dec2026b_2_film_base…
+Vignette estimate: strength=1.000 radius=0.300 steepness=0.925 (corner falloff 64.9%, fit residual 0.0308) — darktable lens module manual vignette values
+Film type: black & white ({'median_rg': 0.0126, 'threshold': 0.15, 'bw': True})
+Global film base (NN model nn_base_08Dec2026b, B&W): 2209-3-0007 rect=[504, 1194, 52, 30] rgb=['0.3093', '0.3053', '0.3440'] factor=0.0078125
+[crop-data] roll 2209-3: 37 frame(s) in 31.9s
+[crop-data] roll 2305-1: 39 hand-cropped frame(s); running vignette + film base under chain_08Dec2026b_2_film_base…
+Vignette estimate: strength=0.675 radius=0.125 steepness=0.850 (corner falloff 53.4%, fit residual 0.012) — darktable lens module manual vignette values
+Film type: colour ({'median_rg': 0.3098, 'threshold': 0.15, 'bw': False})
+Global film base (NN model nn_base_08Dec2026b): DSC_0001 rect=[1096, 464, 52, 554] rgb=['0.3380', '0.1879', '0.1396'] factor=0.012755
+[crop-data] roll 2305-1: 39 frame(s) in 38.8s
+[crop-data] roll 2306-07-1: 34 hand-cropped frame(s); running vignette + film base under chain_08Dec2026b_2_film_base…
+Vignette estimate: strength=0.475 radius=0.050 steepness=0.975 (corner falloff 48.1%, fit residual 0.0202) — darktable lens module manual vignette values
+Film type: black & white ({'median_rg': 0.0159, 'threshold': 0.15, 'bw': True})
+Global film base (NN model nn_base_08Dec2026b, B&W): DSC_0004 rect=[1471, 767, 127, 75] rgb=['0.3649', '0.3501', '0.4288'] factor=0.012755
+[crop-data] roll 2306-07-1: 34 frame(s) in 38.5s
+[crop-data] roll 2308-10-1: 38 hand-cropped frame(s); running vignette + film base under chain_08Dec2026b_2_film_base…
+Vignette estimate: strength=0.950 radius=0.175 steepness=0.725 (corner falloff 57.9%, fit residual 0.0067) — darktable lens module manual vignette values
+Film type: black & white ({'median_rg': 0.0159, 'threshold': 0.15, 'bw': True})
+Global film base (NN model nn_base_08Dec2026b, B&W): DSC_0018 rect=[480, 729, 262, 30] rgb=['0.4096', '0.3944', '0.4750'] factor=0.012755
+[crop-data] roll 2308-10-1: 38 frame(s) in 42.2s
+[crop-data] roll 2404-06-1: 37 hand-cropped frame(s); running vignette + film base under chain_08Dec2026b_2_film_base…
+Vignette estimate: strength=0.725 radius=0.150 steepness=0.900 (corner falloff 56.6%, fit residual 0.0099) — darktable lens module manual vignette values
+Film type: colour ({'median_rg': 0.2825, 'threshold': 0.15, 'bw': False})
+Global film base (NN model nn_base_08Dec2026b): DSC_0001 rect=[1224, 307, 75, 752] rgb=['0.6873', '0.3880', '0.2250'] factor=0.02551
+[crop-data] roll 2404-06-1: 37 frame(s) in 41.8s
+[crop-data] roll 2406-07-1: 37 hand-cropped frame(s); running vignette + film base under chain_08Dec2026b_2_film_base…
+Vignette estimate: strength=0.650 radius=0.125 steepness=0.900 (corner falloff 53.9%, fit residual 0.0079) — darktable lens module manual vignette values
+Film type: colour ({'median_rg': 0.2992, 'threshold': 0.15, 'bw': False})
+Global film base (NN model nn_base_08Dec2026b): DSC_0001 rect=[1141, 285, 60, 774] rgb=['0.7258', '0.3987', '0.2404'] factor=0.02551
+[crop-data] roll 2406-07-1: 37 frame(s) in 41.9s
+[crop-data] roll 2410-1: 39 hand-cropped frame(s); running vignette + film base under chain_08Dec2026b_2_film_base…
+Vignette estimate: strength=0.700 radius=0.125 steepness=0.925 (corner falloff 56.4%, fit residual 0.0124) — darktable lens module manual vignette values
+Film type: colour ({'median_rg': 0.2998, 'threshold': 0.15, 'bw': False})
+Global film base (NN model nn_base_08Dec2026b): DSC_0001 rect=[1141, 225, 37, 737] rgb=['1.3910', '0.7895', '0.4632'] factor=0.05102
+[crop-data] roll 2410-1: 39 frame(s) in 40.8s
+[crop-data] roll 2506-1: 38 hand-cropped frame(s); running vignette + film base under chain_08Dec2026b_2_film_base…
+Vignette estimate: strength=0.825 radius=0.125 steepness=0.850 (corner falloff 58.4%, fit residual 0.0428) — darktable lens module manual vignette values
+Film type: colour ({'median_rg': 0.2894, 'threshold': 0.15, 'bw': False})
+Global film base (NN model nn_base_08Dec2026b): DSC_0002 rect=[789, 187, 67, 842] rgb=['1.3550', '0.7708', '0.4096'] factor=0.013223
+[crop-data] roll 2506-1: 38 frame(s) in 41.2s
+[crop-data] roll 2510-11-1: 38 hand-cropped frame(s); running vignette + film base under chain_08Dec2026b_2_film_base…
+Vignette estimate: strength=0.950 radius=0.125 steepness=0.550 (corner falloff 51.1%, fit residual 0.0054) — darktable lens module manual vignette values
+Film type: colour ({'median_rg': 0.2719, 'threshold': 0.15, 'bw': False})
+Global film base (NN model nn_base_08Dec2026b): DSC_0039 rect=[1578, 834, 120, 157] rgb=['0.5747', '0.3163', '0.1827'] factor=0.0066116
+[crop-data] roll 2510-11-1: 38 frame(s) in 44.2s
+[crop-data] roll 2511-12-1: 37 hand-cropped frame(s); running vignette + film base under chain_08Dec2026b_2_film_base…
+Vignette estimate: strength=0.450 radius=0.125 steepness=1.000 (corner falloff 47.4%, fit residual 0.0076) — darktable lens module manual vignette values
+Film type: colour ({'median_rg': 0.2794, 'threshold': 0.15, 'bw': False})
+Global film base (NN model nn_base_08Dec2026b): DSC_0002 rect=[187, 449, 737, 464] rgb=['0.6793', '0.3795', '0.2095'] factor=0.007716
+[crop-data] roll 2511-12-1: 37 frame(s) in 44.7s
+[crop-data] roll 2512-2601-1: 37 hand-cropped frame(s); running vignette + film base under chain_08Dec2026b_2_film_base…
+Vignette estimate: strength=0.925 radius=0.100 steepness=0.575 (corner falloff 51.5%, fit residual 0.0085) — darktable lens module manual vignette values
+Film type: colour ({'median_rg': 0.3475, 'threshold': 0.15, 'bw': False})
+Global film base (NN model nn_base_08Dec2026b): DSC_0001 rect=[977, 172, 60, 849] rgb=['0.7355', '0.3480', '0.2185'] factor=0.007716
+[crop-data] roll 2512-2601-1: 37 frame(s) in 46.8s
+[crop-nn] roll 1905-1: B&W — not used (a colour model is never run on B&W; train with mono=1 to include it)
+[crop-nn] roll 2209-3: B&W — not used (a colour model is never run on B&W; train with mono=1 to include it)
+[crop-nn] roll 2306-07-1: B&W — not used (a colour model is never run on B&W; train with mono=1 to include it)
+[crop-nn] roll 2308-10-1: B&W — not used (a colour model is never run on B&W; train with mono=1 to include it)
+[crop-nn] 302 hand-cropped frames over 8 roll(s); margin = 0.833-quantile (containment weight 5); device cuda
+[crop-nn] fold 1/8: hold out 2305-1 (39 frames), train on 263
+[crop-nn] fold 1: 5 net(s) on 263 frames (1052 edges x 3 views) in 580.7s
+[crop-nn] fold 1: held-out crop objective 0.2414 (baseline) -> 0.3182 (NN); violations 0 -> 10
+[crop-nn] fold 2/8: hold out 2404-06-1 (37 frames), train on 265
+[crop-nn] fold 2: 5 net(s) on 265 frames (1060 edges x 3 views) in 583.3s
+[crop-nn] fold 2: held-out crop objective 0.3791 (baseline) -> 0.2714 (NN); violations 1 -> 5
+[crop-nn] fold 3/8: hold out 2406-07-1 (37 frames), train on 265
+[crop-nn] fold 3: 5 net(s) on 265 frames (1060 edges x 3 views) in 583.0s
+[crop-nn] fold 3: held-out crop objective 0.3972 (baseline) -> 0.3130 (NN); violations 0 -> 1
+[crop-nn] fold 4/8: hold out 2410-1 (39 frames), train on 263
+[crop-nn] fold 4: 5 net(s) on 263 frames (1052 edges x 3 views) in 592.4s
+[crop-nn] fold 4: held-out crop objective 0.4540 (baseline) -> 0.2595 (NN); violations 0 -> 1
+[crop-nn] fold 5/8: hold out 2506-1 (38 frames), train on 264
+[crop-nn] fold 5: 5 net(s) on 264 frames (1056 edges x 3 views) in 581.7s
+[crop-nn] fold 5: held-out crop objective 0.6965 (baseline) -> 0.2598 (NN); violations 1 -> 3
+[crop-nn] fold 6/8: hold out 2510-11-1 (38 frames), train on 264
+[crop-nn] fold 6: 5 net(s) on 264 frames (1056 edges x 3 views) in 601.9s
+[crop-nn] fold 6: held-out crop objective 0.5030 (baseline) -> 0.2731 (NN); violations 0 -> 0
+[crop-nn] fold 7/8: hold out 2511-12-1 (37 frames), train on 265
+[crop-nn] fold 7: 5 net(s) on 265 frames (1060 edges x 3 views) in 600.8s
+[crop-nn] fold 7: held-out crop objective 0.5727 (baseline) -> 0.2651 (NN); violations 0 -> 0
+[crop-nn] fold 8/8: hold out 2512-2601-1 (37 frames), train on 265
+[crop-nn] fold 8: 5 net(s) on 265 frames (1060 edges x 3 views) in 580.5s
+[crop-nn] fold 8: held-out crop objective 0.5236 (baseline) -> 0.2651 (NN); violations 0 -> 1
+[crop-nn] 2305-1: baseline = the base model's held-out result from 2026-12-05_212353_crop_nn_12 (live in-sample 0.2414)
+[crop-nn] final model: training on ALL 302 frames
+[crop-nn] final: 5 net(s) on 302 frames (1208 edges x 3 views) in 762.9s
+
+Session written: C:\Users\ilyap\AppData\Local\darktable\lua\ilya\auto_negadoctor\tests\calibrations\2026-12-08_224726_crop_nn_17
+  objective 3.8577 (baseline) -> 2.2251 (5998.2s)
+  crop obj 3.8577->2.2251 (out-of-fold (held-out); over 1.9258, under 0.0599, viol 3->21, median edge err 0.35%->0.15%) ADOPT
+[chain] Verdict:ADOPT — NN better on 8/8 held-out rolls (needs 6); total held-out objective 2.2251 vs baseline 3.8577 (-42%).
+[chain] ADOPTED as stage preset nn_crop_08Dec2026b -> preset chain_08Dec2026b_3_crop
+
+######################################################################
+# STEP 4/5  NN crop for B&W rolls (mono)   (config crop_nn_cv_nn_base_mono, base preset chain_08Dec2026b_3_crop)
+######################################################################
+[chain] B&W crop ground truth: 1905-1, 2209-3, 2306-07-1, 2308-10-1
+$ C:\Users\ilyap\AppData\Local\darktable\lua\ilya\auto_negadoctor\tests\run_calibration.py --config C:\Users\ilyap\AppData\Local\darktable\lua\ilya\auto_negadoctor\tests\calibrations\configs\crop_nn_cv_nn_base_mono.json --base-preset chain_08Dec2026b_3_crop --comment Chain 08Dec2026b resumed after the user adopted the film base retrain nn_base_08Dec2026b (session 2026-12-08_203415_film_base_nn_07) despite its lost verdict: 7/8 rolls closer, median 0.0080 -> 0.0022 D, 2510-11-1 0.0206 -> 0.0281 D — retrain chain 08Dec2026b, step 4 (crop_bw) on chain_08Dec2026b_3_crop
+======================================================================
+CALIBRATION  kind=crop_nn  method=train + cross-validation  rolls=12 (1905-1, 2209-3, 2305-1, 2306-07-1, 2308-10-1, 2404-06-1, 2406-07-1, 2410-1, 2506-1, 2510-11-1, 2511-12-1, 2512-2601-1)
+  metric: crop objective of the NN crop vs your hand-drawn crop: over-trim + W*under-trim (frame-area fractions; the crop kind's soft containment), vs the base preset's own crop (its model); with cross-validation every frame is scored by a model that never saw its roll
+======================================================================
+[crop-data] roll 1905-1: 37 hand-cropped frame(s); running vignette + film base under chain_08Dec2026b_3_crop…
+Vignette estimate: strength=0.100 radius=0.000 steepness=0.925 (corner falloff 15.6%, fit residual 0.0302) — darktable lens module manual vignette values
+Film type: black & white ({'median_rg': -0.004, 'threshold': 0.15, 'bw': True})
+Global film base (NN model nn_base_08Dec2026b, B&W): Dslr0099 rect=[300, 120, 45, 120] rgb=['0.5927', '0.5906', '0.6339'] factor=2.0661
+[crop-data] roll 1905-1: 37 frame(s) in 51.5s
+[crop-data] roll 2209-3: 37 hand-cropped frame(s); running vignette + film base under chain_08Dec2026b_3_crop…
+Vignette estimate: strength=1.000 radius=0.300 steepness=0.925 (corner falloff 64.9%, fit residual 0.0308) — darktable lens module manual vignette values
+Film type: black & white ({'median_rg': 0.0126, 'threshold': 0.15, 'bw': True})
+Global film base (NN model nn_base_08Dec2026b, B&W): 2209-3-0007 rect=[504, 1194, 52, 30] rgb=['0.3093', '0.3053', '0.3440'] factor=0.0078125
+[crop-data] roll 2209-3: 37 frame(s) in 45.6s
+[crop-data] roll 2305-1: 39 hand-cropped frame(s); running vignette + film base under chain_08Dec2026b_3_crop…
+Vignette estimate: strength=0.675 radius=0.125 steepness=0.850 (corner falloff 53.4%, fit residual 0.012) — darktable lens module manual vignette values
+Film type: colour ({'median_rg': 0.3098, 'threshold': 0.15, 'bw': False})
+Global film base (NN model nn_base_08Dec2026b): DSC_0001 rect=[1096, 464, 52, 554] rgb=['0.3380', '0.1879', '0.1396'] factor=0.012755
+[crop-data] roll 2305-1: 39 frame(s) in 39.4s
+[crop-data] roll 2306-07-1: 34 hand-cropped frame(s); running vignette + film base under chain_08Dec2026b_3_crop…
+Vignette estimate: strength=0.475 radius=0.050 steepness=0.975 (corner falloff 48.1%, fit residual 0.0202) — darktable lens module manual vignette values
+Film type: black & white ({'median_rg': 0.0159, 'threshold': 0.15, 'bw': True})
+Global film base (NN model nn_base_08Dec2026b, B&W): DSC_0004 rect=[1471, 767, 127, 75] rgb=['0.3649', '0.3501', '0.4288'] factor=0.012755
+[crop-data] roll 2306-07-1: 34 frame(s) in 42.0s
+[crop-data] roll 2308-10-1: 38 hand-cropped frame(s); running vignette + film base under chain_08Dec2026b_3_crop…
+Vignette estimate: strength=0.950 radius=0.175 steepness=0.725 (corner falloff 57.9%, fit residual 0.0067) — darktable lens module manual vignette values
+Film type: black & white ({'median_rg': 0.0159, 'threshold': 0.15, 'bw': True})
+Global film base (NN model nn_base_08Dec2026b, B&W): DSC_0018 rect=[480, 729, 262, 30] rgb=['0.4096', '0.3944', '0.4750'] factor=0.012755
+[crop-data] roll 2308-10-1: 38 frame(s) in 36.3s
+[crop-data] roll 2404-06-1: 37 hand-cropped frame(s); running vignette + film base under chain_08Dec2026b_3_crop…
+Vignette estimate: strength=0.725 radius=0.150 steepness=0.900 (corner falloff 56.6%, fit residual 0.0099) — darktable lens module manual vignette values
+Film type: colour ({'median_rg': 0.2825, 'threshold': 0.15, 'bw': False})
+Global film base (NN model nn_base_08Dec2026b): DSC_0001 rect=[1224, 307, 75, 752] rgb=['0.6873', '0.3880', '0.2250'] factor=0.02551
+[crop-data] roll 2404-06-1: 37 frame(s) in 36.1s
+[crop-data] roll 2406-07-1: 37 hand-cropped frame(s); running vignette + film base under chain_08Dec2026b_3_crop…
+Vignette estimate: strength=0.650 radius=0.125 steepness=0.900 (corner falloff 53.9%, fit residual 0.0079) — darktable lens module manual vignette values
+Film type: colour ({'median_rg': 0.2992, 'threshold': 0.15, 'bw': False})
+Global film base (NN model nn_base_08Dec2026b): DSC_0001 rect=[1141, 285, 60, 774] rgb=['0.7258', '0.3987', '0.2404'] factor=0.02551
+[crop-data] roll 2406-07-1: 37 frame(s) in 37.3s
+[crop-data] roll 2410-1: 39 hand-cropped frame(s); running vignette + film base under chain_08Dec2026b_3_crop…
+Vignette estimate: strength=0.700 radius=0.125 steepness=0.925 (corner falloff 56.4%, fit residual 0.0124) — darktable lens module manual vignette values
+Film type: colour ({'median_rg': 0.2998, 'threshold': 0.15, 'bw': False})
+Global film base (NN model nn_base_08Dec2026b): DSC_0001 rect=[1141, 225, 37, 737] rgb=['1.3910', '0.7895', '0.4632'] factor=0.05102
+[crop-data] roll 2410-1: 39 frame(s) in 40.4s
+[crop-data] roll 2506-1: 38 hand-cropped frame(s); running vignette + film base under chain_08Dec2026b_3_crop…
+Vignette estimate: strength=0.825 radius=0.125 steepness=0.850 (corner falloff 58.4%, fit residual 0.0428) — darktable lens module manual vignette values
+Film type: colour ({'median_rg': 0.2894, 'threshold': 0.15, 'bw': False})
+Global film base (NN model nn_base_08Dec2026b): DSC_0002 rect=[789, 187, 67, 842] rgb=['1.3550', '0.7708', '0.4096'] factor=0.013223
+[crop-data] roll 2506-1: 38 frame(s) in 40.7s
+[crop-data] roll 2510-11-1: 38 hand-cropped frame(s); running vignette + film base under chain_08Dec2026b_3_crop…
+Vignette estimate: strength=0.950 radius=0.125 steepness=0.550 (corner falloff 51.1%, fit residual 0.0054) — darktable lens module manual vignette values
+Film type: colour ({'median_rg': 0.2719, 'threshold': 0.15, 'bw': False})
+Global film base (NN model nn_base_08Dec2026b): DSC_0039 rect=[1578, 834, 120, 157] rgb=['0.5747', '0.3163', '0.1827'] factor=0.0066116
+[crop-data] roll 2510-11-1: 38 frame(s) in 42.8s
+[crop-data] roll 2511-12-1: 37 hand-cropped frame(s); running vignette + film base under chain_08Dec2026b_3_crop…
+Vignette estimate: strength=0.450 radius=0.125 steepness=1.000 (corner falloff 47.4%, fit residual 0.0076) — darktable lens module manual vignette values
+Film type: colour ({'median_rg': 0.2794, 'threshold': 0.15, 'bw': False})
+Global film base (NN model nn_base_08Dec2026b): DSC_0002 rect=[187, 449, 737, 464] rgb=['0.6793', '0.3795', '0.2095'] factor=0.007716
+[crop-data] roll 2511-12-1: 37 frame(s) in 43.8s
+[crop-data] roll 2512-2601-1: 37 hand-cropped frame(s); running vignette + film base under chain_08Dec2026b_3_crop…
+Vignette estimate: strength=0.925 radius=0.100 steepness=0.575 (corner falloff 51.5%, fit residual 0.0085) — darktable lens module manual vignette values
+Film type: colour ({'median_rg': 0.3475, 'threshold': 0.15, 'bw': False})
+Global film base (NN model nn_base_08Dec2026b): DSC_0001 rect=[977, 172, 60, 849] rgb=['0.7355', '0.3480', '0.2185'] factor=0.007716
+[crop-data] roll 2512-2601-1: 37 frame(s) in 50.6s
+[crop-nn] 448 hand-cropped frames over 12 roll(s); margin = 0.833-quantile (containment weight 5); device cuda
+[crop-nn] fold 1/12: hold out 1905-1 (37 frames), train on 411
+[crop-nn] fold 1: 5 net(s) on 411 frames (1644 edges x 3 views) in 929.6s
+[crop-nn] fold 1: held-out crop objective 0.2781 (baseline) -> 1.4994 (NN); violations 0 -> 3
+[crop-nn] fold 2/12: hold out 2209-3 (37 frames), train on 411
+[crop-nn] fold 2: 5 net(s) on 411 frames (1644 edges x 3 views) in 907.8s
+[crop-nn] fold 2: held-out crop objective 0.3175 (baseline) -> 1.5689 (NN); violations 6 -> 33
+[crop-nn] fold 3/12: hold out 2305-1 (39 frames), train on 409
+[crop-nn] fold 3: 5 net(s) on 409 frames (1636 edges x 3 views) in 888.9s
+[crop-nn] fold 3: held-out crop objective 0.2445 (baseline) -> 0.3203 (NN); violations 0 -> 11
+[crop-nn] fold 4/12: hold out 2306-07-1 (34 frames), train on 414
+[crop-nn] fold 4: 5 net(s) on 414 frames (1656 edges x 3 views) in 961.6s
+[crop-nn] fold 4: held-out crop objective 0.2177 (baseline) -> 0.4839 (NN); violations 0 -> 15
+[crop-nn] fold 5/12: hold out 2308-10-1 (38 frames), train on 410
+[crop-nn] fold 5: 5 net(s) on 410 frames (1640 edges x 3 views) in 982.0s
+[crop-nn] fold 5: held-out crop objective 0.2464 (baseline) -> 0.4855 (NN); violations 0 -> 9
+[crop-nn] fold 6/12: hold out 2404-06-1 (37 frames), train on 411
+[crop-nn] fold 6: 5 net(s) on 411 frames (1644 edges x 3 views) in 999.8s
+[crop-nn] fold 6: held-out crop objective 0.2232 (baseline) -> 0.2908 (NN); violations 0 -> 4
+[crop-nn] fold 7/12: hold out 2406-07-1 (37 frames), train on 411
+[crop-nn] fold 7: 5 net(s) on 411 frames (1644 edges x 3 views) in 896.1s
+[crop-nn] fold 7: held-out crop objective 0.2313 (baseline) -> 0.3572 (NN); violations 0 -> 2
+[crop-nn] fold 8/12: hold out 2410-1 (39 frames), train on 409
+[crop-nn] fold 8: 5 net(s) on 409 frames (1636 edges x 3 views) in 882.7s
+[crop-nn] fold 8: held-out crop objective 0.2369 (baseline) -> 0.3236 (NN); violations 0 -> 1
+[crop-nn] fold 9/12: hold out 2506-1 (38 frames), train on 410
+[crop-nn] fold 9: 5 net(s) on 410 frames (1640 edges x 3 views) in 876.8s
+[crop-nn] fold 9: held-out crop objective 0.2605 (baseline) -> 0.3159 (NN); violations 0 -> 4
+[crop-nn] fold 10/12: hold out 2510-11-1 (38 frames), train on 410
+[crop-nn] fold 10: 5 net(s) on 410 frames (1640 edges x 3 views) in 877.6s
+[crop-nn] fold 10: held-out crop objective 0.2608 (baseline) -> 0.2846 (NN); violations 0 -> 2
+[crop-nn] fold 11/12: hold out 2511-12-1 (37 frames), train on 411
+[crop-nn] fold 11: 5 net(s) on 411 frames (1644 edges x 3 views) in 877.9s
+[crop-nn] fold 11: held-out crop objective 0.2449 (baseline) -> 2.2334 (NN); violations 0 -> 1
+[crop-nn] fold 12/12: hold out 2512-2601-1 (37 frames), train on 411
+[crop-nn] fold 12: 5 net(s) on 411 frames (1644 edges x 3 views) in 876.3s
+[crop-nn] fold 12: held-out crop objective 0.2526 (baseline) -> 0.2938 (NN); violations 0 -> 1
+[crop-nn] 1905-1: baseline = the base model's held-out result from 2026-12-07_032845_crop_nn_15 (live in-sample 0.2781)
+[crop-nn] 2209-3: baseline = the base model's held-out result from 2026-12-07_032845_crop_nn_15 (live in-sample 0.3175)
+[crop-nn] 2305-1: baseline = the base model's held-out result from 2026-12-08_224726_crop_nn_17 (live in-sample 0.2445)
+[crop-nn] 2306-07-1: baseline = the base model's held-out result from 2026-12-07_032845_crop_nn_15 (live in-sample 0.2177)
+[crop-nn] 2308-10-1: baseline = the base model's held-out result from 2026-12-07_032845_crop_nn_15 (live in-sample 0.2464)
+[crop-nn] 2404-06-1: baseline = the base model's held-out result from 2026-12-08_224726_crop_nn_17 (live in-sample 0.2232)
+[crop-nn] 2406-07-1: baseline = the base model's held-out result from 2026-12-08_224726_crop_nn_17 (live in-sample 0.2313)
+[crop-nn] 2410-1: baseline = the base model's held-out result from 2026-12-08_224726_crop_nn_17 (live in-sample 0.2369)
+[crop-nn] 2506-1: baseline = the base model's held-out result from 2026-12-08_224726_crop_nn_17 (live in-sample 0.2605)
+[crop-nn] 2510-11-1: baseline = the base model's held-out result from 2026-12-08_224726_crop_nn_17 (live in-sample 0.2608)
+[crop-nn] 2511-12-1: baseline = the base model's held-out result from 2026-12-08_224726_crop_nn_17 (live in-sample 0.2449)
+[crop-nn] 2512-2601-1: baseline = the base model's held-out result from 2026-12-08_224726_crop_nn_17 (live in-sample 0.2526)
+[crop-nn] final model: training on ALL 448 frames
+[crop-nn] final: 5 net(s) on 448 frames (1792 edges x 3 views) in 944.8s
+
+Session written: C:\Users\ilyap\AppData\Local\darktable\lua\ilya\auto_negadoctor\tests\calibrations\2026-12-09_021541_crop_nn_18
+  objective 6.5973 (baseline) -> 8.4573 (12491.59s)
+  crop obj 6.5973->8.4573 (out-of-fold (held-out); over 4.4059, under 0.8103, viol 81->86, median edge err 0.15%->0.20%) ADOPT
+[chain] Verdict:ADOPT — NN better on 3/4 held-out B&W rolls (needs 3); total held-out objective 4.0377 vs baseline 4.3722 (-8%).
+[chain] ADOPTED as stage preset nn_crop_bw_08Dec2026b -> preset chain_08Dec2026b_4_crop_bw
+
+######################################################################
+# STEP 5/5  direct NN inversion   (config inversion_nn_direct_cv_nn_base, base preset chain_08Dec2026b_4_crop_bw)
+######################################################################
+$ C:\Users\ilyap\AppData\Local\darktable\lua\ilya\auto_negadoctor\tests\run_calibration.py --config C:\Users\ilyap\AppData\Local\darktable\lua\ilya\auto_negadoctor\tests\calibrations\configs\inversion_nn_direct_cv_nn_base.json --base-preset chain_08Dec2026b_4_crop_bw --comment Chain 08Dec2026b resumed after the user adopted the film base retrain nn_base_08Dec2026b (session 2026-12-08_203415_film_base_nn_07) despite its lost verdict: 7/8 rolls closer, median 0.0080 -> 0.0022 D, 2510-11-1 0.0206 -> 0.0281 D — retrain chain 08Dec2026b, step 5 (inversion) on chain_08Dec2026b_4_crop_bw
+======================================================================
+CALIBRATION  kind=inversion_nn_direct  method=train + cross-validation  rolls=12 (1905-1, 2209-3, 2305-1, 2306-07-1, 2308-10-1, 2404-06-1, 2406-07-1, 2410-1, 2506-1, 2510-11-1, 2511-12-1, 2512-2601-1)
+  metric: histogram_emd_total of the DIRECT NN's render (params predicted from the negative alone) vs your edit's render, picture vs picture over your crop; with cross-validation every frame is scored by a model that never saw its roll
+======================================================================
+[nn-direct-data] roll 1905-1: analysing 37 frame(s) under preset chain_08Dec2026b_4_crop_bw…
+Vignette estimate: strength=0.100 radius=0.000 steepness=0.925 (corner falloff 15.6%, fit residual 0.0302) — darktable lens module manual vignette values
+Film type: black & white ({'median_rg': -0.004, 'threshold': 0.15, 'bw': True})
+Global film base (NN model nn_base_08Dec2026b, B&W): Dslr0099 rect=[300, 120, 45, 120] rgb=['0.5927', '0.5906', '0.6339'] factor=2.0661
+[nn-direct-data] roll 1905-1: 37 GT frame(s) in 18.2s (black & white)
+[nn-direct-data] roll 2209-3: analysing 37 frame(s) under preset chain_08Dec2026b_4_crop_bw…
+Vignette estimate: strength=1.000 radius=0.300 steepness=0.925 (corner falloff 64.9%, fit residual 0.0308) — darktable lens module manual vignette values
+Film type: black & white ({'median_rg': 0.0126, 'threshold': 0.15, 'bw': True})
+Global film base (NN model nn_base_08Dec2026b, B&W): 2209-3-0007 rect=[504, 1194, 52, 30] rgb=['0.3093', '0.3053', '0.3440'] factor=0.0078125
+[nn-direct-data] roll 2209-3: 37 GT frame(s) in 20.1s (black & white)
+[nn-direct-data] roll 2305-1: analysing 39 frame(s) under preset chain_08Dec2026b_4_crop_bw…
+Vignette estimate: strength=0.675 radius=0.125 steepness=0.850 (corner falloff 53.4%, fit residual 0.012) — darktable lens module manual vignette values
+Film type: colour ({'median_rg': 0.3098, 'threshold': 0.15, 'bw': False})
+Global film base (NN model nn_base_08Dec2026b): DSC_0001 rect=[1096, 464, 52, 554] rgb=['0.3380', '0.1879', '0.1396'] factor=0.012755
+[nn-direct-data] roll 2305-1: 39 GT frame(s) in 22.4s
+[nn-direct-data] roll 2306-07-1: analysing 34 frame(s) under preset chain_08Dec2026b_4_crop_bw…
+Vignette estimate: strength=0.475 radius=0.050 steepness=0.975 (corner falloff 48.1%, fit residual 0.0202) — darktable lens module manual vignette values
+Film type: black & white ({'median_rg': 0.0159, 'threshold': 0.15, 'bw': True})
+Global film base (NN model nn_base_08Dec2026b, B&W): DSC_0004 rect=[1471, 767, 127, 75] rgb=['0.3649', '0.3501', '0.4288'] factor=0.012755
+[nn-direct-data] roll 2306-07-1: 34 GT frame(s) in 18.9s (black & white)
+[nn-direct-data] roll 2308-10-1: analysing 38 frame(s) under preset chain_08Dec2026b_4_crop_bw…
+Vignette estimate: strength=0.950 radius=0.175 steepness=0.725 (corner falloff 57.9%, fit residual 0.0067) — darktable lens module manual vignette values
+Film type: black & white ({'median_rg': 0.0159, 'threshold': 0.15, 'bw': True})
+Global film base (NN model nn_base_08Dec2026b, B&W): DSC_0018 rect=[480, 729, 262, 30] rgb=['0.4096', '0.3944', '0.4750'] factor=0.012755
+[nn-direct-data] roll 2308-10-1: 38 GT frame(s) in 21.2s (black & white)
+[nn-direct-data] roll 2404-06-1: analysing 37 frame(s) under preset chain_08Dec2026b_4_crop_bw…
+Vignette estimate: strength=0.725 radius=0.150 steepness=0.900 (corner falloff 56.6%, fit residual 0.0099) — darktable lens module manual vignette values
+Film type: colour ({'median_rg': 0.2825, 'threshold': 0.15, 'bw': False})
+Global film base (NN model nn_base_08Dec2026b): DSC_0001 rect=[1224, 307, 75, 752] rgb=['0.6873', '0.3880', '0.2250'] factor=0.02551
+[nn-direct-data] roll 2404-06-1: 37 GT frame(s) in 20.2s
+[nn-direct-data] roll 2406-07-1: analysing 37 frame(s) under preset chain_08Dec2026b_4_crop_bw…
+Vignette estimate: strength=0.650 radius=0.125 steepness=0.900 (corner falloff 53.9%, fit residual 0.0079) — darktable lens module manual vignette values
+Film type: colour ({'median_rg': 0.2992, 'threshold': 0.15, 'bw': False})
+Global film base (NN model nn_base_08Dec2026b): DSC_0001 rect=[1141, 285, 60, 774] rgb=['0.7258', '0.3987', '0.2404'] factor=0.02551
+[nn-direct-data] roll 2406-07-1: 37 GT frame(s) in 20.9s
+[nn-direct-data] roll 2410-1: analysing 39 frame(s) under preset chain_08Dec2026b_4_crop_bw…
+Vignette estimate: strength=0.700 radius=0.125 steepness=0.925 (corner falloff 56.4%, fit residual 0.0124) — darktable lens module manual vignette values
+Film type: colour ({'median_rg': 0.2998, 'threshold': 0.15, 'bw': False})
+Global film base (NN model nn_base_08Dec2026b): DSC_0001 rect=[1141, 225, 37, 737] rgb=['1.3910', '0.7895', '0.4632'] factor=0.05102
+[nn-direct-data] roll 2410-1: 39 GT frame(s) in 21.6s
+[nn-direct-data] roll 2506-1: analysing 38 frame(s) under preset chain_08Dec2026b_4_crop_bw…
+Vignette estimate: strength=0.825 radius=0.125 steepness=0.850 (corner falloff 58.4%, fit residual 0.0428) — darktable lens module manual vignette values
+Film type: colour ({'median_rg': 0.2894, 'threshold': 0.15, 'bw': False})
+Global film base (NN model nn_base_08Dec2026b): DSC_0002 rect=[789, 187, 67, 842] rgb=['1.3550', '0.7708', '0.4096'] factor=0.013223
+[nn-direct-data] roll 2506-1: 38 GT frame(s) in 21.3s
+[nn-direct-data] roll 2510-11-1: analysing 38 frame(s) under preset chain_08Dec2026b_4_crop_bw…
+Vignette estimate: strength=0.950 radius=0.125 steepness=0.550 (corner falloff 51.1%, fit residual 0.0054) — darktable lens module manual vignette values
+Film type: colour ({'median_rg': 0.2719, 'threshold': 0.15, 'bw': False})
+Global film base (NN model nn_base_08Dec2026b): DSC_0039 rect=[1578, 834, 120, 157] rgb=['0.5747', '0.3163', '0.1827'] factor=0.0066116
+[nn-direct-data] roll 2510-11-1: 38 GT frame(s) in 22.1s
+[nn-direct-data] roll 2511-12-1: analysing 37 frame(s) under preset chain_08Dec2026b_4_crop_bw…
+Vignette estimate: strength=0.450 radius=0.125 steepness=1.000 (corner falloff 47.4%, fit residual 0.0076) — darktable lens module manual vignette values
+Film type: colour ({'median_rg': 0.2794, 'threshold': 0.15, 'bw': False})
+Global film base (NN model nn_base_08Dec2026b): DSC_0002 rect=[187, 449, 737, 464] rgb=['0.6793', '0.3795', '0.2095'] factor=0.007716
+[nn-direct-data] roll 2511-12-1: 37 GT frame(s) in 21.3s
+[nn-direct-data] roll 2512-2601-1: analysing 37 frame(s) under preset chain_08Dec2026b_4_crop_bw…
+Vignette estimate: strength=0.925 radius=0.100 steepness=0.575 (corner falloff 51.5%, fit residual 0.0085) — darktable lens module manual vignette values
+Film type: colour ({'median_rg': 0.3475, 'threshold': 0.15, 'bw': False})
+Global film base (NN model nn_base_08Dec2026b): DSC_0001 rect=[977, 172, 60, 849] rgb=['0.7355', '0.3480', '0.2185'] factor=0.007716
+[nn-direct-data] roll 2512-2601-1: 37 GT frame(s) in 22.8s
+[nn-direct] 302 GT frames over 8 colour roll(s) (+ 146 on 4 B&W roll(s) for the B&W prior); 69 features x 5 views; base preset chain_08Dec2026b_4_crop_bw
+[nn-direct] fold 1/8: hold out 2305-1 (39 frames), train on 263
+[nn-direct] fold 1 member 1/5 epoch 0: held-out W1 0.05075 (the prior alone)
+[nn-direct] fold 1 member 1/5 epoch 40/60: loss 0.07195  train W1 0.04053  held-out W1 0.03883 (diagnostic only)
+[nn-direct] fold 1 member 1/5 epoch 60/60: loss 0.06908  train W1 0.03876  held-out W1 0.03962 (diagnostic only)
+[nn-direct] fold 1 member 1/5 trained in 21.1s
+[nn-direct] fold 1 member 2/5 epoch 0: held-out W1 0.05075 (the prior alone)
+[nn-direct] fold 1 member 2/5 epoch 40/60: loss 0.07320  train W1 0.04099  held-out W1 0.03739 (diagnostic only)
+[nn-direct] fold 1 member 2/5 epoch 60/60: loss 0.06959  train W1 0.03920  held-out W1 0.03858 (diagnostic only)
+[nn-direct] fold 1 member 2/5 trained in 18.5s
+[nn-direct] fold 1 member 3/5 epoch 0: held-out W1 0.05075 (the prior alone)
+[nn-direct] fold 1 member 3/5 epoch 40/60: loss 0.07188  train W1 0.04021  held-out W1 0.03975 (diagnostic only)
+[nn-direct] fold 1 member 3/5 epoch 60/60: loss 0.06840  train W1 0.03849  held-out W1 0.03979 (diagnostic only)
+[nn-direct] fold 1 member 3/5 trained in 17.5s
+[nn-direct] fold 1 member 4/5 epoch 0: held-out W1 0.05075 (the prior alone)
+[nn-direct] fold 1 member 4/5 epoch 40/60: loss 0.07239  train W1 0.04072  held-out W1 0.04018 (diagnostic only)
+[nn-direct] fold 1 member 4/5 epoch 60/60: loss 0.07038  train W1 0.03943  held-out W1 0.03963 (diagnostic only)
+[nn-direct] fold 1 member 4/5 trained in 17.7s
+[nn-direct] fold 1 member 5/5 epoch 0: held-out W1 0.05075 (the prior alone)
+[nn-direct] fold 1 member 5/5 epoch 40/60: loss 0.07177  train W1 0.04019  held-out W1 0.04145 (diagnostic only)
+[nn-direct] fold 1 member 5/5 epoch 60/60: loss 0.06984  train W1 0.03928  held-out W1 0.03959 (diagnostic only)
+[nn-direct] fold 1 member 5/5 trained in 18.3s
+[nn-direct] fold 1: held-out median EMD 0.0269 (baseline) -> 0.0446 (prior only) -> 0.0331 (NN); improved 10/39 frames
+[nn-direct] fold 2/8: hold out 2404-06-1 (37 frames), train on 265
+[nn-direct] fold 2 member 1/5 epoch 0: held-out W1 0.05566 (the prior alone)
+[nn-direct] fold 2 member 1/5 epoch 40/60: loss 0.07129  train W1 0.03961  held-out W1 0.04580 (diagnostic only)
+[nn-direct] fold 2 member 1/5 epoch 60/60: loss 0.06944  train W1 0.03914  held-out W1 0.04568 (diagnostic only)
+[nn-direct] fold 2 member 1/5 trained in 18.7s
+[nn-direct] fold 2 member 2/5 epoch 0: held-out W1 0.05566 (the prior alone)
+[nn-direct] fold 2 member 2/5 epoch 40/60: loss 0.07087  train W1 0.03944  held-out W1 0.04528 (diagnostic only)
+[nn-direct] fold 2 member 2/5 epoch 60/60: loss 0.06788  train W1 0.03798  held-out W1 0.04571 (diagnostic only)
+[nn-direct] fold 2 member 2/5 trained in 18.1s
+[nn-direct] fold 2 member 3/5 epoch 0: held-out W1 0.05566 (the prior alone)
+[nn-direct] fold 2 member 3/5 epoch 40/60: loss 0.07265  train W1 0.04006  held-out W1 0.04600 (diagnostic only)
+[nn-direct] fold 2 member 3/5 epoch 60/60: loss 0.06853  train W1 0.03855  held-out W1 0.04545 (diagnostic only)
+[nn-direct] fold 2 member 3/5 trained in 18.1s
+[nn-direct] fold 2 member 4/5 epoch 0: held-out W1 0.05566 (the prior alone)
+[nn-direct] fold 2 member 4/5 epoch 40/60: loss 0.06740  train W1 0.03752  held-out W1 0.04621 (diagnostic only)
+[nn-direct] fold 2 member 4/5 epoch 60/60: loss 0.06817  train W1 0.03814  held-out W1 0.04542 (diagnostic only)
+[nn-direct] fold 2 member 4/5 trained in 18.4s
+[nn-direct] fold 2 member 5/5 epoch 0: held-out W1 0.05566 (the prior alone)
+[nn-direct] fold 2 member 5/5 epoch 40/60: loss 0.07078  train W1 0.03939  held-out W1 0.04533 (diagnostic only)
+[nn-direct] fold 2 member 5/5 epoch 60/60: loss 0.06929  train W1 0.03898  held-out W1 0.04512 (diagnostic only)
+[nn-direct] fold 2 member 5/5 trained in 18.5s
+[nn-direct] fold 2: held-out median EMD 0.0290 (baseline) -> 0.0504 (prior only) -> 0.0357 (NN); improved 10/37 frames
+[nn-direct] fold 3/8: hold out 2406-07-1 (37 frames), train on 265
+[nn-direct] fold 3 member 1/5 epoch 0: held-out W1 0.04635 (the prior alone)
+[nn-direct] fold 3 member 1/5 epoch 40/60: loss 0.07369  train W1 0.04089  held-out W1 0.03862 (diagnostic only)
+[nn-direct] fold 3 member 1/5 epoch 60/60: loss 0.07203  train W1 0.04038  held-out W1 0.03827 (diagnostic only)
+[nn-direct] fold 3 member 1/5 trained in 18.5s
+[nn-direct] fold 3 member 2/5 epoch 0: held-out W1 0.04635 (the prior alone)
+[nn-direct] fold 3 member 2/5 epoch 40/60: loss 0.07299  train W1 0.04030  held-out W1 0.03883 (diagnostic only)
+[nn-direct] fold 3 member 2/5 epoch 60/60: loss 0.07077  train W1 0.03946  held-out W1 0.03732 (diagnostic only)
+[nn-direct] fold 3 member 2/5 trained in 18.6s
+[nn-direct] fold 3 member 3/5 epoch 0: held-out W1 0.04635 (the prior alone)
+[nn-direct] fold 3 member 3/5 epoch 40/60: loss 0.07266  train W1 0.03975  held-out W1 0.03788 (diagnostic only)
+[nn-direct] fold 3 member 3/5 epoch 60/60: loss 0.07033  train W1 0.03930  held-out W1 0.03828 (diagnostic only)
+[nn-direct] fold 3 member 3/5 trained in 18.3s
+[nn-direct] fold 3 member 4/5 epoch 0: held-out W1 0.04635 (the prior alone)
+[nn-direct] fold 3 member 4/5 epoch 40/60: loss 0.07057  train W1 0.03925  held-out W1 0.03894 (diagnostic only)
+[nn-direct] fold 3 member 4/5 epoch 60/60: loss 0.07099  train W1 0.03957  held-out W1 0.03868 (diagnostic only)
+[nn-direct] fold 3 member 4/5 trained in 18.1s
+[nn-direct] fold 3 member 5/5 epoch 0: held-out W1 0.04635 (the prior alone)
+[nn-direct] fold 3 member 5/5 epoch 40/60: loss 0.07298  train W1 0.04050  held-out W1 0.03733 (diagnostic only)
+[nn-direct] fold 3 member 5/5 epoch 60/60: loss 0.07033  train W1 0.03919  held-out W1 0.03763 (diagnostic only)
+[nn-direct] fold 3 member 5/5 trained in 17.8s
+[nn-direct] fold 3: held-out median EMD 0.0233 (baseline) -> 0.0399 (prior only) -> 0.0330 (NN); improved 10/37 frames
+[nn-direct] fold 4/8: hold out 2410-1 (39 frames), train on 263
+[nn-direct] fold 4 member 1/5 epoch 0: held-out W1 0.10176 (the prior alone)
+[nn-direct] fold 4 member 1/5 epoch 40/60: loss 0.06871  train W1 0.03868  held-out W1 0.07356 (diagnostic only)
+[nn-direct] fold 4 member 1/5 epoch 60/60: loss 0.06169  train W1 0.03411  held-out W1 0.07327 (diagnostic only)
+[nn-direct] fold 4 member 1/5 trained in 18.3s
+[nn-direct] fold 4 member 2/5 epoch 0: held-out W1 0.10176 (the prior alone)
+[nn-direct] fold 4 member 2/5 epoch 40/60: loss 0.06676  train W1 0.03681  held-out W1 0.07404 (diagnostic only)
+[nn-direct] fold 4 member 2/5 epoch 60/60: loss 0.06290  train W1 0.03515  held-out W1 0.07385 (diagnostic only)
+[nn-direct] fold 4 member 2/5 trained in 18.6s
+[nn-direct] fold 4 member 3/5 epoch 0: held-out W1 0.10176 (the prior alone)
+[nn-direct] fold 4 member 3/5 epoch 40/60: loss 0.06788  train W1 0.03768  held-out W1 0.07492 (diagnostic only)
+[nn-direct] fold 4 member 3/5 epoch 60/60: loss 0.06155  train W1 0.03417  held-out W1 0.07538 (diagnostic only)
+[nn-direct] fold 4 member 3/5 trained in 18.2s
+[nn-direct] fold 4 member 4/5 epoch 0: held-out W1 0.10176 (the prior alone)
+[nn-direct] fold 4 member 4/5 epoch 40/60: loss 0.06823  train W1 0.03793  held-out W1 0.07482 (diagnostic only)
+[nn-direct] fold 4 member 4/5 epoch 60/60: loss 0.06318  train W1 0.03504  held-out W1 0.07510 (diagnostic only)
+[nn-direct] fold 4 member 4/5 trained in 18.4s
+[nn-direct] fold 4 member 5/5 epoch 0: held-out W1 0.10176 (the prior alone)
+[nn-direct] fold 4 member 5/5 epoch 40/60: loss 0.06526  train W1 0.03629  held-out W1 0.07452 (diagnostic only)
+[nn-direct] fold 4 member 5/5 epoch 60/60: loss 0.06407  train W1 0.03570  held-out W1 0.07652 (diagnostic only)
+[nn-direct] fold 4 member 5/5 trained in 18.5s
+[nn-direct] fold 4: held-out median EMD 0.0688 (baseline) -> 0.0775 (prior only) -> 0.0676 (NN); improved 28/39 frames
+[nn-direct] fold 5/8: hold out 2506-1 (38 frames), train on 264
+[nn-direct] fold 5 member 1/5 epoch 0: held-out W1 0.04487 (the prior alone)
+[nn-direct] fold 5 member 1/5 epoch 40/60: loss 0.07250  train W1 0.04011  held-out W1 0.03772 (diagnostic only)
+[nn-direct] fold 5 member 1/5 epoch 60/60: loss 0.07208  train W1 0.04002  held-out W1 0.03696 (diagnostic only)
+[nn-direct] fold 5 member 1/5 trained in 18.4s
+[nn-direct] fold 5 member 2/5 epoch 0: held-out W1 0.04487 (the prior alone)
+[nn-direct] fold 5 member 2/5 epoch 40/60: loss 0.07496  train W1 0.04136  held-out W1 0.04010 (diagnostic only)
+[nn-direct] fold 5 member 2/5 epoch 60/60: loss 0.07203  train W1 0.03996  held-out W1 0.03901 (diagnostic only)
+[nn-direct] fold 5 member 2/5 trained in 18.2s
+[nn-direct] fold 5 member 3/5 epoch 0: held-out W1 0.04487 (the prior alone)
+[nn-direct] fold 5 member 3/5 epoch 40/60: loss 0.07465  train W1 0.04125  held-out W1 0.03788 (diagnostic only)
+[nn-direct] fold 5 member 3/5 epoch 60/60: loss 0.07214  train W1 0.04010  held-out W1 0.03953 (diagnostic only)
+[nn-direct] fold 5 member 3/5 trained in 18.5s
+[nn-direct] fold 5 member 4/5 epoch 0: held-out W1 0.04487 (the prior alone)
+[nn-direct] fold 5 member 4/5 epoch 40/60: loss 0.07339  train W1 0.04063  held-out W1 0.03719 (diagnostic only)
+[nn-direct] fold 5 member 4/5 epoch 60/60: loss 0.07008  train W1 0.03901  held-out W1 0.03925 (diagnostic only)
+[nn-direct] fold 5 member 4/5 trained in 18.7s
+[nn-direct] fold 5 member 5/5 epoch 0: held-out W1 0.04487 (the prior alone)
+[nn-direct] fold 5 member 5/5 epoch 40/60: loss 0.07409  train W1 0.04073  held-out W1 0.03935 (diagnostic only)
+[nn-direct] fold 5 member 5/5 epoch 60/60: loss 0.07400  train W1 0.04136  held-out W1 0.03922 (diagnostic only)
+[nn-direct] fold 5 member 5/5 trained in 18.0s
+[nn-direct] fold 5: held-out median EMD 0.0167 (baseline) -> 0.0409 (prior only) -> 0.0283 (NN); improved 10/38 frames
+[nn-direct] fold 6/8: hold out 2510-11-1 (38 frames), train on 264
+[nn-direct] fold 6 member 1/5 epoch 0: held-out W1 0.05906 (the prior alone)
+[nn-direct] fold 6 member 1/5 epoch 40/60: loss 0.07194  train W1 0.04029  held-out W1 0.03647 (diagnostic only)
+[nn-direct] fold 6 member 1/5 epoch 60/60: loss 0.07096  train W1 0.03987  held-out W1 0.03516 (diagnostic only)
+[nn-direct] fold 6 member 1/5 trained in 18.6s
+[nn-direct] fold 6 member 2/5 epoch 0: held-out W1 0.05906 (the prior alone)
+[nn-direct] fold 6 member 2/5 epoch 40/60: loss 0.07475  train W1 0.04140  held-out W1 0.03446 (diagnostic only)
+[nn-direct] fold 6 member 2/5 epoch 60/60: loss 0.06953  train W1 0.03897  held-out W1 0.03430 (diagnostic only)
+[nn-direct] fold 6 member 2/5 trained in 18.2s
+[nn-direct] fold 6 member 3/5 epoch 0: held-out W1 0.05906 (the prior alone)
+[chain] ERROR: inversion_nn_direct_cv_nn_base exited with code 1073807364

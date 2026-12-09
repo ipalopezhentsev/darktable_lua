@@ -30,6 +30,8 @@ the final model carries the new `prior_bw` only when that verdict passes. When i
 loses, B&W rolls keep their CURRENT look: the base model's `prior_bw` is carried
 into the new model (`_carry_base_prior_bw`, since 2026-12-07 — production fails
 B&W rolls on a model without one, and chain 06Dec2026 had adopted such a model).
+Knob `bw_prior_always` = 1 writes the NEW prior even when it loses (the retrain
+chain's adopt_all = from scratch: no old model may shape the result).
 The B&W baseline is the base model's B&W mode: its `prior_bw`, or — without
 one — its colour prior printed B&W.
 
@@ -89,6 +91,8 @@ def resolve_opts(fit):
         raise ValueError(f"tone_mode must be one of {nd.TONE_MODES}, got "
                          f"{o['tone_mode']!r}")
     o["wb_gray"] = bool(int(o["wb_gray"]))
+    o["bw_prior_always"] = bool(int(o["bw_prior_always"] or 0))
+    o["spatial"] = bool(int(o["spatial"] or 0))
     for k in ("epochs", "batch_frames", "pixels_per_frame", "ensemble",
               "jitter_views", "seed", "eval_every"):
         o[k] = int(o[k])
@@ -133,7 +137,7 @@ class Data:
     """The frames of `datasets` (all colour, or all black & white — B&W ones
     also carry the GT-Dmin anchors / samples of the B&W prior fit)."""
 
-    def __init__(self, datasets, n_views):
+    def __init__(self, datasets, n_views, spatial=False):
         self.rolls, self.stems, self.base, self.gt = [], [], [], []
         self.bw_wb, self.film_stock = [], []
         feats, anchors, samples, dmin = [], [], [], []
@@ -155,6 +159,8 @@ class Data:
                 self.clip_rows.append(ds["clip_rows"][ds["clip_off"][i]:ds["clip_off"][i + 1]])
         self.n = len(self.stems)
         self.feats = np.concatenate(feats).astype(np.float64)      # (n, V, F)
+        # the dataset stores the optional spatial inputs as its last columns
+        self.feats = self.feats[..., :nd.N_FEATURES + (nd.N_SPATIAL if spatial else 0)]
         self.anchors = np.concatenate(anchors).astype(np.float64)  # (n, V, 4, 3)
         self.samples = np.concatenate(samples).astype(np.float32)  # (n, V, S, 3)
         self.dmin = np.concatenate(dmin).astype(np.float64)        # (n, 3)
@@ -268,7 +274,8 @@ def prior_model(prior, modes, mu, sd, o):
     """A model with NO network: always the prior (the per-fold diagnostic)."""
     meta = {"kind": nd.MODEL_KIND, "feature_version": nd.FEATURE_VERSION,
             "members": 1, "hidden": [], "agree_kappa": 0.0, "prior": prior,
-            "tone_mode": modes["tone"], "wb_gray": modes["wb_gray"]}
+            "tone_mode": modes["tone"], "wb_gray": modes["wb_gray"],
+            "spatial": len(mu) > nd.N_FEATURES}     # = the inputs it is given
     w = {"mu": mu, "sd": sd, "m0.head.w": np.zeros((nd.N_OUT, len(mu))),
          "m0.head.b": np.zeros(nd.N_OUT)}
     return nd.DirectModel(meta, w)
@@ -296,11 +303,13 @@ def build_model(data, td, idx, o, log, heldout_idx=None, tag=""):
             f"{time.perf_counter() - t0:.1f}s")
     meta = {"kind": nd.MODEL_KIND, "feature_version": nd.FEATURE_VERSION,
             "members": o["ensemble"], "hidden": list(o["hidden"]),
+            "spatial": bool(o["spatial"]),
             "dropout": o["dropout"], "in_dropout": o["in_dropout"],
             "agree_kappa": o["agree_kappa"], "prior": prior,
             "tone_mode": modes["tone"], "wb_gray": modes["wb_gray"],
             "ranges": nd.ranges_for(modes["tone"]),
-            "feature_names": list(nd.FEATURE_NAMES),
+            "feature_names": list(nd.FEATURE_NAMES)
+            + (list(nd.SPATIAL_NAMES) if o["spatial"] else []),
             "base_preset": o["base_preset"]}
     return nd.DirectModel(meta, weights), curves
 
@@ -499,15 +508,23 @@ def bw_section(data_bw, o, modes, clip_budget, cv, log, md, gt_now=None):
                                              "rolls)" if cv else "") + ".\n")
     prior = fit_prior_bw(data_bw, idx, modes)
     keep = verdict["adopt"] if verdict is not None else not cv
+    forced = not keep and bool(o.get("bw_prior_always"))
+    keep = keep or forced
     md.append(f"- the B&W prior (all {len(rolls)} B&W roll(s)): D_max "
               f"{math.exp(prior['D_max']):.3f}, offset {prior['offset']:+.4f}, gamma "
               f"{math.exp(prior['gamma']):.2f}, soft_clip {prior['soft_clip']:.3f}, "
               f"tone {prior['tone_lo']:.4f} / {prior['tone_hi']:.4f} — "
-              + ("written to the model (`prior_bw`): darktable runs B&W rolls on it."
+              + ("written to the model (`prior_bw`) DESPITE the lost verdict "
+                 "(`bw_prior_always`): darktable runs B&W rolls on it."
+                 if forced else
+                 "written to the model (`prior_bw`): darktable runs B&W rolls on it."
                  if keep else "NOT written: B&W rolls keep their current inversion.")
               + "\n")
+    if forced:
+        log("[nn-direct] B&W prior written despite its lost verdict (bw_prior_always)")
     return (prior if keep else None), recs, verdict, {
-        "folds": folds, "verdict": verdict, "prior_bw": prior, "written": keep}
+        "folds": folds, "verdict": verdict, "prior_bw": prior, "written": keep,
+        "written_despite_verdict": forced}
 
 
 # ---------------------------------------------------------------------------
@@ -586,7 +603,9 @@ def train(rolls, config, session_dir=None, log=print):
     if not col_ds:
         raise ValueError("no colour GT frames (the network trains on colour rolls; "
                          "B&W rolls only fit its B&W prior)")
-    data = Data(col_ds, 1 + o["jitter_views"])
+    if method == "evaluate" and o["model"]:
+        o["spatial"] = bool(nd.model_meta(o["model"]).get("spatial"))
+    data = Data(col_ds, 1 + o["jitter_views"], spatial=o["spatial"])
     log(f"[nn-direct] {data.n} GT frames over {len(data.roll_ids)} colour roll(s)"
         + (f" (+ {data_bw.n} on {len(data_bw.roll_ids)} B&W roll(s) for the B&W "
            "prior)" if data_bw else "")
@@ -603,7 +622,8 @@ def train(rolls, config, session_dir=None, log=print):
           "feed the model; its OWN inversion (its direct model) is the baseline "
           "(the model never reads it)",
           f"- decision space: tone `{o['tone_mode']}`, wb gray-world "
-          f"{'on' if o['wb_gray'] else 'off'}; {nd.N_FEATURES} features x "
+          f"{'on' if o['wb_gray'] else 'off'}; {data.feats.shape[-1]} features"
+          f"{' (incl. the ' + str(nd.N_SPATIAL) + ' spatial ones)' if o['spatial'] else ''} x "
           f"{data.feats.shape[1]} crop views",
           f"- network: hidden {list(o['hidden'])}, dropout {o['dropout']}/"
           f"{o['in_dropout']}, ensemble {o['ensemble']} (agree_kappa "

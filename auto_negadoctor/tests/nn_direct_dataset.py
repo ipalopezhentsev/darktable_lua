@@ -54,11 +54,16 @@ import nega_model as nm               # noqa: E402
 import nn_direct as nd                # noqa: E402
 import run_quality_tests as rqt       # noqa: E402
 
-DATASET_VERSION = 5          # 2: + the per-view pixel samples (tone "quantile")
+DATASET_VERSION = 7          # 2: + the per-view pixel samples (tone "quantile")
                              # 3: + B&W rolls (neutralized GT, gt_anchors/samples)
                              # 4: baseline = the base preset's own inversion
                              # 5: no analytical inversion: baseline = the base
                              #    model (None without one); + bw_wb / film_stock
+                             # 6: GT = the frame's `shown` record where saved
+                             #    (B&W: not re-neutralized)
+                             # 7: feats + the optional spatial inputs (the last
+                             #    nd.N_SPATIAL columns; the trainer drops them
+                             #    unless its `spatial` knob is on)
 CACHE_DIR = TESTS_DIR / "nn_cache" / "direct"
 N_JITTER_VIEWS = 6          # stored; the trainer uses the first 1 + jitter_views
 JITTER_MAX_FRAC = 0.08
@@ -171,6 +176,16 @@ def build_roll(roll, preset, log=print):
     gt_base = rqt._load_gt_base(roll["fixtures"])
     gt_crops = rqt._load_gt_crops(roll["fixtures"])
     items = [fr for fr in ok if fr["stem"] in gt]
+    # a look seen under another vignette than the one these pixels are corrected
+    # with renders differently here (the record holds params, not pixels): say so
+    seen_vig = rqt.gt_shown_vignettes(roll["fixtures"])
+    off_vig = sorted(fr["stem"] for fr in items if fr["stem"] in seen_vig
+                     and not rqt.same_vignette(seen_vig[fr["stem"]], fr.get("vignette")))
+    if off_vig:
+        log(f"[nn-direct-data] roll {roll['id']}: WARNING {len(off_vig)} frame(s) "
+            f"were approved under another vignette correction than this preset's "
+            f"({', '.join(off_vig[:4])}{' …' if len(off_vig) > 4 else ''}); their "
+            f"GT picture is rendered on this preset's pixels")
 
     def _one(fr):
         stem = fr["stem"]
@@ -188,7 +203,8 @@ def build_roll(roll, preset, log=print):
                 lin, border, fr["dmin"], ctx, ratio, bw=bw,
                 film_stock=fr.get("film_stock", 1),
                 bw_wb=(fr["wb_low"], fr["wb_high"]) if bw else None)
-        fa = [nd.frame_inputs(lin, v, fr["dmin"], ctx, ratio) for v in views]
+        fa = [nd.frame_inputs(lin, v, fr["dmin"], ctx, ratio, spatial=True)
+              for v in views]
         sb = rqt.score_border(fr, gt_crops.get(stem), lin.shape)
         gb = gt_base.get(stem)
         if gb is None and base_p is None:
@@ -198,9 +214,12 @@ def build_roll(roll, preset, log=print):
         gt_p = dict(rqt.gt_params_for_frame(dict(fr, params=base_p), gt[stem], gb))
         bw_gt = {}
         if bw:
-            # neutral GT picture (the stored base may print the scan tint), and
-            # the inputs under the GT's own Dmin for the exact B&W prior fit
-            gt_p = an.bw_neutral_params(gt_p, lin, sb)[0]
+            # neutral GT picture (the stored base may print the scan tint) — not
+            # for a frame with a `shown` record: that IS the picture approved,
+            # neutralization included — and the inputs under the GT's own Dmin
+            # for the exact B&W prior fit
+            if not gt[stem].get("shown"):
+                gt_p = an.bw_neutral_params(gt_p, lin, sb)[0]
             _f, ga, gs = nd.frame_inputs(lin, border, nm.effective_dmin(gt_p), ctx, ratio)
             bw_gt = {"gt_anchors": ga, "gt_samples": gs.astype(np.float32)}
         return {
@@ -239,7 +258,7 @@ def _pack(roll_id, preset, recs, bw=False):
         "roll": roll_id, "preset": _label(preset),
         "stems": [r["stem"] for r in recs],
         "feats": (np.stack([r["feats"] for r in recs]) if recs
-                  else np.zeros((0, nv, nd.N_FEATURES))),
+                  else np.zeros((0, nv, nd.N_FEATURES + nd.N_SPATIAL))),
         "anchors": (np.stack([r["anchors"] for r in recs]) if recs
                     else np.zeros((0, nv, 4, 3))),
         "samples": (np.stack([r["samples"] for r in recs]) if recs

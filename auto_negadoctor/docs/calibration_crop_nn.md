@@ -52,7 +52,7 @@ both sides follow today's rules.
 
 1. Use the bundled config **`crop_nn_cv_nn_base`**: method `train`,
    *cross-validate* and *cv final fit* both ticked, base preset
-   `chain_06Dec2026` (the NN film base the crop reads against comes from it).
+   `chain_09Dec2026` (the NN film base the crop reads against comes from it).
 2. Run it (about 15 minutes on the GPU for 4 rolls; ~75 minutes for the 7 colour crop rolls of 2026-12-07).
    - **Cross-validation** trains one model per roll *without* that roll and
      scores it there. That is the honest estimate for a new roll.
@@ -105,15 +105,20 @@ hand-drawn crops join its training data.
   mono model; otherwise a B&W roll can't be cropped and fails.
 
 What grey costs on colour rolls: the colour model wins on deliberately wide
-rebate, where hue is the decisive cue. Compare the mono session's
-leave-one-roll-out table with the colour model's before using mono on colour.
+rebate, where hue is the decisive cue. To see how a mono model does on colour
+before using it there, run a mono session on colour rolls only (then every roll
+is held out) and compare its leave-one-roll-out table with the colour model's.
 
 The roll guard exists for very dense B&W skies, which look dark in grey like
 the holder: a mono model cut 13–44% into the top of 7 frames of roll
 2308-10-1. On the ground truth it fires only there.
 
 A mono session's verdict is judged on the B&W rolls: it is adopted as their
-crop.
+crop. So when B&W rolls are among its rolls, its cross-validation holds out only
+them. Each fold still trains on every other roll, colour ones in grey: the
+holder, its shadow, the rebate and the frame gaps look the same on any film, and
+the B&W rolls alone are too few. (Until 2026-12-09 it held out the colour rolls
+too, about 2 hours per retrain chain for scores the verdict never used.)
 
 ## When a new roll crops badly
 

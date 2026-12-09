@@ -122,12 +122,13 @@ class FakeRunner:
         return s
 
 
-def run(s, tmp, base, tag, outcomes, steps=None, activate=False, configs=None):
+def run(s, tmp, base, tag, outcomes, steps=None, activate=False, configs=None,
+        adopt_all=False):
     runner = FakeRunner(s, Path(tmp) / "calib", outcomes)
     lines = []
     summary = rc.run_chain(base, tag, steps or rc.STEPS, configs=configs, schema=s,
                            runner=runner, log=lines.append, activate=activate,
-                           active_file=Path(tmp) / "active.txt")
+                           active_file=Path(tmp) / "active.txt", adopt_all=adopt_all)
     return summary, runner, lines
 
 
@@ -237,6 +238,60 @@ def test_kept_last_step(s, tmp):
     check("final written as a copy under chain_<tag>",
           summary["status"] == "done" and summary["final"] == "chain_T4"
           and stages_of(s, "chain_T4") == stages_of(s, "chain_T4_3_crop"))
+
+
+def test_adopt_all(s, tmp):
+    print("adopt_all: every retrained step adopted, whatever its verdict:")
+    summary, runner, lines = run(s, tmp, "default", "TA",
+                                 {"vignette_check": 0, "film_base": False,
+                                  "crop": False, "inversion": True}, adopt_all=True)
+    rec = {r["step"]: r for r in summary["steps"]}
+    check("status done, the losing steps adopted and marked",
+          summary["status"] == "done"
+          and all(rec[k]["action"].startswith("verdict lost, ADOPTED anyway (adopt_all)")
+                  and rec[k]["adopted_despite_verdict"] for k in ("film_base", "crop")),
+          [rec[k].get("action") for k in ("film_base", "crop")])
+    check("a winning step is plain ADOPTED, not marked",
+          rec["inversion"]["action"].startswith("ADOPTED as")
+          and rec["inversion"]["adopted_despite_verdict"] is False,
+          rec["inversion"]["action"])
+    check("the inversion step writes its fresh B&W prior (never the old one)",
+          [c[2] for c in runner.calls if c[0] == "inversion"]
+          == [("--set", "bw_prior_always=1")]
+          and all(c[2] == () for c in runner.calls if c[0] in ("film_base", "crop")),
+          runner.calls)
+    check("the vignette check passed: no re-fit, nothing adopted",
+          [c[2] for c in runner.calls if c[0] == "vignette"] == [("--method", "none")]
+          and rec["vignette"]["action"].startswith("kept"))
+    check("each step trained on the (lost but adopted) step before",
+          [c[1] for c in runner.calls] == ["default", "default", "chain_TA_2_film_base",
+                                            "chain_TA_3_crop"], runner.calls)
+    check("final preset = every retrained stage",
+          stages_of(s, "chain_TA") == {"vignette": "default", "film_base": "nn_base_TA",
+                                        "crop": "nn_crop_TA", "inversion": "nn_direct_TA"},
+          stages_of(s, "chain_TA"))
+    opts = rc.chain_options({"adopt_all": 1})
+    d = rc.write_session(summary, lines, {"kind": rc.KIND, "comment": "c"}, opts,
+                         calib_dir=Path(tmp) / "calib")
+    text = (d / "report.md").read_text(encoding="utf-8")
+    check("the report says so",
+          "adopt_all" in text and "ADOPTED anyway" in text
+          and json.loads((d / "config.json").read_text())["resolved"]["adopt_all"] is True,
+          text[:300])
+    check("without it the same losses keep the stages (adopt_all off by default)",
+          rc.chain_options({})["adopt_all"] is False)
+    seen = {}
+    keep = rc.run_config
+    rc.run_config = lambda cfg, **k: seen.update(cfg) or 0
+    try:
+        rc.main(["--adopt-all", "--dry-run", "--tag", "X"])
+        on = seen["fit"]["adopt_all"]
+        seen.clear()
+        rc.main(["--dry-run", "--tag", "X"])
+        off = seen["fit"]["adopt_all"]
+    finally:
+        rc.run_config = keep
+    check("CLI --adopt-all reaches the config", (on, off) == (1, 0), (on, off))
 
 
 def test_error_midway(s, tmp):
@@ -356,7 +411,8 @@ def test_manager():
         combos = {n: e for n, e in ui.hyper_edits.items()
                   if isinstance(e, QtWidgets.QComboBox)}
         check("its parameters are dropdowns (steps, activate, step configs)",
-              set(combos) == {"start_at", "stop_after", "activate", "vignette_config",
+              set(combos) == {"start_at", "stop_after", "activate", "adopt_all",
+                              "vignette_config",
                               "film_base_config", "crop_config", "crop_bw_config",
                               "inversion_config"}
               and isinstance(ui.hyper_edits["tag"], QtWidgets.QLineEdit),
@@ -524,6 +580,7 @@ def main():
         test_keep_unchanged_upstream(s, tmp)
         test_kept_last_step(s, tmp)
         test_kept_model_upstream(s, tmp)
+        test_adopt_all(s, tmp)
         test_error_midway(s, tmp)
         test_names(s, tmp)
         test_config(s, tmp)

@@ -637,7 +637,7 @@ class NegaAdapter(runner.CalibrationAdapter):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 check_gt_rolls.check_roll(r)
-            kinds = [k for k in ("film_base", "crop", "look") if k in r["gt"]]
+            kinds = [k for k in check_gt_rolls.GT_ORDER if k in r["gt"]]
             out.append({"id": r["id"], "dir": str(r["dir"]),
                         "gt": ", ".join(kinds) or "— (vignette only)",
                         "frames": len(r["images"]), "sessions": sessions,
@@ -804,8 +804,6 @@ def gt_session_text(session_dir):
         pc = a.get("patch_corrections") or {}
         if "film_base" in pc:
             edits["film-base patch"] += 1
-        if "highlights" in pc:
-            edits["highlights patch"] += 1
         if a.get("global_base"):
             edits["global film base set here"] += 1
         if a.get("patch_notes"):

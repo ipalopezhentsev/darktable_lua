@@ -1,0 +1,44 @@
+{
+  "kind": "retrain_chain",
+  "rolls": [
+    "1905-1",
+    "2209-3",
+    "2305-1",
+    "2306-07-1",
+    "2308-10-1",
+    "2404-06-1",
+    "2406-07-1",
+    "2410-1",
+    "2506-1",
+    "2510-11-1",
+    "2511-12-1",
+    "2512-2601-1"
+  ],
+  "comment": "FULL from-scratch retrain (user, 2026-12-09) on all 12 GT rolls after the 2026-12-08/09 code changes (shown records, as-shown film base, mono CV on B&W rolls only, crop trainer memory, adopt_all incl. a fresh B&W prior): proves the pipeline end to end and compares quality + speed with chain 08Dec2026b",
+  "fit": {
+    "method": "run",
+    "base_preset": "chain_06Dec2026",
+    "tag": "09Dec2026",
+    "start_at": "vignette",
+    "stop_after": "inversion",
+    "activate": 0,
+    "adopt_all": 1
+  },
+  "git_commit": "835017f",
+  "created": "2026-12-09T07:56:56",
+  "resolved": {
+    "base_preset": "chain_06Dec2026",
+    "tag": "09Dec2026",
+    "start_at": "vignette",
+    "stop_after": "inversion",
+    "activate": false,
+    "adopt_all": true,
+    "configs": {
+      "vignette": "vignette_default",
+      "film_base": "film_base_nn_cv",
+      "crop": "crop_nn_cv_nn_base",
+      "crop_bw": "crop_nn_cv_nn_base_mono",
+      "inversion": "inversion_nn_direct_cv_nn_base"
+    }
+  }
+}

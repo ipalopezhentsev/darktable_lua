@@ -183,7 +183,7 @@ def test_model_io(tmp):
 
 def test_process_roll(tmp):
     print("process_roll with the film_base stage's FILM_BASE_NN_MODEL:")
-    from test_bw import _make_roll, ORANGE_TINT, BW_TINT
+    from test_bw import _make_roll, crop_fallback, ORANGE_TINT, BW_TINT
     m = random_model(seed=5)
     d = Path(tmp) / "proll_fb_model"
     m.save(d)
@@ -191,7 +191,7 @@ def test_process_roll(tmp):
     # the default preset's NN crop + direct inversion stay (a roll without
     # either fails)
     cfg = an.DEFAULT_TUNING._replace(FILM_BASE_NN_MODEL="")
-    with tempfile.TemporaryDirectory() as rt:
+    with tempfile.TemporaryDirectory() as rt, crop_fallback():
         paths = _make_roll(rt, ORANGE_TINT, n=3, w=240, h=180)
         ana = an.process_roll_prefix(paths, {}, cfg=cfg)
         pre = an.process_roll_prefix(paths, {}, cfg=cfg._replace(FILM_BASE_NN_MODEL=str(d)))
@@ -244,7 +244,7 @@ def test_process_roll(tmp):
         hand = an.process_roll(paths, {}, cfg=cfg, base_override=ovr)[1]
         check("...unless a film base was set by hand",
               hand is not None and hand["winner_rgb"] == ovr["winner_rgb"])
-    with tempfile.TemporaryDirectory() as rt:
+    with tempfile.TemporaryDirectory() as rt, crop_fallback():
         paths = _make_roll(rt, BW_TINT, n=3, w=240, h=180)
         pre = an.process_roll_prefix(paths, {}, cfg=cfg._replace(FILM_BASE_NN_MODEL=str(d)))
         bn = pre["base_nn"] or {}

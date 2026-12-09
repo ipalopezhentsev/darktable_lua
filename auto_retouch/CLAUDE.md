@@ -3,11 +3,21 @@
 ### Data Flow
 
 1. `auto_retouch/auto_retouch.lua` exports selected images as full-resolution JPEGs to a temp folder (`%TEMP%/darktable_autoretouch_<timestamp>/`)
-2. Lua reads each image's XMP sidecar to extract flip/crop transform params, writes `transform_params.txt`
+2. Lua reads each image's XMP sidecar to extract flip/crop transform params, writes `transform_params.txt`.
+ The flip (orientation) comes from the SHARED `common/dt_flip.lua` (`state(xmp).now`, darktable's
+ rule: the latest flip entry below history_end; a disabled one = 0; none = -1 "autodetect" = the
+ raw's EXIF orientation, written as -1 and resolved by `parse_transform_params` from the raw named
+ in `source_paths.txt`, 0 with a warning when unreadable).
 3. Lua calls `auto_retouch/detect_dust.py` via the repo's uv venv interpreter (`dt_utils.python_command`) with file paths as arguments
 4. Python detects bright dust spots using local background subtraction (OpenCV), generates darktable retouch module binary data (brush masks, group mask, retouch params, blendop params), writes `dust_results.txt`
 5. Python applies inverse coordinate transforms (undo crop, undo flip, undo ashift when the
  "rotate and perspective" module is active) so mask coords are in darktable's raw image space.
+ The flip part is the SHARED `common/orientation.py` (`map_point` / `unmap_point` in the unit
+ square), which auto_negadoctor's tests prove against darktable-cli renders. **Fixed 2026-12-09:**
+ the old private copy mirrored AFTER the transpose, so codes 5 and 6 (the plain 90° turns) were
+ swapped; -1 was written as 0; and the Lua took the last ENABLED flip entry up to AND INCLUDING
+ history_end. Harmless on the user's scans so far (mirrored: code 1; turned frames 4 / 7, where
+ both agree). Guarded by `tests/test_flip_transform.py`.
  NOTE: lens correction is not yet inverted (small constant offset, present on all frames).
 6. Lua parses results, injects retouch history entry + mask entries into each source image's XMP sidecar
 7. Lua calls `image:apply_sidecar(xmp_path)` to reload the modified XMP into darktable
@@ -37,7 +47,9 @@ against it. **Two obligations, not one** — running the suite is necessary but 
 
 What the suite currently covers: dot match/missing/FP + source/radius mismatch vs baseline;
 stroke match/missing/new counts vs baseline; per-spot source-clearance + geometry invariants
-(`check_spot_invariants`, baseline-independent); ashift inverse transform (round-trip + bbox).
+(`check_spot_invariants`, baseline-independent); ashift inverse transform (round-trip + bbox);
+the flip transform = darktable's for all 8 codes + autodetect resolved from the raw's EXIF
+(`tests/test_flip_transform.py`).
 
 ### Calibration (presets + recorded sessions) — shares auto_negadoctor's engine
 
@@ -271,7 +283,7 @@ opens the debug UI **BLOCKING**; on close the shared finish dialog (see root
 CLAUDE.md / `common/debug_ui_base.py` — two checkboxes: apply annotations back /
 delete temp folder) decides what happens, and Lua reads `close_choices.txt` after
 the UI exits. Surviving actions: **AutoRetouch** (film), **AutoRetouch_SensorDust**,
-**AutoRetouch_Apply_From_Folder**, plus **AutoRetouch_Calibration** (2026-11-29:
+**AutoRetouch_Apply_From_Folder**, **AutoRetouch_Remove** (2026-12-09, below), plus **AutoRetouch_Calibration** (2026-11-29:
 launches `tests/calibration_ui.py`, the Qt calibration manager, DETACHED + hidden
 via `dt_utils.launch_detached`; no selection needed, darktable not blocked).
 
@@ -296,7 +308,8 @@ Film dust:
   former Edit_Existing flow, which now subsumes plain Debug/InPlace: on a fresh
   frame the disable-existing-retouch step is a no-op). Full flow below. On close it
   reads `close_choices.txt`; the apply step (disable prior dust + add edited set for
-  the CHANGED frames) runs only if "apply" is checked, and the temp/GT folder is
+  the frames the user CHANGED or that had no film-dust retouch yet — step 5 below)
+  runs only if "apply" is checked, and the temp/GT folder is
   deleted only if "delete temp" is checked (default keep — it's calibration GT).
   Detailed continuous-edit / import-GT description (still current) — **import
   existing retouch as ground truth** (2026-07-01; the auto_retouch analog
@@ -325,9 +338,22 @@ Film dust:
   5. On close the finish dialog fires; if "apply" is checked the base hook
      `write_apply_results` (was `_write_apply_results`; now gated by the dialog,
      not the raw `apply_mode` flag) writes `dust_results.txt` (final set =
-     detected − FP + missed) AND `import_changed.txt` (stems whose committed set
-     differs from `import_baseline.json`, via `import_retouch.spots_differ`).
-  6. Lua reads `close_choices.txt`; if apply, it applies ONLY the changed frames:
+     detected − FP + missed) AND `import_changed.txt` = the frames to write,
+     decided per frame by `import_retouch.needs_apply`: (a) the user EDITED it —
+     the committed set differs (`spots_differ`) from the INITIAL committed set
+     snapshotted in `_poll_bg_detect` when its detection landed (fresh detection +
+     seeded imports; NOT `import_baseline.json`, else detection merely adding
+     spots would re-apply every untouched retouched frame); or (b) darktable shows
+     NO film-dust retouch on it (`import_retouch.unretouched_stems` /
+     `has_dust_retouch`: no enabled non-sensor retouch instance, whatever its
+     forms) and the set is non-empty — everything on screen is new there, and
+     untouched = approved. **Fixed 2026-12-09:** (b) was missing, so a roll with
+     no retouch yet, reviewed without edits and closed with "apply", wrote NOTHING
+     (`import_changed.txt` empty, every frame "unchanged"). An untouched frame
+     that already carries retouch is still left as it is. Guarded by
+     `tests/test_import_retouch.py` (`test_unretouched_stems`, `test_needs_apply`).
+  6. Lua reads `close_choices.txt`; if apply, it applies ONLY the frames in
+     `import_changed.txt` (and logs the applied / unchanged summary to the log file):
      `apply_retouch_in_place(…, dust_label,
      sensor_label)` disables every existing **non-sensor** retouch instance
      (`disable_retouch_entries`, keeping their history entries) and adds the edited
@@ -404,6 +430,38 @@ Sensor dust (select >= 2 frames from one scanning session):
   (`apply_retouch_in_place`); the temp folder is deleted only if chosen. (Sensor is
   multi-frame consensus, so it keeps the batch-then-launch path — no per-frame
   streaming.)
+
+Removing:
+- **AutoRetouch_Remove** (`remove_auto_retouch_selected`, 2026-12-09) — strips
+  OUR retouch from the selected frames' history: every retouch history entry whose
+  `multi_name` is "film dust" or "sensor dust" (the labels the two actions write),
+  enabled or not. Hand-drawn retouch (any other instance) stays. The XMP work is
+  Python (`remove_retouch.py`, manifest `remove_manifest.txt` with `LABEL|…` +
+  `index|sidecar` lines; prints `REMOVED|…` / `NONE|…` / `ERR|…`), then Lua
+  `apply_sidecar`s the changed frames and prints the counts. Per frame
+  (`remove_instances`):
+  - the removed entries go; the rest are renumbered 0..n-1 and history_end drops
+    by the removed entries below it;
+  - masks_history: a row whose `mask_num` is a removed step goes, a row of a
+    surviving step is renumbered to its new num (darktable attaches rows by step
+    number and DROPS rows naming no step — a stale number = a retouch that heals
+    nothing), and the forms only our instances used (their retouch form ids,
+    their blend group + its members) go from every snapshot. Forms a surviving
+    retouch or blend group still references are kept;
+  - `iop_order_list` loses the `retouch,<prio>` pairs no surviving entry uses
+    (priority 0 always stays);
+  - an emptied list becomes `<rdf:Seq/>`; change_timestamp + hash re-stamped.
+  Originals are backed up to `%TEMP%/darktable_autoretouch_remove_<ts>/backup/`
+  (`<index>_<sidecar name>`); each XMP is written via a temp file + rename.
+  It also CLEANS frames broken by an older AutoNegadoctor_Remove (it renumbered
+  history but not masks_history, leaving our rows at stale numbers — fixed the
+  same day, see auto_negadoctor/CLAUDE.md): those rows name no step and only
+  forms of ours, so they go. Guarded by `tests/test_remove_retouch.py`
+  (synthetic histories incl. darkroom edits around ours + a hand retouch;
+  darktable-cli renders: after removal the frame renders EXACTLY like one that
+  only ever had the hand retouch; a stale mask_num heals nothing; the Lua action
+  through darktable's lua54.dll with the real Python). Dry run over the user's
+  roll 2512-2601-1: 30 of 37 XMPs change, no row or retouch of ours left.
 
 ## Known Bugs / TODOs
 

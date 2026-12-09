@@ -176,11 +176,12 @@ def test_prior_fit():
     check("extreme outputs stay normalized + inside darktable's ranges", ok)
 
 
-def random_model(seed=0, hidden=(8,), members=2):
+def random_model(seed=0, hidden=(8,), members=2, spatial=False):
     rng = np.random.default_rng(seed)
-    w = {"mu": rng.normal(0, 0.1, nd.N_FEATURES), "sd": np.ones(nd.N_FEATURES)}
+    n_in = nd.N_FEATURES + (nd.N_SPATIAL if spatial else 0)
+    w = {"mu": rng.normal(0, 0.1, n_in), "sd": np.ones(n_in)}
     for k in range(members):
-        d = nd.N_FEATURES
+        d = n_in
         for i, h in enumerate(hidden):
             w[f"m{k}.l{i}.w"] = rng.normal(0, 0.2, (h, d))
             w[f"m{k}.l{i}.b"] = np.zeros(h)
@@ -193,8 +194,57 @@ def random_model(seed=0, hidden=(8,), members=2):
             "members": members, "hidden": list(hidden), "agree_kappa": 1.0,
             "prior": {k: (list(v) if isinstance(v, list) else float(v))
                       for k, v in PRIOR.items()},
-            "tone_mode": "quantile", "wb_gray": True}
+            "tone_mode": "quantile", "wb_gray": True, "spatial": spatial}
     return nd.DirectModel(meta, w)
+
+
+def test_spatial_inputs():
+    """The optional spatial inputs (trainer knob `spatial`, 2026-12-09): where
+    the light sits, the same for a turned / flipped / 2x frame."""
+    print("optional spatial inputs:")
+    h, w = 240, 360
+    yy, xx = np.meshgrid((np.arange(h) + 0.5) / h * 2 - 1,
+                         (np.arange(w) + 0.5) / w * 2 - 1, indexing="ij")
+    # a print-DARK subject in the middle (a thin negative) on a print-BRIGHT
+    # surround (a dense one): a backlit portrait
+    dens = (np.where(np.hypot(xx, yy) < 0.45, 0.15, 0.9)[..., None]
+            + np.array([0.0, 0.02, 0.04]))
+    lin = (np.asarray(DMIN[:3]) / 10 ** dens).astype(np.float32)
+    border = (6, 6, 6, 6)
+    sp = nd.spatial_features(lin, border, DMIN)
+    f = dict(zip(nd.SPATIAL_NAMES, np.round(sp, 3)))
+    check("a dark subject in the centre on a bright surround reads as one",
+          f["sp_centre_med"] < -0.5 and f["sp_dark_r"] < -0.2
+          and f["sp_bright_r"] > 0 and abs(f["sp_ring_med"]) < 1e-9, f)
+    turned = nd.spatial_features(np.ascontiguousarray(np.rot90(lin)), border, DMIN)
+    flipped = nd.spatial_features(np.ascontiguousarray(lin[::-1, ::-1]), border, DMIN)
+    check("a turned or flipped frame gives the same numbers",
+          np.allclose(sp, turned, atol=0.02) and np.allclose(sp, flipped, atol=1e-9),
+          (np.abs(sp - turned).max(), np.abs(sp - flipped).max()))
+    big = np.repeat(np.repeat(lin, 2, axis=0), 2, axis=1)
+    sp2 = nd.spatial_features(big, tuple(2 * v for v in border), DMIN)
+    check("2x resolution == 1x", np.allclose(sp, sp2, atol=0.02),
+          np.abs(sp - sp2).max())
+    ctx = np.zeros(nd.N_SUMMARY)
+    f0, a0, s0 = nd.frame_inputs(lin, border, DMIN, ctx, 1.0)
+    f1, a1, s1 = nd.frame_inputs(lin, border, DMIN, ctx, 1.0, spatial=True)
+    check("frame_inputs(spatial=True) = the same inputs + the spatial ones",
+          len(f0) == nd.N_FEATURES and len(f1) == nd.N_FEATURES + nd.N_SPATIAL
+          and np.array_equal(f1[:nd.N_FEATURES], f0) and np.allclose(f1[nd.N_FEATURES:], sp)
+          and np.array_equal(a0, a1) and np.array_equal(s0, s1))
+    m = random_model(spatial=True)
+    p, _i = m.predict_frame(lin, border, DMIN, ctx, 1.0)
+    want = m.predict(f1[None], a1[None], [DMIN], s1[None])[0]
+    check("a model trained with them gets them at inference (predict_frame)",
+          m.spatial and all(np.allclose(p[k], want[k]) for k in p))
+    plain = random_model()
+    try:
+        nd.DirectModel(dict(plain.meta, spatial=True), plain.weights)
+        check("a model whose weights don't take the spatial inputs is refused", False)
+    except ValueError:
+        check("a model whose weights don't take the spatial inputs is refused", True)
+    check("a model without the flag (all models before) reads the plain inputs",
+          not plain.spatial and len(plain.mu) == nd.N_FEATURES)
 
 
 def test_model_io(tmp):
@@ -219,12 +269,12 @@ def test_model_io(tmp):
 
 def test_process_roll(tmp):
     print("process_roll with the inversion stage's INVERSION_NN_MODEL:")
-    from test_bw import _make_roll, ORANGE_TINT, BW_TINT
+    from test_bw import _make_roll, crop_fallback, ORANGE_TINT, BW_TINT
     m = random_model(seed=5)
     d = Path(tmp) / "proll_model"
     m.save(d)
     m = nd.DirectModel.load(d)
-    with tempfile.TemporaryDirectory() as rt:
+    with tempfile.TemporaryDirectory() as rt, crop_fallback():
         paths = _make_roll(rt, ORANGE_TINT, n=3, w=240, h=180)
         cfg = an.DEFAULT_TUNING._replace(INVERSION_NN_MODEL="")   # NN base + crop
         none, r0 = an.process_roll(paths, {}, cfg=cfg)
@@ -300,7 +350,7 @@ def test_process_roll(tmp):
               _r is None and all("NN model can't load" in (f.get("error") or "")
                                  for f in bad), [f.get("error") for f in bad][:1])
     # without a B&W prior the model can't invert a B&W roll: it fails
-    with tempfile.TemporaryDirectory() as rt:
+    with tempfile.TemporaryDirectory() as rt, crop_fallback():
         paths = _make_roll(rt, BW_TINT, n=3, w=240, h=180)
         frames, roll = an.process_roll(paths, {}, cfg=an.DEFAULT_TUNING._replace(
             INVERSION_NN_MODEL=str(d)))
@@ -317,7 +367,7 @@ def test_process_roll(tmp):
     m = nd.DirectModel.load(dbw)
     for tint, label in ((BW_TINT, "tinted"), (np.array([0.45, 0.45, 0.45],
                                                          np.float32), "neutral")):
-        with tempfile.TemporaryDirectory() as rt:
+        with tempfile.TemporaryDirectory() as rt, crop_fallback():
             paths = _make_roll(rt, tint, n=3, w=240, h=180)
             frames, roll = an.process_roll(paths, {}, cfg=an.DEFAULT_TUNING._replace(
                 INVERSION_NN_MODEL=str(dbw)))
@@ -541,6 +591,7 @@ def main():
     sys.stdout.reconfigure(errors="replace")
     test_numpy_matches_torch()
     test_resolution_invariance()
+    test_spatial_inputs()
     test_prior_fit()
     test_bw_prior()
     test_schema_field()

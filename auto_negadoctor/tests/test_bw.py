@@ -25,6 +25,7 @@ asserts:
 Run: uv run python auto_negadoctor/tests/test_bw.py
 """
 
+import contextlib
 import os
 import sys
 import tempfile
@@ -81,6 +82,36 @@ def _make_roll(tmp, tint, prefix="BW", n=3, w=240, h=180, jitter=None):
     return paths
 
 
+
+@contextlib.contextmanager
+def crop_fallback():
+    """The synthetic frames are holder + scene + a base patch, with no film rebate:
+    outside what a crop model was trained on. A model may find no edge there and
+    fail the roll (nn_crop_09Dec2026 does on the orange roll, 2026-12-09), and
+    whether it does depends on the model, not on what these tests check (film
+    type, film base, inversion, GT plumbing; the crop has test_crop_nn). So a
+    frame the real crop gives up on takes a fixed 10% margin; every other frame
+    keeps the real crop. A rebate on the synthetic frame is no way out: bright
+    enough for the crop, it becomes the film base, which the default vignette
+    pushes past Dmin's 1.5 cap at the edge."""
+    import crop_nn
+    real = crop_nn.CropModel.decide_roll
+
+    def decide(self, items, quantile=None):
+        out = []
+        for it, (border, info) in zip(items, real(self, items, quantile)):
+            if border is None:
+                h, w = it["dims_hw"]
+                border = (w // 10, h // 10, w // 10, h // 10)
+                info = {k: v for k, v in info.items() if k != "error"}
+            out.append((border, info))
+        return out
+    crop_nn.CropModel.decide_roll = decide
+    try:
+        yield
+    finally:
+        crop_nn.CropModel.decide_roll = real
+
 BW_TINT = np.array([0.42, 0.41, 0.53], dtype=np.float32)     # cool bluish grey
 BW_NEUTRAL = np.array([0.45, 0.45, 0.45], dtype=np.float32)  # white-balanced scan
 ORANGE_TINT = np.array([1.30, 0.76, 0.40], dtype=np.float32)  # colour-neg base
@@ -95,7 +126,7 @@ def _spread(lin, params):
 
 def run():
     print("test_bw:")
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() as tmp, crop_fallback():
         bw_paths = _make_roll(tmp, BW_TINT, "BW")
 
         # --- auto: a grey roll is detected B&W by its colour ---

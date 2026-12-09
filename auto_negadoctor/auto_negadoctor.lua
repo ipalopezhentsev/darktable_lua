@@ -31,6 +31,10 @@ local script_dir = debug.getinfo(1).source:match("@?(.*[/\\])")
 -- helpers shared by all three auto_* plugins.
 package.path = package.path .. ";" .. script_dir .. "../common/?.lua"
 local dtu = require("dt_utils")
+-- common/dt_flip.lua = the flip module's orientation entries in an XMP (shared
+-- with auto_retouch; tested through darktable's lua54.dll by
+-- tests/test_orientation.py).
+local nflip = require("dt_flip")
 
 -- Set up logging
 --NOTE in event handlers it won't apply and needs to be set up again!
@@ -125,7 +129,8 @@ end
 -- flow): one `OK|stem|params=<hex>|crop=L,T,R,B` line per frame, where
 -- params are the user's corrections applied over the auto analysis (auto where
 -- none) and crop is normalized [left,top,right,bottom] positions in [0,1], or
--- `none`. Returns a results list (or nil when the file is missing/empty).
+-- `none`; optionally followed by `|flip=<code>|flip_base=<code>`.
+-- Returns a results list (or nil when the file is missing/empty).
 local function parse_applied_results(results_file_path)
   local file = io.open(results_file_path, "r")
   if not file then
@@ -151,11 +156,19 @@ local function parse_applied_results(results_file_path)
                      right = tonumber(r), bottom = tonumber(b) }
           end
         end
+        -- Orientation (optional, after crop): `flip=<code>` = the flip code the
+        -- frame must carry to show what the UI showed (the crop positions are
+        -- in that frame), `flip_base=<code>` = the frame's base orientation
+        -- at export time (see apply_orientation). Absent = keep darktable's.
+        local flip = tonumber(rest:match("|flip=(%-?%d+)"))
+        local flip_base = tonumber(rest:match("|flip_base=(%-?%d+)"))
         results[#results + 1] = {
           status = "success",
           filename = filename,
           params_hex = params_hex,
           crop = crop,
+          flip = flip and math.tointeger(flip),
+          flip_base = flip_base and math.tointeger(flip_base),
         }
       else
         dlog.msg(dlog.warn, "parse_applied_results", "Malformed OK line: " .. line)
@@ -288,36 +301,56 @@ local function xmp_with_modules_disabled(xmp_content, opset)
   return xmp_content
 end
 
--- Continuous edit: for each image that already has an ACTIVE negadoctor entry,
--- temporarily disable the apply-flow modules (negadoctor + crop + lens) in its
--- XMP and reload, so the analysis export is the clean negative. Returns two
--- lists: restore records { image, xmp_path, original } for restore_xmps(), and
--- applied-state records { stem, negadoctor, crop } capturing the currently
--- applied params so Python can seed the debug UI from the XMP (continuous edit).
+-- The XMP the analysis export must render: on an inverted frame (active
+-- negadoctor) the apply-flow modules (negadoctor + crop + lens) disabled, and on
+-- any frame our own flip entries neutralized (dt_flip.neutralize), so the
+-- export is taken at the frame's BASE orientation — a frame turned by us is
+-- analysed unturned, like the rest of the roll. Returns the clean content and
+-- whether negadoctor/crop/lens were disabled.
+local function clean_export_xmp(xmp_content)
+  local inverted = has_enabled_module(xmp_content, "negadoctor")
+  local clean = xmp_content
+  if inverted then
+    clean = xmp_with_modules_disabled(clean, CLEAN_EXPORT_OPS)
+  end
+  clean = nflip.neutralize(clean)
+  return clean, inverted
+end
+
+-- Continuous edit: for each image whose XMP differs from its clean export state
+-- (clean_export_xmp: an ACTIVE negadoctor, or a flip entry of ours), temporarily
+-- write the clean XMP and reload, so the analysis export is the clean,
+-- unturned negative. Returns two lists: restore records { image, xmp_path,
+-- original } for restore_xmps(), and applied-state records { stem, negadoctor,
+-- crop } capturing the currently applied params of the INVERTED frames so
+-- Python can seed the debug UI from the XMP (continuous edit).
 -- Only frames actually changed are recorded.
 local function disable_modules_for_clean_export(images)
   local restore_records = {}
   local applied_state = {}
   for i, image in ipairs(images) do
     local xmp_content, xmp_path = read_xmp(image)
-    if xmp_content and xmp_path and has_enabled_module(xmp_content, "negadoctor") then
-      local disabled = xmp_with_modules_disabled(xmp_content, CLEAN_EXPORT_OPS)
-      if disabled ~= xmp_content then
+    if xmp_content and xmp_path then
+      local clean, inverted = clean_export_xmp(xmp_content)
+      if clean ~= xmp_content then
         local file = io.open(xmp_path, "w")
         if file then
-          file:write(disabled)
+          file:write(clean)
           file:close()
           image:apply_sidecar(xmp_path)
           restore_records[#restore_records + 1] =
             { image = image, xmp_path = xmp_path, original = xmp_content }
-          local base_name = image.filename:match("(.+)%..+$") or image.filename
-          applied_state[#applied_state + 1] = {
-            stem = df.sanitize_filename(base_name),
-            negadoctor = active_module_params(xmp_content, "negadoctor"),
-            crop = active_module_params(xmp_content, "crop"),
-          }
+          if inverted then
+            local base_name = image.filename:match("(.+)%..+$") or image.filename
+            applied_state[#applied_state + 1] = {
+              stem = df.sanitize_filename(base_name),
+              negadoctor = active_module_params(xmp_content, "negadoctor"),
+              crop = active_module_params(xmp_content, "crop"),
+            }
+          end
           dlog.msg(dlog.info, "disable_modules_for_clean_export",
-            "Temporarily disabled negadoctor/crop/lens for " .. image.filename)
+            "Temporarily exporting the clean negative (no negadoctor/crop/lens, " ..
+            "base orientation) for " .. image.filename)
         else
           dlog.msg(dlog.warn, "disable_modules_for_clean_export",
             "Could not open XMP to disable modules: " .. xmp_path)
@@ -374,15 +407,38 @@ local function safe_stem_of(image)
 end
 
 -- Fingerprint of what the analysis export of `image` renders right now: the
--- XMP pipeline (minus negadoctor/crop/lens when they get disabled for the clean
--- export, exactly as disable_modules_for_clean_export does) + the export recipe.
--- nil when the XMP can't be read (=> never reuse).
+-- XMP pipeline as the clean export renders it (clean_export_xmp: minus
+-- negadoctor/crop/lens when they get disabled, our flip entries neutralized to
+-- the base orientation — so applying a turn doesn't force a re-export) + the
+-- export recipe. nil when the XMP can't be read (=> never reuse).
 local function export_fingerprint(image)
   local xmp_content = read_xmp(image)
   if not xmp_content then return nil end
-  local excluded = has_enabled_module(xmp_content, "negadoctor") and CLEAN_EXPORT_OPS or {}
+  local clean, inverted = clean_export_xmp(xmp_content)
+  local excluded = inverted and CLEAN_EXPORT_OPS or {}
   return dtu.fnv1a64_hex(EXPORT_SETTINGS_SIG .. "\n" ..
-                         dtu.pipeline_signature(xmp_content, excluded))
+                         dtu.pipeline_signature(clean, excluded))
+end
+
+-- Orientation facts of the selection for Python (orientation_state.txt, one
+-- `stem|base=<code>|now=<code>` line per frame with an XMP): `base` = the flip
+-- code the analysis export is rendered at (before our first flip entry), `now`
+-- = what darktable shows. Codes as darktable stores them (-1 = autodetect,
+-- resolved by Python from the raw's EXIF).
+local function write_orientation_state(export_dir, images)
+  local f = io.open(export_dir .. "/orientation_state.txt", "w")
+  if not f then
+    dlog.msg(dlog.warn, "write_orientation_state", "Could not write orientation_state.txt")
+    return
+  end
+  for i, image in ipairs(images) do
+    local xmp_content = read_xmp(image)
+    if xmp_content then
+      local st = nflip.state(xmp_content)
+      f:write(string.format("%s|base=%d|now=%d\n", safe_stem_of(image), st.base, st.now))
+    end
+  end
+  f:close()
 end
 
 -- The selection as export-reuse frame records (dt_utils.find_reusable_export).
@@ -538,8 +594,8 @@ local float_to_le_hex = dtu.float_to_le_hex
 -- Helper: Create crop module XML entry (modversion 3). params = 4 LE floats
 -- (left, top, right, bottom edge positions in [0,1]) + 8 zero bytes (angle +
 -- pad). The crop module runs after flip in the pipe, so these positions are in
--- the displayed/oriented frame - the same basis as the exported TIFF the crop
--- was measured on (no orientation conversion needed).
+-- the displayed/oriented frame: the UI maps its crop by the frame's turn into
+-- the frame the flip entry (apply_orientation) makes darktable show.
 local function create_crop_module_xml(num, params_hex)
   return string.format([[     <rdf:li
       darktable:num="%d"
@@ -619,8 +675,8 @@ end
 -- Annotate+apply flow: insert a NEW crop history entry from normalized
 -- [left, top, right, bottom] positions in [0,1] (the user's crop annotation, or
 -- the auto content border). Like negadoctor, a fresh active step on top so the
--- just-computed crop wins; orientation is preserved (the flip entry is never
--- touched, and crop positions are in the displayed frame).
+-- just-computed crop wins. The positions are in the displayed frame, so
+-- apply_orientation must have run first (and succeeded).
 local function apply_crop_new_item(image, crop)
   dlog.msg(dlog.info, "apply_crop_new_item", string.format(
     "Called for %s L=%.4f T=%.4f R=%.4f B=%.4f",
@@ -839,9 +895,108 @@ local function apply_lens_in_place(image, vignette)
   return outcome, nil
 end
 
+-- Make the frame show the orientation the UI showed, before its crop is
+-- applied (the crop positions are in that frame). `flip` = the flip code it
+-- must carry, `flip_base` = its base orientation at export time (the flip
+-- before our first entry; our own entries never change it). Returns
+--   "none"    no orientation fields (an older session): darktable's kept,
+--   "kept"    darktable already shows it,
+--   "turned"  a marked flip entry (dt_flip.entry_xml) was added,
+--   "changed" the base orientation changed in darktable since the export:
+--             nothing written, and the crop must be skipped too,
+-- or false, error.
+local function apply_orientation(image, result_data)
+  if result_data.flip == nil or result_data.flip_base == nil then return "none" end
+  local ok, outcome = pcall(function()
+    local xmp_content, xmp_path = read_xmp(image)
+    if not xmp_path or not xmp_content then
+      error("No XMP sidecar for " .. image.filename)
+    end
+    local st = nflip.state(xmp_content)
+    if st.base ~= result_data.flip_base then
+      dlog.msg(dlog.warn, "apply_orientation", string.format(
+        "%s: base orientation %d at export, %d now - not turning, not cropping",
+        image.filename, result_data.flip_base, st.base))
+      return "changed"
+    end
+    if st.now == result_data.flip then return "kept" end
+    local new_num
+    xmp_content, new_num = insert_history_entry(xmp_content, function(num)
+      return nflip.entry_xml(num, result_data.flip)
+    end)
+    dlog.msg(dlog.info, "apply_orientation", string.format(
+      "%s: flip %d -> %d (new entry num=%d)", image.filename, st.now,
+      result_data.flip, new_num))
+    finalize_xmp(image, xmp_path, xmp_content, "apply_orientation")
+    return "turned"
+  end)
+  if not ok then
+    dlog.msg(dlog.error, "apply_orientation", string.format("Failed: %s", tostring(outcome)))
+    return false, tostring(outcome)
+  end
+  return outcome
+end
+
+-- Apply one frame's results (applied_results.txt line) to its image: vignette
+-- (lens) first - it precedes negadoctor in the pipe and the negadoctor params
+-- assume vignette-corrected input -, then the orientation, the crop (in the
+-- oriented frame) and negadoctor, each as a NEW history item. Counts into
+-- `stats`.
+local function apply_frame_results(image, result_data, vignette, stats)
+  if vignette and vignette.params then
+    local lens_outcome, lens_err = apply_lens_in_place(image, vignette)
+    if lens_outcome == "applied" then
+      stats.lens_applied = stats.lens_applied + 1
+    elseif lens_outcome == "kept" then
+      stats.lens_kept = stats.lens_kept + 1
+    else
+      dt.print(string.format(_("  Warning: lens/vignette apply failed: %s"),
+        lens_err or "Unknown error"))
+    end
+  end
+
+  local orient, orient_err = apply_orientation(image, result_data)
+  if orient == "turned" then
+    stats.turned = stats.turned + 1
+  elseif orient == "changed" then
+    stats.orient_skipped = stats.orient_skipped + 1
+    dt.print(string.format(
+      _("  Warning: %s was re-oriented in darktable since the export - its turn and crop were NOT applied (re-run to redo them)"),
+      image.filename))
+  elseif orient == false then
+    stats.orient_skipped = stats.orient_skipped + 1
+    dt.print(string.format(_("  Warning: orientation apply failed (crop skipped): %s"),
+      orient_err or "Unknown error"))
+  end
+
+  -- crop (user annotation, else auto content border) as a new history item -
+  -- only in the frame it was mapped into
+  if result_data.crop and (orient == "none" or orient == "kept" or orient == "turned") then
+    local crop_ok, crop_err = apply_crop_new_item(image, result_data.crop)
+    if crop_ok then
+      stats.cropped = stats.cropped + 1
+    else
+      stats.crop_failed = stats.crop_failed + 1
+      dt.print(string.format(_("  Warning: crop apply failed: %s"),
+        crop_err or "Unknown error"))
+    end
+  end
+
+  -- negadoctor as a NEW history item
+  local success, error_msg = apply_negadoctor_new_item(image, result_data.params_hex)
+  if success then
+    stats.applied = stats.applied + 1
+  else
+    stats.failed = stats.failed + 1
+    dt.print(string.format(_("  *** FAILED to apply: %s ***"), error_msg or "Unknown error"))
+  end
+end
+
 -- Remove all history entries whose operation is in `opset` (a set like
--- { negadoctor = true, crop = true, lens = true }) from an image's history, for
--- clean re-runs of the apply flow (which writes negadoctor + crop + lens).
+-- { negadoctor = true, crop = true, lens = true }; a value may instead be a
+-- function(entry_text) -> bool that picks WHICH entries of that operation go,
+-- e.g. flip = dt_flip.is_marked) from an image's history, for clean re-runs
+-- of the apply flow (which writes negadoctor + crop + lens + our flip entries).
 -- Renumbers the surviving entries and fixes history_end accordingly.
 -- Returns outcome ("removed", "none" or false), a per-operation count table,
 -- and error_msg.
@@ -863,7 +1018,9 @@ local function remove_modules_in_place(image, opset)
     local entries = scan_history_entries(xmp_content)
     local removed, survivors = {}, {}
     for i, entry in ipairs(entries) do
-      if opset[entry.operation] then
+      local pick = opset[entry.operation]
+      if type(pick) == "function" then pick = pick(entry.text) end
+      if pick then
         removed[#removed + 1] = entry
         counts[entry.operation] = (counts[entry.operation] or 0) + 1
       else
@@ -887,9 +1044,14 @@ local function remove_modules_in_place(image, opset)
     -- Renumber survivors sequentially in their original num order
     table.sort(survivors, function(a, b) return a.num < b.num end)
     local rebuilt = {}
+    local new_num_of, removed_nums = {}, {}
     for new_num, entry in ipairs(survivors) do
       rebuilt[#rebuilt + 1] = entry.text:gsub('darktable:num="%d+"',
         string.format('darktable:num="%d"', new_num - 1), 1)
+      new_num_of[entry.num] = new_num - 1
+    end
+    for i, entry in ipairs(removed) do
+      removed_nums[entry.num] = true
     end
 
     -- Replace the whole history <rdf:Seq> content with the rebuilt entries
@@ -912,9 +1074,17 @@ local function remove_modules_in_place(image, opset)
     xmp_content = xmp_content:gsub('darktable:history_end="%d+"',
       string.format('darktable:history_end="%d"', new_end))
 
+    -- The drawn forms (retouch brushes, masks) are filed under the number of
+    -- the step they belong to: they must follow the renumbering, else darktable
+    -- drops them and e.g. an applied retouch stops healing.
+    local masks_moved, masks_dropped
+    xmp_content, masks_moved, masks_dropped =
+      dtu.renumber_masks_history(xmp_content, new_num_of, removed_nums)
+
     dlog.msg(dlog.info, "remove_modules_in_place",
-      string.format("Removed %d entr%s, history_end %d -> %d",
-        #removed, #removed == 1 and "y" or "ies", old_end, new_end))
+      string.format("Removed %d entr%s, history_end %d -> %d (mask rows: %d renumbered, %d dropped)",
+        #removed, #removed == 1 and "y" or "ies", old_end, new_end,
+        masks_moved, masks_dropped))
 
     finalize_xmp(image, xmp_path, xmp_content, "remove_modules_in_place")
     outcome = "removed"
@@ -1016,8 +1186,8 @@ local function export_and_detect(images, debug_ui_mode, annotate_apply)
     -- Continuous edit: on the annotate-apply flow, temporarily disable any active
     -- negadoctor/crop/lens so already-inverted frames export as the clean negative
     -- the analysis needs (and capture their applied params for the UI to seed
-    -- from). Restored right after the export (before the early returns below).
-    -- Other modes abort in preflight, so this is a no-op there.
+    -- from), and put frames we turned back to their base orientation. Restored
+    -- right after the export (before the early returns below).
     if annotate_apply then
       restore_records, applied_state = disable_modules_for_clean_export(images)
     end
@@ -1097,6 +1267,11 @@ local function export_and_detect(images, debug_ui_mode, annotate_apply)
     dlog.msg(dlog.warn, "export_and_detect",
       "Could not write exif_params.txt; Python will read EXIF from the exports")
   end
+
+  -- Each frame's base / current orientation (the XMPs are back to the user's
+  -- state here), so the UI shows the frames as darktable does and knows the
+  -- flip to write for a turn.
+  write_orientation_state(export_dir, images)
 
   -- Write a manifest mapping each exported stem back to its original source
   -- file, so the temp export folder records where the frames came from.
@@ -1288,48 +1463,14 @@ local function export_and_edit()
 
   if do_apply then
     local stats = { applied = 0, failed = 0, cropped = 0, crop_failed = 0,
-                    lens_applied = 0, lens_kept = 0 }
+                    lens_applied = 0, lens_kept = 0, turned = 0, orient_skipped = 0 }
 
     for idx, result_data in ipairs(applied_results) do
     if result_data.status == "success" then
       local original_image = filename_to_image[result_data.filename]
       if original_image then
         dt.print(string.format(_("Applying annotated negadoctor to %s..."), original_image.filename))
-
-        -- vignette (lens) first - it precedes negadoctor in the pipe, and the
-        -- negadoctor params assume vignette-corrected input.
-        if vignette and vignette.params then
-          local lens_outcome, lens_err = apply_lens_in_place(original_image, vignette)
-          if lens_outcome == "applied" then
-            stats.lens_applied = stats.lens_applied + 1
-          elseif lens_outcome == "kept" then
-            stats.lens_kept = stats.lens_kept + 1
-          else
-            dt.print(string.format(_("  Warning: lens/vignette apply failed: %s"),
-              lens_err or "Unknown error"))
-          end
-        end
-
-        -- crop (user annotation, else auto content border) as a new history item
-        if result_data.crop then
-          local crop_ok, crop_err = apply_crop_new_item(original_image, result_data.crop)
-          if crop_ok then
-            stats.cropped = stats.cropped + 1
-          else
-            stats.crop_failed = stats.crop_failed + 1
-            dt.print(string.format(_("  Warning: crop apply failed: %s"),
-              crop_err or "Unknown error"))
-          end
-        end
-
-        -- negadoctor as a NEW history item
-        local success, error_msg = apply_negadoctor_new_item(original_image, result_data.params_hex)
-        if success then
-          stats.applied = stats.applied + 1
-        else
-          stats.failed = stats.failed + 1
-          dt.print(string.format(_("  *** FAILED to apply: %s ***"), error_msg or "Unknown error"))
-        end
+        apply_frame_results(original_image, result_data, vignette, stats)
       else
         stats.failed = stats.failed + 1
         dt.print(string.format(_("Warning: Could not find original image for %s"), result_data.filename))
@@ -1338,9 +1479,11 @@ local function export_and_edit()
   end
 
     dt.print(string.format(
-      _("Applied: %d negadoctor, %d cropped, %d failed; lens: %d applied, %d kept"),
-      stats.applied, stats.cropped, stats.failed + stats.crop_failed,
-      stats.lens_applied, stats.lens_kept))
+      _("Applied: %d negadoctor, %d cropped, %d turned, %d failed; lens: %d applied, %d kept%s"),
+      stats.applied, stats.cropped, stats.turned, stats.failed + stats.crop_failed,
+      stats.lens_applied, stats.lens_kept,
+      stats.orient_skipped > 0 and string.format(
+        _("; %d NOT turned/cropped (orientation changed in darktable)"), stats.orient_skipped) or ""))
   end
 
   if do_delete then
@@ -1420,47 +1563,15 @@ local function export_apply_from_folder()
   end
 
   local stats = { applied = 0, failed = 0, cropped = 0, crop_failed = 0,
-                  lens_applied = 0, lens_kept = 0, skipped = 0 }
+                  lens_applied = 0, lens_kept = 0, turned = 0, orient_skipped = 0,
+                  skipped = 0 }
 
   for idx, result_data in ipairs(applied_results) do
     if result_data.status == "success" then
       local original_image = filename_to_image[result_data.filename]
       if original_image then
         dt.print(string.format(_("Applying saved annotations to %s..."), original_image.filename))
-
-        -- vignette (lens) first - it precedes negadoctor in the pipe.
-        if vignette and vignette.params then
-          local lens_outcome, lens_err = apply_lens_in_place(original_image, vignette)
-          if lens_outcome == "applied" then
-            stats.lens_applied = stats.lens_applied + 1
-          elseif lens_outcome == "kept" then
-            stats.lens_kept = stats.lens_kept + 1
-          else
-            dt.print(string.format(_("  Warning: lens/vignette apply failed: %s"),
-              lens_err or "Unknown error"))
-          end
-        end
-
-        -- crop (saved annotation, else auto content border) as a new history item
-        if result_data.crop then
-          local crop_ok, crop_err = apply_crop_new_item(original_image, result_data.crop)
-          if crop_ok then
-            stats.cropped = stats.cropped + 1
-          else
-            stats.crop_failed = stats.crop_failed + 1
-            dt.print(string.format(_("  Warning: crop apply failed: %s"),
-              crop_err or "Unknown error"))
-          end
-        end
-
-        -- negadoctor as a NEW history item
-        local success, error_msg = apply_negadoctor_new_item(original_image, result_data.params_hex)
-        if success then
-          stats.applied = stats.applied + 1
-        else
-          stats.failed = stats.failed + 1
-          dt.print(string.format(_("  *** FAILED to apply: %s ***"), error_msg or "Unknown error"))
-        end
+        apply_frame_results(original_image, result_data, vignette, stats)
       else
         -- a frame in the folder that isn't in the current selection
         stats.skipped = stats.skipped + 1
@@ -1469,16 +1580,21 @@ local function export_apply_from_folder()
   end
 
   dt.print(string.format(
-    _("Apply-from-folder complete: %d negadoctor, %d cropped, %d failed; lens: %d applied, %d kept; %d not selected"),
-    stats.applied, stats.cropped, stats.failed + stats.crop_failed,
-    stats.lens_applied, stats.lens_kept, stats.skipped))
+    _("Apply-from-folder complete: %d negadoctor, %d cropped, %d turned, %d failed; lens: %d applied, %d kept; %d not selected%s"),
+    stats.applied, stats.cropped, stats.turned, stats.failed + stats.crop_failed,
+    stats.lens_applied, stats.lens_kept, stats.skipped,
+    stats.orient_skipped > 0 and string.format(
+      _("; %d NOT turned/cropped (orientation changed in darktable)"), stats.orient_skipped) or ""))
 end
 
 -- Mode 4: remove the apply-flow modules (negadoctor + crop + lens/vignette)
 -- from the history of all selected frames, for a clean re-run. This strips ALL
 -- crop and lens entries too, so a manually-set crop or lens distortion/TCA
--- correction would also be removed (re-apply it afterwards if needed).
-local REMOVE_OPS = { negadoctor = true, crop = true, lens = true }
+-- correction would also be removed (re-apply it afterwards if needed). Of the
+-- flip (orientation) entries only OURS go (marked by dt_flip), so the frame
+-- returns to the orientation it had before auto_negadoctor turned it.
+local REMOVE_OPS = { negadoctor = true, crop = true, lens = true,
+                     flip = nflip.is_marked }
 
 local function remove_negadoctor_selected()
   dlog.log_level(dlog.info)
@@ -1492,7 +1608,7 @@ local function remove_negadoctor_selected()
   end
 
   local stats = { removed = 0, none = 0, failed = 0,
-                  negadoctor = 0, crop = 0, lens = 0 }
+                  negadoctor = 0, crop = 0, lens = 0, flip = 0 }
   for i, image in ipairs(images) do
     local outcome, counts, error_msg = remove_modules_in_place(image, REMOVE_OPS)
     if outcome == "removed" then
@@ -1510,9 +1626,9 @@ local function remove_negadoctor_selected()
   end
 
   dt.print(string.format(
-    _("Remove: %d frame(s) cleaned, %d had none, %d failed (entries: %d negadoctor, %d crop, %d lens)"),
+    _("Remove: %d frame(s) cleaned, %d had none, %d failed (entries: %d negadoctor, %d crop, %d lens, %d orientation)"),
     stats.removed, stats.none, stats.failed,
-    stats.negadoctor, stats.crop, stats.lens))
+    stats.negadoctor, stats.crop, stats.lens, stats.flip))
 end
 
 -- ===================================================================
@@ -1593,7 +1709,7 @@ dt.gui.libs.image.register_action(
     "AutoNegadoctor_Remove",
     _("Remove negadoctor + crop + vignette from history"),
     function() remove_negadoctor_selected() end,
-    _("Strip negadoctor, crop and lens/vignette entries from the selected images' history for a fresh run (also removes a manual crop or lens correction)")
+    _("Strip negadoctor, crop and lens/vignette entries (and the orientation entries auto negadoctor added) from the selected images' history for a fresh run (also removes a manual crop or lens correction)")
 )
 
 dt.register_event(

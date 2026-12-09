@@ -1,0 +1,804 @@
+{
+  "method_desc": "train+cv(hidden=[16], ensemble=5, epochs=400, radius=0.01, bias=1, base=chain_06Dec2026)",
+  "prep_seconds": 154.48,
+  "prep_seconds_by_roll": {
+    "1905-1": 9.51,
+    "2209-3": 9.34,
+    "2305-1": 15.21,
+    "2306-07-1": 9.85,
+    "2308-10-1": 10.91,
+    "2404-06-1": 13.74,
+    "2406-07-1": 14.07,
+    "2410-1": 13.7,
+    "2506-1": 15.12,
+    "2510-11-1": 15.34,
+    "2511-12-1": 13.9,
+    "2512-2601-1": 13.78
+  },
+  "trial_count": 45,
+  "objective_initial": 0.8506,
+  "objective_final": 1.4893,
+  "trace": {
+    "method": "film_base_nn_train",
+    "trials": 45,
+    "improvements": []
+  },
+  "aggregate": {
+    "n_rolls": 8,
+    "wrong_rolls": 6,
+    "base_wrong_rolls": 2,
+    "new_wrong_rolls": 5,
+    "objective": 1.4893,
+    "base_objective": 0.8512000000000001,
+    "median_error_d": 0.02475,
+    "base_median_error_d": 0.00825,
+    "max_error_d": 0.8776,
+    "base_max_error_d": 0.8706,
+    "base_tol_d": 0.02,
+    "scored": "out-of-fold (held-out)",
+    "verdict": "DO NOT ADOPT"
+  },
+  "per_roll": {
+    "2305-1": {
+      "n": 1,
+      "error_d": 0.3225,
+      "right": false,
+      "base_error_d": 0.007,
+      "approved": "DSC_0001",
+      "approved_source": "approved_auto"
+    },
+    "2404-06-1": {
+      "n": 1,
+      "error_d": 0.0263,
+      "right": false,
+      "base_error_d": 0.0084,
+      "approved": "DSC_0001",
+      "approved_source": "approved_auto"
+    },
+    "2406-07-1": {
+      "n": 1,
+      "error_d": 0.0179,
+      "right": true,
+      "base_error_d": 0.0015,
+      "approved": "DSC_0001",
+      "approved_source": "override"
+    },
+    "2410-1": {
+      "n": 1,
+      "error_d": 0.8776,
+      "right": false,
+      "base_error_d": 0.8706,
+      "approved": "DSC_0001",
+      "approved_source": "override"
+    },
+    "2506-1": {
+      "n": 1,
+      "error_d": 0.0232,
+      "right": false,
+      "base_error_d": 0.0067,
+      "approved": "DSC_0002",
+      "approved_source": "approved_auto"
+    },
+    "2510-11-1": {
+      "n": 1,
+      "error_d": 0.0162,
+      "right": true,
+      "base_error_d": 0.0206,
+      "approved": "DSC_0002",
+      "approved_source": "override"
+    },
+    "2511-12-1": {
+      "n": 1,
+      "error_d": 0.0201,
+      "right": false,
+      "base_error_d": 0.0081,
+      "approved": "DSC_0002",
+      "approved_source": "approved_auto"
+    },
+    "2512-2601-1": {
+      "n": 1,
+      "error_d": 0.3396,
+      "right": false,
+      "base_error_d": 0.0107,
+      "approved": "DSC_0001",
+      "approved_source": "override"
+    }
+  },
+  "per_frame": [
+    {
+      "roll": "2305-1",
+      "stem": "DSC_0001",
+      "gt_source": "approved_auto",
+      "gt_value": "re-measured",
+      "analytical_stem": "DSC_0001",
+      "base_error_d": 0.007,
+      "base_right": true,
+      "gt_norm": [
+        26.5068,
+        14.7641,
+        10.9407
+      ],
+      "analytical_norm": [
+        26.1431,
+        14.5285,
+        10.7745
+      ],
+      "error_d": 0.3225,
+      "right": false,
+      "nn_norm": [
+        14.2227,
+        7.0265,
+        5.8312
+      ],
+      "mass": 0.93,
+      "gt_digest": "144cd67ce4be8714",
+      "base_stale": "2026-12-05_003021_film_base_nn_02: its ground truth changed since that session (digest 313c559e7ff8b704 -> 144cd67ce4be8714)"
+    },
+    {
+      "roll": "2404-06-1",
+      "stem": "DSC_0001",
+      "gt_source": "approved_auto",
+      "gt_value": "re-measured",
+      "analytical_stem": "DSC_0001",
+      "base_error_d": 0.0084,
+      "base_right": true,
+      "gt_norm": [
+        27.0057,
+        15.2348,
+        8.8334
+      ],
+      "analytical_norm": [
+        26.5522,
+        15.0179,
+        8.6634
+      ],
+      "error_d": 0.0263,
+      "right": false,
+      "nn_norm": [
+        25.8987,
+        14.3404,
+        8.484
+      ],
+      "mass": 0.543,
+      "gt_digest": "95c668da2a00b5c6",
+      "base_stale": "2026-12-05_003021_film_base_nn_02: its ground truth changed since that session (digest 8648d1fea89eae72 -> 95c668da2a00b5c6)"
+    },
+    {
+      "roll": "2406-07-1",
+      "stem": "DSC_0001",
+      "gt_source": "override",
+      "gt_value": "re-measured",
+      "analytical_stem": "DSC_0001",
+      "base_error_d": 0.0015,
+      "base_right": true,
+      "gt_norm": [
+        28.0905,
+        15.483,
+        9.2874
+      ],
+      "analytical_norm": [
+        28.0648,
+        15.4295,
+        9.2734
+      ],
+      "error_d": 0.0179,
+      "right": true,
+      "nn_norm": [
+        29.2736,
+        16.0513,
+        9.5564
+      ],
+      "mass": 0.925,
+      "gt_digest": "afae904f27dfc342",
+      "base_stale": "2026-12-05_003021_film_base_nn_02: its ground truth changed since that session (digest 83044da86e4f4e74 -> afae904f27dfc342)"
+    },
+    {
+      "roll": "2410-1",
+      "stem": "DSC_0001",
+      "gt_source": "override",
+      "gt_value": "re-measured",
+      "analytical_stem": "DSC_0002",
+      "base_error_d": 0.8706,
+      "base_right": false,
+      "gt_norm": [
+        7.5924,
+        3.0528,
+        1.204
+      ],
+      "analytical_norm": [
+        26.8698,
+        15.2821,
+        8.9374
+      ],
+      "error_d": 0.8776,
+      "right": false,
+      "nn_norm": [
+        27.2286,
+        15.4361,
+        9.0825
+      ],
+      "mass": 0.477,
+      "gt_digest": "ac9c6a76efd3057c",
+      "base_stale": "2026-12-05_003021_film_base_nn_02: its ground truth changed since that session (digest 4992581ccea9560b -> ac9c6a76efd3057c)"
+    },
+    {
+      "roll": "2506-1",
+      "stem": "DSC_0002",
+      "gt_source": "approved_auto",
+      "gt_value": "re-measured",
+      "analytical_stem": "DSC_0002",
+      "base_error_d": 0.0067,
+      "base_right": true,
+      "gt_norm": [
+        102.5404,
+        58.2182,
+        30.9484
+      ],
+      "analytical_norm": [
+        101.1087,
+        57.6414,
+        30.4774
+      ],
+      "error_d": 0.0232,
+      "right": false,
+      "nn_norm": [
+        97.2016,
+        55.5293,
+        29.5648
+      ],
+      "mass": 0.834,
+      "gt_digest": "829db5136a9b018f",
+      "base_stale": "2026-12-05_003021_film_base_nn_02: its ground truth changed since that session (digest 3d7b3eb6115c37ee -> 829db5136a9b018f)"
+    },
+    {
+      "roll": "2510-11-1",
+      "stem": "DSC_0002",
+      "gt_source": "override",
+      "gt_value": "re-measured",
+      "analytical_stem": "DSC_0039",
+      "base_error_d": 0.0206,
+      "base_right": false,
+      "gt_norm": [
+        85.0527,
+        47.1262,
+        25.9335
+      ],
+      "analytical_norm": [
+        85.5157,
+        47.1822,
+        27.1319
+      ],
+      "error_d": 0.0162,
+      "right": true,
+      "nn_norm": [
+        85.3193,
+        46.786,
+        26.9221
+      ],
+      "mass": 0.884,
+      "gt_digest": "c7ad3abfae7e0324",
+      "base_error_d_insample": 0.0196,
+      "base_from": "2026-12-05_003021_film_base_nn_02"
+    },
+    {
+      "roll": "2511-12-1",
+      "stem": "DSC_0002",
+      "gt_source": "approved_auto",
+      "gt_value": "re-measured",
+      "analytical_stem": "DSC_0002",
+      "base_error_d": 0.0081,
+      "base_right": true,
+      "gt_norm": [
+        88.0066,
+        49.0815,
+        27.1901
+      ],
+      "analytical_norm": [
+        86.8221,
+        48.6049,
+        26.6879
+      ],
+      "error_d": 0.0201,
+      "right": false,
+      "nn_norm": [
+        84.0186,
+        46.8667,
+        26.3671
+      ],
+      "mass": 0.369,
+      "gt_digest": "3ef55fe092fef386",
+      "base_stale": "2026-12-05_003021_film_base_nn_02: its ground truth changed since that session (digest 9153f17e289fb770 -> 3ef55fe092fef386)"
+    },
+    {
+      "roll": "2512-2601-1",
+      "stem": "DSC_0001",
+      "gt_source": "override",
+      "gt_value": "re-measured",
+      "analytical_stem": "DSC_0021",
+      "base_error_d": 0.0107,
+      "base_right": true,
+      "gt_norm": [
+        96.1492,
+        45.5316,
+        28.3296
+      ],
+      "analytical_norm": [
+        93.8129,
+        44.4758,
+        27.7998
+      ],
+      "error_d": 0.3396,
+      "right": false,
+      "nn_norm": [
+        45.1896,
+        20.8313,
+        16.2416
+      ],
+      "mass": 0.6,
+      "gt_digest": "3ca898e7e05c0663"
+    }
+  ],
+  "verdict": {
+    "adopt": false,
+    "wrong": 6,
+    "base_wrong": 2,
+    "new_wrong": 5,
+    "objective": 1.4893,
+    "base_objective": 0.8512000000000001
+  },
+  "film_base_nn": {
+    "folds": [
+      {
+        "roll": "2305-1",
+        "stem": "DSC_0001",
+        "gt_source": "approved_auto",
+        "gt_value": "re-measured",
+        "analytical_stem": "DSC_0001",
+        "base_error_d": 0.007,
+        "base_right": true,
+        "gt_norm": [
+          26.5068,
+          14.7641,
+          10.9407
+        ],
+        "analytical_norm": [
+          26.1431,
+          14.5285,
+          10.7745
+        ],
+        "error_d": 0.3225,
+        "right": false,
+        "nn_norm": [
+          14.2227,
+          7.0265,
+          5.8312
+        ],
+        "mass": 0.93,
+        "gt_digest": "144cd67ce4be8714",
+        "base_stale": "2026-12-05_003021_film_base_nn_02: its ground truth changed since that session (digest 313c559e7ff8b704 -> 144cd67ce4be8714)"
+      },
+      {
+        "roll": "2404-06-1",
+        "stem": "DSC_0001",
+        "gt_source": "approved_auto",
+        "gt_value": "re-measured",
+        "analytical_stem": "DSC_0001",
+        "base_error_d": 0.0084,
+        "base_right": true,
+        "gt_norm": [
+          27.0057,
+          15.2348,
+          8.8334
+        ],
+        "analytical_norm": [
+          26.5522,
+          15.0179,
+          8.6634
+        ],
+        "error_d": 0.0263,
+        "right": false,
+        "nn_norm": [
+          25.8987,
+          14.3404,
+          8.484
+        ],
+        "mass": 0.543,
+        "gt_digest": "95c668da2a00b5c6",
+        "base_stale": "2026-12-05_003021_film_base_nn_02: its ground truth changed since that session (digest 8648d1fea89eae72 -> 95c668da2a00b5c6)"
+      },
+      {
+        "roll": "2406-07-1",
+        "stem": "DSC_0001",
+        "gt_source": "override",
+        "gt_value": "re-measured",
+        "analytical_stem": "DSC_0001",
+        "base_error_d": 0.0015,
+        "base_right": true,
+        "gt_norm": [
+          28.0905,
+          15.483,
+          9.2874
+        ],
+        "analytical_norm": [
+          28.0648,
+          15.4295,
+          9.2734
+        ],
+        "error_d": 0.0179,
+        "right": true,
+        "nn_norm": [
+          29.2736,
+          16.0513,
+          9.5564
+        ],
+        "mass": 0.925,
+        "gt_digest": "afae904f27dfc342",
+        "base_stale": "2026-12-05_003021_film_base_nn_02: its ground truth changed since that session (digest 83044da86e4f4e74 -> afae904f27dfc342)"
+      },
+      {
+        "roll": "2410-1",
+        "stem": "DSC_0001",
+        "gt_source": "override",
+        "gt_value": "re-measured",
+        "analytical_stem": "DSC_0002",
+        "base_error_d": 0.8706,
+        "base_right": false,
+        "gt_norm": [
+          7.5924,
+          3.0528,
+          1.204
+        ],
+        "analytical_norm": [
+          26.8698,
+          15.2821,
+          8.9374
+        ],
+        "error_d": 0.8776,
+        "right": false,
+        "nn_norm": [
+          27.2286,
+          15.4361,
+          9.0825
+        ],
+        "mass": 0.477,
+        "gt_digest": "ac9c6a76efd3057c",
+        "base_stale": "2026-12-05_003021_film_base_nn_02: its ground truth changed since that session (digest 4992581ccea9560b -> ac9c6a76efd3057c)"
+      },
+      {
+        "roll": "2506-1",
+        "stem": "DSC_0002",
+        "gt_source": "approved_auto",
+        "gt_value": "re-measured",
+        "analytical_stem": "DSC_0002",
+        "base_error_d": 0.0067,
+        "base_right": true,
+        "gt_norm": [
+          102.5404,
+          58.2182,
+          30.9484
+        ],
+        "analytical_norm": [
+          101.1087,
+          57.6414,
+          30.4774
+        ],
+        "error_d": 0.0232,
+        "right": false,
+        "nn_norm": [
+          97.2016,
+          55.5293,
+          29.5648
+        ],
+        "mass": 0.834,
+        "gt_digest": "829db5136a9b018f",
+        "base_stale": "2026-12-05_003021_film_base_nn_02: its ground truth changed since that session (digest 3d7b3eb6115c37ee -> 829db5136a9b018f)"
+      },
+      {
+        "roll": "2510-11-1",
+        "stem": "DSC_0002",
+        "gt_source": "override",
+        "gt_value": "re-measured",
+        "analytical_stem": "DSC_0039",
+        "base_error_d": 0.0206,
+        "base_right": false,
+        "gt_norm": [
+          85.0527,
+          47.1262,
+          25.9335
+        ],
+        "analytical_norm": [
+          85.5157,
+          47.1822,
+          27.1319
+        ],
+        "error_d": 0.0162,
+        "right": true,
+        "nn_norm": [
+          85.3193,
+          46.786,
+          26.9221
+        ],
+        "mass": 0.884,
+        "gt_digest": "c7ad3abfae7e0324",
+        "base_error_d_insample": 0.0196,
+        "base_from": "2026-12-05_003021_film_base_nn_02"
+      },
+      {
+        "roll": "2511-12-1",
+        "stem": "DSC_0002",
+        "gt_source": "approved_auto",
+        "gt_value": "re-measured",
+        "analytical_stem": "DSC_0002",
+        "base_error_d": 0.0081,
+        "base_right": true,
+        "gt_norm": [
+          88.0066,
+          49.0815,
+          27.1901
+        ],
+        "analytical_norm": [
+          86.8221,
+          48.6049,
+          26.6879
+        ],
+        "error_d": 0.0201,
+        "right": false,
+        "nn_norm": [
+          84.0186,
+          46.8667,
+          26.3671
+        ],
+        "mass": 0.369,
+        "gt_digest": "3ef55fe092fef386",
+        "base_stale": "2026-12-05_003021_film_base_nn_02: its ground truth changed since that session (digest 9153f17e289fb770 -> 3ef55fe092fef386)"
+      },
+      {
+        "roll": "2512-2601-1",
+        "stem": "DSC_0001",
+        "gt_source": "override",
+        "gt_value": "re-measured",
+        "analytical_stem": "DSC_0021",
+        "base_error_d": 0.0107,
+        "base_right": true,
+        "gt_norm": [
+          96.1492,
+          45.5316,
+          28.3296
+        ],
+        "analytical_norm": [
+          93.8129,
+          44.4758,
+          27.7998
+        ],
+        "error_d": 0.3396,
+        "right": false,
+        "nn_norm": [
+          45.1896,
+          20.8313,
+          16.2416
+        ],
+        "mass": 0.6,
+        "gt_digest": "3ca898e7e05c0663"
+      }
+    ],
+    "final_in_sample": [
+      {
+        "roll": "2305-1",
+        "stem": "DSC_0001",
+        "gt_source": "approved_auto",
+        "gt_value": "re-measured",
+        "analytical_stem": "DSC_0001",
+        "base_error_d": 0.007,
+        "base_right": true,
+        "gt_norm": [
+          26.5068,
+          14.7641,
+          10.9407
+        ],
+        "analytical_norm": [
+          26.1431,
+          14.5285,
+          10.7745
+        ],
+        "error_d": 0.0057,
+        "right": true,
+        "nn_norm": [
+          26.8577,
+          14.824,
+          11.0762
+        ],
+        "mass": 0.879
+      },
+      {
+        "roll": "2404-06-1",
+        "stem": "DSC_0001",
+        "gt_source": "approved_auto",
+        "gt_value": "re-measured",
+        "analytical_stem": "DSC_0001",
+        "base_error_d": 0.0084,
+        "base_right": true,
+        "gt_norm": [
+          27.0057,
+          15.2348,
+          8.8334
+        ],
+        "analytical_norm": [
+          26.5522,
+          15.0179,
+          8.6634
+        ],
+        "error_d": 0.0126,
+        "right": true,
+        "nn_norm": [
+          26.3989,
+          14.8039,
+          8.58
+        ],
+        "mass": 0.949
+      },
+      {
+        "roll": "2406-07-1",
+        "stem": "DSC_0001",
+        "gt_source": "override",
+        "gt_value": "re-measured",
+        "analytical_stem": "DSC_0001",
+        "base_error_d": 0.0015,
+        "base_right": true,
+        "gt_norm": [
+          28.0905,
+          15.483,
+          9.2874
+        ],
+        "analytical_norm": [
+          28.0648,
+          15.4295,
+          9.2734
+        ],
+        "error_d": 0.012,
+        "right": true,
+        "nn_norm": [
+          28.8743,
+          15.9056,
+          9.487
+        ],
+        "mass": 0.807
+      },
+      {
+        "roll": "2410-1",
+        "stem": "DSC_0001",
+        "gt_source": "override",
+        "gt_value": "re-measured",
+        "analytical_stem": "DSC_0002",
+        "base_error_d": 0.8706,
+        "base_right": false,
+        "gt_norm": [
+          7.5924,
+          3.0528,
+          1.204
+        ],
+        "analytical_norm": [
+          26.8698,
+          15.2821,
+          8.9374
+        ],
+        "error_d": 0.4515,
+        "right": false,
+        "nn_norm": [
+          13.286,
+          6.4273,
+          3.4051
+        ],
+        "mass": 0.996
+      },
+      {
+        "roll": "2506-1",
+        "stem": "DSC_0002",
+        "gt_source": "approved_auto",
+        "gt_value": "re-measured",
+        "analytical_stem": "DSC_0002",
+        "base_error_d": 0.0067,
+        "base_right": true,
+        "gt_norm": [
+          102.5404,
+          58.2182,
+          30.9484
+        ],
+        "analytical_norm": [
+          101.1087,
+          57.6414,
+          30.4774
+        ],
+        "error_d": 0.0179,
+        "right": true,
+        "nn_norm": [
+          98.5764,
+          55.8729,
+          30.0116
+        ],
+        "mass": 0.856
+      },
+      {
+        "roll": "2510-11-1",
+        "stem": "DSC_0002",
+        "gt_source": "override",
+        "gt_value": "re-measured",
+        "analytical_stem": "DSC_0039",
+        "base_error_d": 0.0196,
+        "base_right": true,
+        "gt_norm": [
+          85.0527,
+          47.1262,
+          25.9335
+        ],
+        "analytical_norm": [
+          85.5157,
+          47.1822,
+          27.1319
+        ],
+        "error_d": 0.0132,
+        "right": true,
+        "nn_norm": [
+          86.4512,
+          48.1145,
+          26.7318
+        ],
+        "mass": 0.922
+      },
+      {
+        "roll": "2511-12-1",
+        "stem": "DSC_0002",
+        "gt_source": "approved_auto",
+        "gt_value": "re-measured",
+        "analytical_stem": "DSC_0002",
+        "base_error_d": 0.0081,
+        "base_right": true,
+        "gt_norm": [
+          88.0066,
+          49.0815,
+          27.1901
+        ],
+        "analytical_norm": [
+          86.8221,
+          48.6049,
+          26.6879
+        ],
+        "error_d": 0.014,
+        "right": true,
+        "nn_norm": [
+          85.2133,
+          47.5488,
+          26.8575
+        ],
+        "mass": 0.828
+      },
+      {
+        "roll": "2512-2601-1",
+        "stem": "DSC_0001",
+        "gt_source": "override",
+        "gt_value": "re-measured",
+        "analytical_stem": "DSC_0021",
+        "base_error_d": 0.0107,
+        "base_right": true,
+        "gt_norm": [
+          96.1492,
+          45.5316,
+          28.3296
+        ],
+        "analytical_norm": [
+          93.8129,
+          44.4758,
+          27.7998
+        ],
+        "error_d": 0.0066,
+        "right": true,
+        "nn_norm": [
+          94.8931,
+          45.3475,
+          27.9019
+        ],
+        "mass": 0.737
+      }
+    ]
+  },
+  "wall_seconds": 460.51
+}

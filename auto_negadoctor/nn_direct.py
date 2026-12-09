@@ -103,6 +103,27 @@ FEATURE_NAMES = (
 N_FEATURES = len(FEATURE_NAMES)
 ANCHOR_NAMES = ("tone_lo", "tone_hi", "shadows", "highlights")   # (4, 3) per frame
 
+# OPTIONAL spatial inputs (2026-12-09, trainer knob `spatial`; a model trained
+# with them records "spatial": true and gets them appended to its features).
+# Where the light sits in the frame, ROTATION-FREE (the exports are unrotated
+# scans, so "top" is unknown): positions are elliptical radii from the crop's
+# centre, r = |(x, y)| with x, y in [-1, 1] across the crop, so a 90° turn or
+# a flip gives the same numbers. On the per-pixel mean density m (higher = a
+# brighter print):
+#   centre_med / centre_lo / centre_hi — the centre (r < SP_CENTRE_R) vs the
+#     whole crop at its median / P10 / P90 (centre-weighted metering: a dark
+#     subject against a bright surround = a backlit portrait);
+#   ring_med — the outer band (max(|x|, |y|) > SP_RING) vs the whole crop;
+#   bright_r / dark_r — the mean radius of the brightest / darkest tenth minus
+#     that of all pixels (bright sky or background at the edges, a dark subject
+#     in the middle).
+SP_CENTRE_R = 0.5
+SP_RING = 0.8
+SP_TAIL_PCT = 10
+SPATIAL_NAMES = ("sp_centre_med", "sp_centre_lo", "sp_centre_hi", "sp_ring_med",
+                 "sp_bright_r", "sp_dark_r")
+N_SPATIAL = len(SPATIAL_NAMES)
+
 
 def crop_rows(lin, border, frac=FEATURE_STRIDE_FRAC):
     """Strided (N, 3) rows of `lin` inside the (l, t, r, b) border."""
@@ -151,9 +172,40 @@ def pixel_sample(d, n=N_SAMPLES):
     return np.ascontiguousarray(d[idx], dtype=np.float64)
 
 
-def frame_inputs(lin, border, dmin, roll_ctx, exposure_ratio=1.0):
-    """(features (N_FEATURES,), anchors (4, 3), pixel sample (N_SAMPLES, 3)) of
-    one frame over `border`."""
+def spatial_features(lin, border, dmin, frac=FEATURE_STRIDE_FRAC):
+    """The optional spatial inputs (SPATIAL_NAMES) of one frame over `border`:
+    the same strided pixels as crop_rows, kept as a grid for their positions."""
+    l, t, r, b = (int(v) for v in border)
+    h, w = lin.shape[:2]
+    s = max(1, int(round(w * frac)))
+    g = np.asarray(lin[t:h - b:s, l:w - r:s], dtype=np.float64)
+    gh, gw = g.shape[:2]
+    if gh < 4 or gw < 4:
+        return np.zeros(N_SPATIAL)
+    m = densities(g.reshape(-1, 3), dmin).mean(axis=1)
+    yy, xx = np.meshgrid((np.arange(gh) + 0.5) / gh * 2 - 1,
+                         (np.arange(gw) + 0.5) / gw * 2 - 1, indexing="ij")
+    xx, yy = xx.reshape(-1), yy.reshape(-1)
+    rad = np.hypot(xx, yy)
+    centre = rad < SP_CENTRE_R
+    ring = np.maximum(np.abs(xx), np.abs(yy)) > SP_RING
+    lo, med, hi = np.percentile(m, (SP_TAIL_PCT, 50, 100 - SP_TAIL_PCT))
+
+    def rel(sel, p, ref):
+        return float(np.percentile(m[sel], p) - ref) if sel.sum() >= 4 else 0.0
+
+    r_all = rad.mean()
+    bright, dark = m >= hi, m <= lo
+    return np.array([
+        rel(centre, 50, med), rel(centre, SP_TAIL_PCT, lo),
+        rel(centre, 100 - SP_TAIL_PCT, hi), rel(ring, 50, med),
+        float(rad[bright].mean() - r_all) if bright.any() else 0.0,
+        float(rad[dark].mean() - r_all) if dark.any() else 0.0])
+
+
+def frame_inputs(lin, border, dmin, roll_ctx, exposure_ratio=1.0, spatial=False):
+    """(features (N_FEATURES,) — + N_SPATIAL with `spatial` —, anchors (4, 3),
+    pixel sample (N_SAMPLES, 3)) of one frame over `border`."""
     d = densities(crop_rows(lin, border), dmin)
     if d.shape[0] < 16:
         raise ValueError("content crop too small for the NN inversion")
@@ -171,6 +223,8 @@ def frame_inputs(lin, border, dmin, roll_ctx, exposure_ratio=1.0):
         pct, cast, bands, np.log(np.maximum(np.asarray(dmin[:3], np.float64),
                                             nm.THR)),
         ctx, summ - ctx, [math.log(max(float(exposure_ratio or 1.0), 1e-6))]])
+    if spatial:
+        feats = np.concatenate([feats, spatial_features(lin, border, dmin)])
     anchors = np.stack([
         np.percentile(d, ANCHOR_LO_PCT, axis=0),
         np.percentile(d, ANCHOR_HI_PCT, axis=0),
@@ -417,8 +471,15 @@ class DirectModel:
                          if pb else None)
         self.modes = {"tone": meta.get("tone_mode", "anchored"),
                       "wb_gray": bool(meta.get("wb_gray", True))}
+        # trained with the optional spatial inputs (SPATIAL_NAMES)
+        self.spatial = bool(meta.get("spatial", False))
         self.mu = np.asarray(weights["mu"], np.float64)
         self.sd = np.asarray(weights["sd"], np.float64)
+        n_in = N_FEATURES + (N_SPATIAL if self.spatial else 0)
+        if self.mu.shape[-1] != n_in:
+            raise ValueError(f"direct NN inversion model {path or ''}: its weights "
+                             f"take {self.mu.shape[-1]} inputs, this code gives "
+                             f"{n_in} — retrain it")
 
     @property
     def name(self):
@@ -475,7 +536,7 @@ class DirectModel:
         a black & white roll (module doc); `dmin` is then the frame's neutralized
         Dmin and `bw_wb` its (wb_low, wb_high)."""
         feats, anchors, samples = frame_inputs(lin, border, dmin, roll_ctx,
-                                               exposure_ratio)
+                                               exposure_ratio, spatial=self.spatial)
         p = self.predict(feats[None], anchors[None], [dmin], samples[None], bw=bw,
                          film_stock=film_stock, bw_wb=bw_wb)[0]
         info = {"model": self.name, "tone_mode": self.modes["tone"]}
@@ -559,6 +620,7 @@ TRAIN_DEFAULTS = {
     "dropout": 0.3,
     "in_dropout": 0.2,
     "hidden": "",
+    "spatial": 0,               # 1 = + the rotation-free spatial inputs (SPATIAL_NAMES)
     "ensemble": 5,
     "agree_kappa": 1.0,
     "shrink": 1.0,
@@ -570,6 +632,8 @@ TRAIN_DEFAULTS = {
     "seed": 0,
     "device": "auto",
     "eval_every": 40,
+    "bw_prior_always": 0,       # 1 = write the freshly fitted B&W prior even when
+                                # its held-out verdict loses (retrain_chain adopt_all)
     "model": "",                # evaluate / bw_prior: the model ("" = the base preset's)
 }
 METHOD_KEYS = {
@@ -641,7 +705,15 @@ KNOB_DOCS = {
     "in_dropout": "Dropout on the INPUT features during training.",
     "hidden": "Hidden layer sizes, comma-separated ('32', '64,32'). Empty = a "
               "linear model — the default: with 4 rolls a hidden layer of 32 "
-              "memorized the training rolls (held-out 0.047 vs 0.038 linear).",
+              "memorized the training rolls (held-out 0.047 vs 0.038 linear); "
+              "re-tested on 8 colour rolls (2026-12-09): 8 / 16 / 32 all lost.",
+    "spatial": "1 = also feed WHERE the light sits in the frame: the centre vs the "
+               "whole crop (median / dark end / bright end), the outer band vs the "
+               "whole crop, and how far from the centre the brightest / darkest "
+               "tenth sit — 6 numbers, the same for a turned or flipped frame (the "
+               "scans are unrotated). For scenes like backlit portraits or fog, "
+               "where you set the brightness for the subject. 0 = the global "
+               "inputs only (the default).",
     "ensemble": "Networks trained with different seeds; their outputs are "
                 "averaged, and pulled back toward the prior where they disagree.",
     "agree_kappa": "How strongly ensemble DISAGREEMENT pulls a frame back toward "
@@ -667,6 +739,13 @@ KNOB_DOCS = {
     "seed": "Random seed (initialization, pixel sampling, views).",
     "device": "auto (GPU if available) / cuda / cpu. Inference is always numpy.",
     "eval_every": "Log progress every N epochs. Diagnostic only.",
+    "bw_prior_always": "1 = write the B&W prior fitted on THESE B&W rolls into the "
+                       "model even when its held-out verdict loses (still scored "
+                       "and reported). 0 (default) = write it only when it wins; "
+                       "a losing one is replaced by the base model's prior "
+                       "(carried, so B&W rolls keep their current look). The "
+                       "retrain chain sets 1 under adopt_all: a from-scratch "
+                       "retrain must not inherit the old model's B&W look.",
     "model": "evaluate: the model to score; bw_prior: the model to give a B&W "
              "prior — a name under presets/stages/inversion/, a model folder, or "
              "a calibration session. Empty (evaluate only) = the baseline "

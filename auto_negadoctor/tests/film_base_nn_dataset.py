@@ -37,7 +37,9 @@ import auto_negadoctor as an          # noqa: E402
 import film_base_nn as fbn            # noqa: E402
 import run_quality_tests as rqt       # noqa: E402
 
-DATASET_VERSION = 2          # 2: baseline = the base preset's own film base
+DATASET_VERSION = 3          # 2: baseline = the base preset's own film base
+                             # 3: the base recorded from the screen (`shown`)
+                             #    is the target as shown (same vignette)
 CACHE_DIR = TESTS_DIR / "nn_cache" / "film_base"
 UPSTREAM = ("vignette", "film_base")   # stages whose values shape the data
 ARRAYS = ("X", "m", "cnt", "pair_cell", "pair_frame", "pair_cnt")
@@ -97,7 +99,8 @@ def build_roll(roll, preset, log=print):
             continue
         _enc, lin = an._get_loaded(fr)
         if gt and fr["stem"] == gt["stem"]:
-            gt_now, how = rqt.gt_film_base_now(gt, fr["exposure_factor"], lin)
+            gt_now, how = rqt.gt_film_base_now(gt, fr["exposure_factor"], lin,
+                                               fr.get("vignette"))
         if not pre["bw"]:
             pix.append(fbn.frame_pixels(lin, fr["exposure_factor"]))
         stems.append(fr["stem"])

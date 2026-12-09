@@ -241,6 +241,48 @@ end
 
 M.file_exists = file_exists
 
+--[[
+Keep masks_history in step with a history rewrite that REMOVED entries and
+renumbered the rest. Its rows (the drawn forms: retouch brushes, drawn masks)
+are snapshots keyed by the history step they belong to — darktable:mask_num =
+that step's darktable:num — and darktable attaches each row to the step with
+that number when it loads the history; a row whose number names no step is
+DROPPED. So without this, removing entries below a retouch step left its forms
+pointing at a step that no longer exists, and the retouch silently healed
+nothing (seen 2026-12-09: AutoNegadoctor_Remove after an AutoRetouch apply).
+
+`new_num_of` = { [old num] = new num } of the surviving steps, `removed` =
+{ [old num] = true } of the removed ones. A row of a removed step goes with it
+(a snapshot of a step that no longer happened); a row of a surviving step takes
+its new number; a row naming no step at all (left by an older rewrite) is kept
+as it is. An emptied list becomes darktable's self-closing <rdf:Seq/>.
+Returns the new content, the rows renumbered and the rows dropped.
+]]
+function M.renumber_masks_history(xmp_content, new_num_of, removed)
+  local s, e = xmp_content:find("<darktable:masks_history>.-</darktable:masks_history>")
+  if not s then return xmp_content, 0, 0 end
+  local moved, dropped = 0, 0
+  local section = xmp_content:sub(s, e):gsub("(%s*)(<rdf:li.-/>)", function(ws, li)
+    local m = tonumber(li:match('darktable:mask_num="(%d+)"') or "")
+    if not m then return nil end                   -- not a form row: keep
+    if removed[m] then
+      dropped = dropped + 1
+      return ""
+    end
+    local n = new_num_of[m]
+    if n and n ~= m then
+      moved = moved + 1
+      return ws .. (li:gsub('darktable:mask_num="%d+"',
+        string.format('darktable:mask_num="%d"', n), 1))
+    end
+    return nil
+  end)
+  if not section:find("<rdf:li", 1, true) then
+    section = section:gsub("<rdf:Seq>%s*</rdf:Seq>", "<rdf:Seq/>")
+  end
+  return xmp_content:sub(1, s - 1) .. section .. xmp_content:sub(e + 1), moved, dropped
+end
+
 -- ===================================================================
 -- Export reuse: pipeline fingerprints + a source->export-dir index
 -- ===================================================================

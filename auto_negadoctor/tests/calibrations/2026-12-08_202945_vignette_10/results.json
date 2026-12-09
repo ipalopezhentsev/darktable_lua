@@ -1,0 +1,251 @@
+{
+  "wall_seconds": 73.13,
+  "prep_seconds": 71.36,
+  "prep_seconds_by_roll": {
+    "1905-1": 5.38,
+    "2209-3": 5.63,
+    "2305-1": 4.89,
+    "2306-07-1": 4.37,
+    "2308-10-1": 5.17,
+    "2404-06-1": 5.74,
+    "2406-07-1": 6.08,
+    "2410-1": 6.78,
+    "2506-1": 7.0,
+    "2510-11-1": 6.72,
+    "2511-12-1": 6.64,
+    "2512-2601-1": 6.96
+  },
+  "trial_count": 1,
+  "objective_initial": 0.010950000000000001,
+  "objective_final": 0.010950000000000001,
+  "trace": {
+    "method": "none",
+    "trials": 1,
+    "best_objective": 0.010950000000000001,
+    "improvements": [
+      {
+        "trial": 1,
+        "objective": 0.010950000000000001
+      }
+    ]
+  },
+  "principal_components": null,
+  "init": {
+    "BORDER_DARK_THR": 0.02,
+    "BORDER_PAD_FRAC": 0.004,
+    "BORDER_MAX_FRAC": 0.08,
+    "VIG_DOWNSAMPLE_FRAC": 0.003625,
+    "VIG_INSET_FRAC": 0.005625,
+    "VIG_BINS": 18.0,
+    "VIG_PROFILE_PCT": 98.77734375,
+    "VIG_MIN_BIN_SAMPLES": 25.0,
+    "VIG_MIN_STRENGTH": 0.02,
+    "VIG_PEAK_CENTER_FRAC": 0.15,
+    "VIG_TAIL_CUT_REL": 0.97,
+    "VIG_TAIL_JUMP_MAX": 1.5
+  },
+  "fitted": {
+    "BORDER_DARK_THR": 0.02,
+    "BORDER_PAD_FRAC": 0.004,
+    "BORDER_MAX_FRAC": 0.08,
+    "VIG_DOWNSAMPLE_FRAC": 0.003625,
+    "VIG_INSET_FRAC": 0.005625,
+    "VIG_BINS": 18.0,
+    "VIG_PROFILE_PCT": 98.77734375,
+    "VIG_MIN_BIN_SAMPLES": 25.0,
+    "VIG_MIN_STRENGTH": 0.02,
+    "VIG_PEAK_CENTER_FRAC": 0.15,
+    "VIG_TAIL_CUT_REL": 0.97,
+    "VIG_TAIL_JUMP_MAX": 1.5
+  },
+  "aggregate": {
+    "rejected_rolls": 0,
+    "median_residual": 0.010950000000000001,
+    "max_residual": 0.0428,
+    "n_frames": 12
+  },
+  "per_roll": {
+    "1905-1": {
+      "n": 1,
+      "rejected": false,
+      "residual": 0.0302,
+      "corner_falloff": 0.1561
+    },
+    "2209-3": {
+      "n": 1,
+      "rejected": false,
+      "residual": 0.0308,
+      "corner_falloff": 0.6491
+    },
+    "2305-1": {
+      "n": 1,
+      "rejected": false,
+      "residual": 0.012,
+      "corner_falloff": 0.5343
+    },
+    "2306-07-1": {
+      "n": 1,
+      "rejected": false,
+      "residual": 0.0202,
+      "corner_falloff": 0.4809
+    },
+    "2308-10-1": {
+      "n": 1,
+      "rejected": false,
+      "residual": 0.0067,
+      "corner_falloff": 0.5794
+    },
+    "2404-06-1": {
+      "n": 1,
+      "rejected": false,
+      "residual": 0.0099,
+      "corner_falloff": 0.5662
+    },
+    "2406-07-1": {
+      "n": 1,
+      "rejected": false,
+      "residual": 0.0079,
+      "corner_falloff": 0.5392
+    },
+    "2410-1": {
+      "n": 1,
+      "rejected": false,
+      "residual": 0.0124,
+      "corner_falloff": 0.5643
+    },
+    "2506-1": {
+      "n": 1,
+      "rejected": false,
+      "residual": 0.0428,
+      "corner_falloff": 0.5838
+    },
+    "2510-11-1": {
+      "n": 1,
+      "rejected": false,
+      "residual": 0.0054,
+      "corner_falloff": 0.511
+    },
+    "2511-12-1": {
+      "n": 1,
+      "rejected": false,
+      "residual": 0.0076,
+      "corner_falloff": 0.4737
+    },
+    "2512-2601-1": {
+      "n": 1,
+      "rejected": false,
+      "residual": 0.0085,
+      "corner_falloff": 0.5154
+    }
+  },
+  "per_frame": [
+    {
+      "roll": "1905-1",
+      "stem": "(roll)",
+      "rejected": false,
+      "residual": 0.0302,
+      "corner_falloff": 0.1561,
+      "reason": null,
+      "strength": 0.1
+    },
+    {
+      "roll": "2209-3",
+      "stem": "(roll)",
+      "rejected": false,
+      "residual": 0.0308,
+      "corner_falloff": 0.6491,
+      "reason": null,
+      "strength": 1.0
+    },
+    {
+      "roll": "2305-1",
+      "stem": "(roll)",
+      "rejected": false,
+      "residual": 0.012,
+      "corner_falloff": 0.5343,
+      "reason": null,
+      "strength": 0.675
+    },
+    {
+      "roll": "2306-07-1",
+      "stem": "(roll)",
+      "rejected": false,
+      "residual": 0.0202,
+      "corner_falloff": 0.4809,
+      "reason": null,
+      "strength": 0.475
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "(roll)",
+      "rejected": false,
+      "residual": 0.0067,
+      "corner_falloff": 0.5794,
+      "reason": null,
+      "strength": 0.95
+    },
+    {
+      "roll": "2404-06-1",
+      "stem": "(roll)",
+      "rejected": false,
+      "residual": 0.0099,
+      "corner_falloff": 0.5662,
+      "reason": null,
+      "strength": 0.725
+    },
+    {
+      "roll": "2406-07-1",
+      "stem": "(roll)",
+      "rejected": false,
+      "residual": 0.0079,
+      "corner_falloff": 0.5392,
+      "reason": null,
+      "strength": 0.65
+    },
+    {
+      "roll": "2410-1",
+      "stem": "(roll)",
+      "rejected": false,
+      "residual": 0.0124,
+      "corner_falloff": 0.5643,
+      "reason": null,
+      "strength": 0.7
+    },
+    {
+      "roll": "2506-1",
+      "stem": "(roll)",
+      "rejected": false,
+      "residual": 0.0428,
+      "corner_falloff": 0.5838,
+      "reason": null,
+      "strength": 0.825
+    },
+    {
+      "roll": "2510-11-1",
+      "stem": "(roll)",
+      "rejected": false,
+      "residual": 0.0054,
+      "corner_falloff": 0.511,
+      "reason": null,
+      "strength": 0.95
+    },
+    {
+      "roll": "2511-12-1",
+      "stem": "(roll)",
+      "rejected": false,
+      "residual": 0.0076,
+      "corner_falloff": 0.4737,
+      "reason": null,
+      "strength": 0.45
+    },
+    {
+      "roll": "2512-2601-1",
+      "stem": "(roll)",
+      "rejected": false,
+      "residual": 0.0085,
+      "corner_falloff": 0.5154,
+      "reason": null,
+      "strength": 0.925
+    }
+  ]
+}

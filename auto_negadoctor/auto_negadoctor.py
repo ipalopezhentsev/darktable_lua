@@ -66,7 +66,11 @@ except Exception:
     pass
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# the repo root, for the code shared with auto_retouch (common/) — after this
+# folder, so `import auto_negadoctor` keeps finding this module
+sys.path.insert(1, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import nega_model as nm
+from common import orientation as ori
 import tuning as _tuning
 
 # --- batch parallelism -------------------------------------------------------
@@ -452,7 +456,7 @@ def _durable_ann_path(source_file, stem):
     return Path(source_file).parent / (stem + DURABLE_ANN_SUFFIX)
 
 
-def _annotation_from_applied(nega_hex, crop_hex=None):
+def _annotation_from_applied(nega_hex, crop_hex=None, turn=ori.NONE):
     """Reconstruct a debug-UI annotation dict from the already-APPLIED XMP
     params, so a continuous-edit re-run starts from the current darktable look
     even when no saved annotation sidecar survives (the XMP is the real source
@@ -460,7 +464,11 @@ def _annotation_from_applied(nega_hex, crop_hex=None):
     (wb_low/wb_high), the print params (D_max/offset/black/gamma/soft_clip/
     exposure) and the crop. The film-base Dmin is left to the fresh auto
     re-derivation — it's reliably reproduced for the roll, and an annotation
-    can't carry a Dmin vector (only a patch rect we can't invert it back to)."""
+    can't carry a Dmin vector (only a patch rect we can't invert it back to).
+    `turn` = what darktable shows relative to the export (the frame's auto
+    turn): darktable's crop positions are in the turned frame, annotations in
+    the export's, so the crop is mapped back by its inverse. The orientation
+    itself needs no annotation — the UI shows darktable's turn by default."""
     p = nm.decode_negadoctor_params(nega_hex)
     over = {name: {"corrected": float(p[name])}
             for name in ("D_max", "offset", "black", "gamma", "soft_clip", "exposure")}
@@ -474,6 +482,8 @@ def _annotation_from_applied(nega_hex, crop_hex=None):
     if crop_hex:
         try:
             l, t, r, b = struct.unpack("<4f", bytes.fromhex(crop_hex)[:16])
+            if turn:
+                l, t, r, b = ori.map_positions(ori.inverse(turn), [l, t, r, b])
             # crop_correction.corrected is a NORMALIZED [x, y, w, h] rect
             ann["crop_correction"] = {
                 "corrected": [l, t, max(0.0, r - l), max(0.0, b - t)]}
@@ -494,6 +504,21 @@ def _xmp_nega_hex(applied_state, stem):
     return ((applied_state.get(stem) or {}).get("negadoctor") or "").lower()
 
 
+# Field stamped into the durable sidecar next to DURABLE_XMP_STATE_KEY: the
+# frame's flip state {"base", "now"} (raw darktable codes, orientation_state.txt)
+# its XMP carries for this saved edit. The sidecar's rects are in the export's
+# frame = the BASE orientation, so a changed base makes them stale (the whole
+# sidecar is then ignored); a changed `now` = a turn made in darktable since,
+# which wins over the sidecar's orientation marking (that alone is dropped).
+DURABLE_FLIP_KEY = "xmp_flip"
+
+
+def _orientation_states(session_dir, stem_to_src):
+    """{stem: orientation.frame_state} from the session's orientation_state.txt
+    ({} when Lua didn't write one — an older plugin)."""
+    return ori.load_states(Path(session_dir) / ori.STATE_FILE, stem_to_src)
+
+
 def _durable_matches_xmp(data, xmp_hex):
     """True when a durable sidecar's stamped XMP state equals the current one.
     A legacy sidecar (no stamp) is trusted only while the frame is still
@@ -504,14 +529,19 @@ def _durable_matches_xmp(data, xmp_hex):
     return str(recorded).lower() == xmp_hex
 
 
-def seed_session_annotations(stem_to_src, applied_state, session_dir):
+def seed_session_annotations(stem_to_src, applied_state, session_dir,
+                             orient=None):
     """Seed the debug session's {stem}_annotations.json for continuous edit.
     Precedence per frame: the durable sidecar next to the source raw (richest —
-    carries patches/notes) if it still matches the XMP's negadoctor state, else
-    reconstruct from the already-applied XMP params (`applied_state`), else
-    nothing (fresh auto-detection). Any annotation file already in session_dir
-    (a REUSED export folder holds the previous session's) is dropped first, so
-    it can never outlive the darktable state it was made for."""
+    carries patches/notes) if it still matches the XMP's negadoctor state and
+    base orientation (DURABLE_FLIP_KEY), else reconstruct from the
+    already-applied XMP params (`applied_state`), else nothing (fresh
+    auto-detection). Any annotation file already in session_dir (a REUSED
+    export folder holds the previous session's) is dropped first, so it can
+    never outlive the darktable state it was made for. `orient` = the frames'
+    orientation states (default: the session's orientation_state.txt)."""
+    if orient is None:
+        orient = _orientation_states(session_dir, stem_to_src)
     n_durable = n_xmp = n_stale = 0
     for stem in set(stem_to_src) | set(applied_state):
         dest = Path(session_dir) / f"{stem}_annotations.json"
@@ -526,7 +556,10 @@ def seed_session_annotations(stem_to_src, applied_state, session_dir):
             try:
                 with open(durable, "r", encoding="utf-8") as f:
                     data = json.load(f)
-                if _durable_matches_xmp(data, xmp_hex):
+                flip_ok, keep_turn = _durable_matches_flip(data, orient.get(stem))
+                if _durable_matches_xmp(data, xmp_hex) and flip_ok:
+                    if not keep_turn:
+                        data.pop("orientation", None)
                     with open(dest, "w", encoding="utf-8") as f:
                         json.dump(data, f, indent=2)
                     n_durable += 1
@@ -537,7 +570,9 @@ def seed_session_annotations(stem_to_src, applied_state, session_dir):
         st = applied_state.get(stem)
         if st and st.get("negadoctor"):
             try:
-                ann = _annotation_from_applied(st["negadoctor"], st.get("crop"))
+                ann = _annotation_from_applied(
+                    st["negadoctor"], st.get("crop"),
+                    (orient.get(stem) or {}).get("auto", ori.NONE))
                 ann["stem"] = stem
                 with open(dest, "w") as f:
                     json.dump(ann, f, indent=2)
@@ -549,6 +584,44 @@ def seed_session_annotations(stem_to_src, applied_state, session_dir):
               f"annotations, {n_xmp} from the applied XMP; ignored {n_stale} "
               f"saved edit(s) no longer matching darktable (e.g. after Remove)")
     return n_durable, n_xmp
+
+
+def _durable_matches_flip(data, state):
+    """(usable, keep_orientation) of a durable sidecar vs the frame's current
+    orientation state: unusable when its recorded BASE differs (its rects are
+    in another frame); its orientation marking is dropped when darktable's
+    `now` changed since (a turn made in darktable wins). A sidecar without the
+    stamp, or a frame without a state, is taken as it is."""
+    rec = data.get(DURABLE_FLIP_KEY)
+    if not isinstance(rec, dict) or not state or state.get("base") is None:
+        return True, True
+    if rec.get("base") != state["base"]:
+        return False, False
+    return True, rec.get("now") == state.get("now")
+
+
+def _close_applied_flips(session_dir):
+    """{stem: flip code} the Lua apply step is about to write (the `flip=`
+    fields of applied_results.txt, only when the close dialog chose apply)."""
+    choices = Path(session_dir) / "close_choices.txt"
+    try:
+        if "apply=1" not in choices.read_text(encoding="utf-8").split():
+            return {}
+        lines = (Path(session_dir) / "applied_results.txt").read_text(
+            encoding="utf-8").splitlines()
+    except OSError:
+        return {}
+    out = {}
+    for line in lines:
+        parts = line.strip().split("|")
+        if len(parts) < 2 or parts[0] != "OK":
+            continue
+        kv = dict(p.split("=", 1) for p in parts[2:] if "=" in p)
+        try:
+            out[parts[1]] = int(kv["flip"])
+        except (KeyError, ValueError):
+            continue
+    return out
 
 
 def _close_applied_params(session_dir):
@@ -573,15 +646,20 @@ def _close_applied_params(session_dir):
     return out
 
 
-def persist_durable_annotations(stem_to_src, session_dir, applied_state=None):
+def persist_durable_annotations(stem_to_src, session_dir, applied_state=None,
+                                orient=None):
     """Copy the debug UI's {stem}_annotations.json from session_dir back to the
     durable sidecar next to each source raw, so the NEXT annotate-apply run
     starts from these corrections. Each copy is stamped with the negadoctor
     state its XMP will carry once Lua finishes (the applied params when the
-    user chose apply, else the state at session start), so the next seed can
-    tell whether darktable still reflects this edit."""
+    user chose apply, else the state at session start), and with its flip
+    state (DURABLE_FLIP_KEY: the base, and the `now` the apply leaves), so the
+    next seed can tell whether darktable still reflects this edit."""
     applied_state = applied_state or {}
+    if orient is None:
+        orient = _orientation_states(session_dir, stem_to_src)
     will_apply = _close_applied_params(session_dir)
+    will_flip = _close_applied_flips(session_dir)
     saved = 0
     for stem, src in stem_to_src.items():
         produced = Path(session_dir) / f"{stem}_annotations.json"
@@ -592,6 +670,10 @@ def persist_durable_annotations(stem_to_src, session_dir, applied_state=None):
                 data = json.load(f)
             data[DURABLE_XMP_STATE_KEY] = will_apply.get(
                 stem, _xmp_nega_hex(applied_state, stem))
+            st = orient.get(stem)
+            if st and st.get("base") is not None:
+                data[DURABLE_FLIP_KEY] = {"base": st["base"],
+                                          "now": will_flip.get(stem, st["now"])}
             with open(_durable_ann_path(src, stem), "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2)
             saved += 1

@@ -1,0 +1,59 @@
+{
+  "base": "chain_06Dec2026",
+  "tag": "08Dec2026",
+  "steps": [
+    {
+      "step": "vignette",
+      "title": "vignette (check; re-fit only when a roll is rejected)",
+      "base": "chain_06Dec2026",
+      "config": "vignette_default",
+      "sessions": [
+        "2026-12-08_171725_vignette_09"
+      ],
+      "verdict": "rejected rolls 0, median residual 0.010950000000000001",
+      "action": "kept: every roll's vignette fits \u2014 no re-fit needed"
+    },
+    {
+      "step": "film_base",
+      "title": "NN film base",
+      "base": "chain_06Dec2026",
+      "config": "film_base_nn_cv",
+      "sessions": [
+        "2026-12-08_172507_film_base_nn_06"
+      ],
+      "verdict": "Verdict: DO NOT ADOPT \u2014 wrong rolls 2 (baseline) -> 6 (NN), newly wrong 5; median error 0.0083 -> 0.0248 D; max 0.8706 -> 0.8776 D.",
+      "action": "NOT adopted \u2014 kept film_base 'nn_base_05Dec2026' (it still sits on the upstream it was trained on)"
+    },
+    {
+      "step": "crop",
+      "title": "NN crop",
+      "base": "chain_06Dec2026",
+      "config": "crop_nn_cv_nn_base",
+      "sessions": [
+        "2026-12-08_190420_crop_nn_16"
+      ],
+      "verdict": "Verdict:ADOPT \u2014 NN better on 6/8 held-out rolls (needs 6); total held-out objective 4.8024 vs baseline 5.8340 (-18%).",
+      "action": "ADOPTED as stage preset nn_crop_08Dec2026 -> preset chain_08Dec2026_3_crop",
+      "stage_preset": "nn_crop_08Dec2026",
+      "preset": "chain_08Dec2026_3_crop",
+      "warnings": [
+        "inversion 'nn_direct_06Dec2026' was calibrated on crop 'nn_crop_bw_06Dec2026', but here crop is 'nn_crop_08Dec2026' (different values)"
+      ]
+    },
+    {
+      "step": "crop_bw",
+      "title": "NN crop for B&W rolls (mono)",
+      "base": "chain_08Dec2026_3_crop",
+      "config": "crop_nn_cv_nn_base_mono",
+      "sessions": [],
+      "action": "ERROR: crop_nn_cv_nn_base_mono exited with code 1"
+    }
+  ],
+  "final": null,
+  "warnings": [],
+  "activated": null,
+  "status": "error: crop_nn_cv_nn_base_mono exited with code 1",
+  "resume_base": "chain_08Dec2026_3_crop",
+  "last_preset": "chain_08Dec2026_3_crop",
+  "wall_seconds": 10756.48
+}

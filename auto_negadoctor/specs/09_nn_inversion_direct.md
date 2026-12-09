@@ -199,4 +199,106 @@ corrective model rebased onto the NN crop, held-out 0.0440).
 **As rolls accrue:** re-run `inversion_nn_direct_cv` — every roll is a new fold
 and more data. A new roll with an unusual style (like 2506-1's offset / D_max
 edits) is exactly what the model can't foresee; once it is annotated it becomes
-training data. Re-test a hidden layer (`hidden 16`) when there are ~8 rolls.
+training data. Re-test a hidden layer (`hidden 16`) when there are ~8 rolls —
+done 2026-12-09, below.
+
+## Hidden layer re-test at 8 colour rolls (2026-12-09)
+
+8 colour look rolls (2305-1, 2404-06-1, 2406-07-1, 2410-1, 2506-1, 2510-11-1,
+2511-12-1, 2512-2601-1; the B&W rolls only fit the B&W prior), ~265 training
+frames per fold (vs ~112 when hidden 32 overfit on 4 rolls). Each variant = a
+5-member leave-one-roll-out session on `chain_09Dec2026`, otherwise the default
+regime, no final fit; yardstick = `nn_direct_09Dec2026` (linear)'s own held-out
+results, recorded in its training session `2026-12-09_111930_inversion_nn_direct_11`
+(its GT digests still match). Median held-out EMD per roll:
+
+| roll | linear (09Dec) | h8 | h16 | h32 | h16 reg | h32 reg |
+|---|---|---|---|---|---|---|
+| 2305-1 | 0.0321 | 0.0352 | 0.0328 | **0.0302** | 0.0352 | 0.0317 |
+| 2404-06-1 | 0.0355 | 0.0382 | 0.0381 | 0.0361 | 0.0379 | **0.0355** |
+| 2406-07-1 | 0.0323 | **0.0249** | 0.0258 | 0.0272 | 0.0265 | 0.0282 |
+| 2410-1 | **0.0668** | 0.0723 | 0.0743 | 0.0744 | 0.0678 | 0.0694 |
+| 2506-1 | 0.0287 | 0.0301 | 0.0296 | 0.0349 | **0.0275** | 0.0323 |
+| 2510-11-1 | **0.0286** | 0.0340 | 0.0331 | 0.0329 | 0.0335 | 0.0319 |
+| 2511-12-1 | **0.0279** | 0.0318 | 0.0345 | 0.0384 | 0.0319 | 0.0360 |
+| 2512-2601-1 | **0.0387** | 0.0448 | 0.0417 | 0.0402 | 0.0439 | 0.0421 |
+| rolls won (6 needed) | — | 1/8 | 1/8 | 2/8 | 2/8 | 3/8 |
+| mean Δ | — | +0.0026 | +0.0024 | +0.0030 | +0.0017 | +0.0021 |
+| mean train / held-out W1 (40 fold members) | 0.0386 / 0.0449 | 0.0396 / 0.0486 | 0.0371 / 0.0482 | 0.0354 / 0.0482 | 0.0397 / 0.0480 | 0.0379 / 0.0481 |
+
+Sessions `2026-12-09_150606_…_12` (h16), `_152109_…_13` (h8), `_153611_…_14`
+(h32), `_155210_…_15` (h16, dropout 0.5 + weight decay 0.5), `_160708_…_16`
+(h32, same). ~15 min each (the first ~20: dataset cache rebuild).
+
+Findings:
+1. **Every hidden variant loses; the linear map stays.** The held-out W1 sits
+   at ~0.048 for all of them vs 0.045 linear, whatever the width or
+   regularization: wider layers fit the training rolls better (0.0354 at h32)
+   without generalizing better — still learning each roll's own style.
+   Stronger regularization narrowed the gap but did not lower the held-out W1.
+2. **h8 is worse even on its training rolls** (0.0396 vs 0.0386 linear): this
+   network has NO linear path (inputs → dropout → Linear → LayerNorm → GELU →
+   dropout → head), so a narrow layer under dropout throws information away
+   that the linear map keeps.
+3. **2406-07-1 is the one roll a non-linearity helps** — all five variants beat
+   linear there by 0.004–0.007 (and 2305-1 in the less regularized h32). The
+   other rolls lose consistently, 2511-12-1 and 2510-11-1 most.
+4. Next candidate (not built): linear + a hidden-layer CORRECTION on top
+   (a residual path, separately regularized), so the model is the linear map
+   unless the data supports more. It needs a new `NegaNet` option + its numpy
+   mirror in `nn_direct.forward` (darktable's inference) + a model.json field.
+
+## Spatial inputs (2026-12-09)
+
+**Why.** The user's idea: the model sees only whole-crop statistics, so it can't
+tell sky from subject. The held-out misses supported it: each roll's worst
+frames come in runs of neighbours = one scene, and on three such clusters
+(rendered from the exact fold models of `…_11`, reproduced to the digit — the
+script became `tests/heldout_examples.py`, see
+`docs/calibration_inversion_nn_direct.md` "Looking at the misses") the
+model printed 29–41/255 TOO DARK with the colour right: backlit
+faces against a bright street (2404-06-1 DSC_0015–16), fog over a harbour
+(2512-2601-1 DSC_0008–09), people before sunlit foliage (2406-07-1
+DSC_0011–13); the user exposed for the subject.
+
+**What.** Trainer knob `spatial` (0 default): 6 more inputs
+(`nn_direct.spatial_features`, `SPATIAL_NAMES`) on the per-pixel mean density:
+centre (elliptical r < 0.5) vs the whole crop at median / P10 / P90, the outer
+band (max(|x|, |y|) > 0.8) vs the whole crop at the median, and the mean radius
+of the brightest / darkest tenth minus that of all pixels. ROTATION-FREE on
+purpose: the exports are unrotated scans (portrait frames lie on their side),
+so "top" is unknown. The dataset always stores them (DATASET_VERSION 7, the
+last `N_SPATIAL` columns); the trainer drops them unless asked; a model trained
+with them records `"spatial": true` and `predict_frame` computes them for it
+(older models unchanged — their inputs are byte-identical).
+
+**Result** (5-member leave-one-roll-out on `chain_09Dec2026`, verdict only),
+median held-out EMD, like-for-like per seed:
+
+| roll | linear s0 (`…_11`) | spatial s0 (`…_17`) | linear s1 (`…_19`) | spatial s1 (`…_18`) |
+|---|---|---|---|---|
+| 2305-1 | 0.0321 | **0.0311** | **0.0316** | 0.0324 |
+| 2404-06-1 | 0.0355 | **0.0325** | 0.0358 | **0.0320** |
+| 2406-07-1 | 0.0323 | **0.0293** | 0.0310 | **0.0290** |
+| 2410-1 | 0.0668 | **0.0632** | 0.0670 | **0.0622** |
+| 2506-1 | **0.0287** | 0.0298 | **0.0277** | 0.0296 |
+| 2510-11-1 | **0.0286** | 0.0297 | **0.0285** | 0.0304 |
+| 2511-12-1 | **0.0279** | 0.0325 | **0.0301** | 0.0333 |
+| 2512-2601-1 | 0.0387 | **0.0385** | 0.0390 | **0.0389** |
+| better / mean Δ | — | 5/8, −0.0005 | — | 4/8, −0.0004 |
+
+1. **A small, mixed gain — not adopted** (6/8 needed). Consistent over both
+   seeds: better on 2404-06-1, 2406-07-1, 2410-1 (−0.002…−0.005, beyond the
+   ~±0.002 seed noise per roll seen between the two linear runs), worse on
+   2511-12-1 (+0.003…+0.005), 2506-1 and 2510-11-1 (+0.001…+0.002).
+2. **The clusters that motivated it did NOT improve:** 2404-06-1 DSC_0015 /
+   0016 0.112 / 0.134 → 0.121 / 0.145 (worse), 2406-07-1 DSC_0013 0.152 →
+   0.146, 2512-2601-1 DSC_0008 0.158 → 0.152. The gains came from other frames.
+   Centre-vs-surround statistics don't find "the subject"; a handful of such
+   scenes, edited differently on different rolls, can't teach a linear rule.
+3. Not a lens confound as far as the per-roll medians show (the Sigma rolls'
+   spatial inputs vary as much among themselves as against the Nikkor rolls).
+4. The knob stays (opt-in, tested in `test_nn_direct.test_spatial_inputs`):
+   re-try as rolls accrue. A subject-aware input (e.g. faces / people and
+   their brightness vs the frame) is the direct way at the backlit cluster;
+   it would have to work on unrotated scans too.

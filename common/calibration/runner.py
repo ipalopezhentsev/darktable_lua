@@ -1247,8 +1247,9 @@ def _write_trainer_report(adapter, path, config, results):
         lines.extend(_base_lines(config)[:1])
     lines.append(f"- wall time: {results['wall_seconds']}s "
                  f"(prep {results['prep_seconds']}s)")
-    lines.append(f"- objective: {_fmt(results['objective_initial'])} (analytical "
-                 f"base) -> {_fmt(results['objective_final'])} (this session)\n")
+    lines.append(f"- objective: {_fmt(results['objective_initial'])} (baseline: "
+                 f"the base preset's own result) -> "
+                 f"{_fmt(results['objective_final'])} (this session)\n")
     if results.get("report_md"):
         lines.append(results["report_md"])
         lines.append("")
@@ -1865,6 +1866,15 @@ def load_config(adapter, args):
         config["fit"]["downsample"] = args.downsample
     if getattr(args, "base_preset", None):
         config["fit"]["base_preset"] = args.base_preset
+    for item in getattr(args, "set_fit", None) or []:
+        key, sep, raw = item.partition("=")
+        if not sep or not key.strip():
+            raise SystemExit(f"--set wants KEY=VALUE, got {item!r}")
+        try:
+            val = json.loads(raw)
+        except ValueError:
+            val = raw
+        config["fit"][key.strip()] = val
     return config
 
 
@@ -1944,6 +1954,10 @@ def run_main(adapter):
                          "and write the adoptable fitted_preset.json (OFF by default — "
                          "the folds alone give the verdict + stability). Adopt only if "
                          "the verdict is ADOPT.")
+    ap.add_argument("--set", dest="set_fit", action="append", metavar="KEY=VALUE",
+                    help="set one fit knob of the config (repeatable; VALUE is read "
+                         "as JSON when it parses, else as a string), e.g. "
+                         "--set bw_prior_always=1")
     ap.add_argument("--base-preset", dest="base_preset", metavar="NAME",
                     help="calibrate ON TOP OF this tuning preset (its values for "
                          "every constant not being fitted — notably the upstream "
