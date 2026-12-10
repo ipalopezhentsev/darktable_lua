@@ -1,0 +1,91 @@
+{
+  "base": "chain_09Dec2026",
+  "tag": "10Dec2026",
+  "steps": [
+    {
+      "step": "vignette",
+      "title": "vignette (check; re-fit only when a roll is rejected)",
+      "base": "chain_09Dec2026",
+      "config": "vignette_default",
+      "sessions": [
+        "2026-12-10_003100_vignette_12"
+      ],
+      "verdict": "rejected rolls 0, median residual 0.010950000000000001",
+      "action": "kept: every roll's vignette fits \u2014 no re-fit needed"
+    },
+    {
+      "step": "film_base",
+      "title": "NN film base",
+      "base": "chain_09Dec2026",
+      "config": "film_base_nn_cv",
+      "sessions": [
+        "2026-12-10_003640_film_base_nn_09"
+      ],
+      "verdict": "Verdict: DO NOT ADOPT \u2014 wrong rolls 1 (baseline) -> 1 (NN), newly wrong 0; median error 0.0037 -> 0.0042 D; max 0.0244 -> 0.0244 D.",
+      "action": "verdict lost, ADOPTED anyway (adopt_all) as stage preset nn_base_10Dec2026 -> preset chain_10Dec2026_2_film_base",
+      "adopted_despite_verdict": true,
+      "stage_preset": "nn_base_10Dec2026",
+      "preset": "chain_10Dec2026_2_film_base",
+      "warnings": [
+        "crop 'nn_crop_bw_09Dec2026' was calibrated on film_base 'nn_base_09Dec2026', but here film_base is 'nn_base_10Dec2026' (different values)",
+        "inversion 'nn_direct_09Dec2026' was calibrated on film_base 'nn_base_09Dec2026', but here film_base is 'nn_base_10Dec2026' (different values)"
+      ]
+    },
+    {
+      "step": "crop",
+      "title": "NN crop",
+      "base": "chain_10Dec2026_2_film_base",
+      "config": "crop_nn_cv_nn_base",
+      "sessions": [
+        "2026-12-10_021128_crop_nn_21"
+      ],
+      "verdict": "Verdict:DO NOT ADOPT \u2014 NN better on 4/8 held-out rolls (needs 6); total held-out objective 2.2116 vs baseline 2.2325 (-1%).",
+      "action": "verdict lost, ADOPTED anyway (adopt_all) as stage preset nn_crop_10Dec2026 -> preset chain_10Dec2026_3_crop",
+      "adopted_despite_verdict": true,
+      "stage_preset": "nn_crop_10Dec2026",
+      "preset": "chain_10Dec2026_3_crop",
+      "warnings": [
+        "inversion 'nn_direct_09Dec2026' was calibrated on film_base 'nn_base_09Dec2026', but here film_base is 'nn_base_10Dec2026' (different values)",
+        "inversion 'nn_direct_09Dec2026' was calibrated on crop 'nn_crop_bw_09Dec2026', but here crop is 'nn_crop_10Dec2026' (different values)"
+      ]
+    },
+    {
+      "step": "crop_bw",
+      "title": "NN crop for B&W rolls (mono)",
+      "base": "chain_10Dec2026_3_crop",
+      "config": "crop_nn_cv_nn_base_mono",
+      "sessions": [
+        "2026-12-10_033314_crop_nn_22"
+      ],
+      "verdict": "Verdict:ADOPT \u2014 NN better on 3/4 held-out B&W rolls (needs 3); total held-out objective 3.5335 vs baseline 3.7040 (-5%).",
+      "action": "ADOPTED as stage preset nn_crop_bw_10Dec2026 -> preset chain_10Dec2026_4_crop_bw",
+      "adopted_despite_verdict": false,
+      "stage_preset": "nn_crop_bw_10Dec2026",
+      "preset": "chain_10Dec2026_4_crop_bw",
+      "warnings": [
+        "inversion 'nn_direct_09Dec2026' was calibrated on film_base 'nn_base_09Dec2026', but here film_base is 'nn_base_10Dec2026' (different values)",
+        "inversion 'nn_direct_09Dec2026' was calibrated on crop 'nn_crop_bw_09Dec2026', but here crop is 'nn_crop_bw_10Dec2026' (different values)"
+      ]
+    },
+    {
+      "step": "inversion",
+      "title": "direct NN inversion",
+      "base": "chain_10Dec2026_4_crop_bw",
+      "config": "inversion_nn_direct_cv_nn_base",
+      "sessions": [
+        "2026-12-10_034943_inversion_nn_direct_20"
+      ],
+      "verdict": "Verdict: DO NOT ADOPT \u2014 NN better than the baseline inversion on 0/8 held-out rolls (needs 6), 0 new frame(s) over the clip budget (needs 0). Mean held-out \u0394 +0.0079.",
+      "action": "verdict lost, ADOPTED anyway (adopt_all) as stage preset nn_direct_10Dec2026 -> preset chain_10Dec2026",
+      "adopted_despite_verdict": true,
+      "stage_preset": "nn_direct_10Dec2026",
+      "preset": "chain_10Dec2026"
+    }
+  ],
+  "final": "chain_10Dec2026",
+  "warnings": [],
+  "activated": null,
+  "status": "done",
+  "last_preset": "chain_10Dec2026",
+  "wall_seconds": 11966.78
+}

@@ -57,8 +57,7 @@ direct model on the same frames, so a retrain must beat it. A base preset
 without one is refused. On a roll the adopted model was trained on, the verdict
 uses that model's held-out score for the roll, recorded in its training
 session, not its in-sample one (marked † in the fold table). That score is used
-only while the roll's ground truth is unchanged since that session. If you
-re-saved the roll, the live score stands (marked ‡). The fold table also shows **prior
+only while the roll's ground truth is unchanged since that session. Every cross-validated session keeps its fold models (one per roll, each trained without that roll; since 2026-12-10). So when you re-saved a roll, the old model's fold model for it is scored on your NEW ground truth (marked §): both sides are then held out on the same target. Only when no fold models exist does the live score stand (marked ‡); method `refold` rebuilds an older session's fold models. The fold table also shows **prior
 only**: how far the single best setting gets without the per-frame network.
 
 ## What it achieved (2026-11-30, 4 rolls, each scored by a model that never saw it)

@@ -102,11 +102,13 @@ TRAIN_DEFAULTS = {
     "seed": 0,
     "device": "auto",
     "model": "",                # evaluate: the model to score ("" = the baseline)
+    "session": "",              # refold: the session whose fold models to rebuild
 }
 METHOD_KEYS = {
-    "train": [k for k in TRAIN_DEFAULTS if k != "model"],
+    "train": [k for k in TRAIN_DEFAULTS if k not in ("model", "session")],
     "evaluate": ["base_preset", "model", "jitter_views", "wide_guard",
                  "wide_guard_min_p"],
+    "refold": ["base_preset", "session"],
 }
 # The decision (fit.tolerances): containment_weight W = how much worse leaving
 # holder in is than cutting the same area of picture (the crop kind's soft
@@ -140,9 +142,22 @@ METHOD_DOCS = {
         "presets/stages/crop/, a model folder, or a calibration session). Main "
         "use: a NEW roll the model never saw. Leave 'model' empty to score the "
         "base preset's own crop alone (the baseline). Needs no torch."),
+    "refold": (
+        "REBUILD the fold models of an older cross-validated session ('session' "
+        "= its folder name), so verdicts can score that session's model HELD OUT "
+        "on your CURRENT ground truth (§). Sessions since 2026-12-10 keep their "
+        "fold models; older ones don't. It re-runs the session's "
+        "leave-one-roll-out with its own options and base preset on the ground "
+        "truth AS IT WAS when the session started (GT sessions saved later are "
+        "left out), checks it against the ground-truth digests the session "
+        "recorded, and keeps the fold models; no final model is trained. Takes "
+        "about as long as the session's cross-validation."),
 }
 
 KNOB_DOCS = {
+    "session": ("refold: the calibration session (folder name under "
+                "tests/calibrations/) whose fold models to rebuild — the session "
+                "the base preset's model was trained in."),
     "base_preset": "Preset whose vignette + film base the profiles are measured "
                    "on, and whose own crop (its model, or no crop) is "
                    "the baseline. Empty = "

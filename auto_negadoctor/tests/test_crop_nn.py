@@ -466,6 +466,13 @@ def test_end_to_end(tmp):
               set((meta.get("upstream") or {})) == {"vignette", "film_base"}, meta)
         check("the session name resolves to its model until adopted",
               crop_nn.resolve_model_dir(session.name) == session / "model")
+        fr = res["crop_nn"]["folds"]
+        check("every fold's model is kept (folds/<roll>/, heldout_baseline)",
+              {f["roll"] for f in fr} == {"R1", "R2"}
+              and all((session / f["fold_model"] / "model.json").is_file()
+                      and crop_nn.CropModel.load(session / f["fold_model"])
+                      .meta.get("fold_held_out") == f["roll"] for f in fr),
+              [f.get("fold_model") for f in fr])
         check("report names base preset + verdict",
               "- base preset:" in (session / "report.md").read_text(encoding="utf-8")
               and agg.get("verdict") in ("ADOPT", "DO NOT ADOPT"))

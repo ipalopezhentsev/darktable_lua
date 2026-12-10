@@ -336,7 +336,9 @@ def test_bw_prior_always():
         ndt.prior_model = lambda *a, **k: None
         ndt._heldout_baselines = lambda *a, **k: []
         ndt._hb = lambda: types.SimpleNamespace(note_lines=lambda s: [],
-                                                stale_lines=lambda f: [])
+                                                refold_lines=lambda f: [],
+                                                stale_lines=lambda f: [],
+                                                mark=lambda f: "")
         for always in (False, True):
             md = []
             res = ndt.bw_section(data, {"bw_prior_always": always, "base_preset": "x"},
@@ -356,6 +358,324 @@ def test_bw_prior_always():
           and "DESPITE the lost verdict" in md1, md1[-200:])
 
 
+def _refold_session(calib, name, of, gt_match, results):
+    """A `refold` session that rebuilt `of`'s fold models."""
+    d = calib / name
+    d.mkdir(parents=True)
+    (d / "config.json").write_text(json.dumps(
+        {"kind": "x", "fit": {"method": "refold", "session": of}}))
+    (d / "results.json").write_text(json.dumps(
+        dict(results, reproduces=of, reproduction={"gt_match": gt_match})))
+    return d
+
+
+def test_roll_as_of():
+    print("ground truth AS OF a time: only the sessions saved before it:")
+    import run_quality_tests as rqt
+    with tempfile.TemporaryDirectory() as t:
+        roll = Path(t) / "R"
+        s1, s2 = roll / "gt_2026-01-01_1200", roll / "gt_2026-01-05_0930"
+        for d in (s1, s2):
+            d.mkdir(parents=True)
+            (d / "F1_annotations.json").write_text(json.dumps({"stem": "F1"}))
+        (s1 / "gt_session.json").write_text(json.dumps(
+            {"reviewed": ["crop"], "saved": "2026-01-01T12:00:07"}))
+        check("saved time from gt_session.json",
+              rqt.gt_session_saved(s1) == "2026-01-01T12:00:07")
+        check("…else from the folder name",
+              rqt.gt_session_saved(s2) == "2026-01-05T09:30:00")
+        check("a converted session's name (date only)",
+              rqt.gt_session_saved(Path(t) / "gt_0_converted_2026-12-01")
+              == "2026-12-01T00:00:00")
+        fx = sorted(roll.rglob("*_annotations.json"))
+        r = {"id": "R", "dir": roll, "fixtures": fx, "gt": {"crop"}}
+        then = rqt.roll_as_of(r, "2026-01-03T00:00:00")
+        check("a session saved later is left out",
+              [f.parent.name for f in then["fixtures"]] == [s1.name],
+              then["fixtures"])
+        check("…the rest of the roll is unchanged, kinds re-derived",
+              then["id"] == "R" and then["dir"] == roll and "crop" in then["gt"]
+              and r["fixtures"] == fx)
+        check("as of later: both sessions",
+              len(rqt.roll_as_of(r, "2026-02-01T00:00:00")["fixtures"]) == 2)
+
+
+def test_fold_source():
+    print("kept fold models: the training session's own, else a verified refold's:")
+    with tempfile.TemporaryDirectory() as t:
+        calib, presets = Path(t) / "calibrations", Path(t) / "presets"
+        old = hb.CALIB_DIR
+        hb.CALIB_DIR = calib
+        try:
+            _session(calib, "2026-01-01_000000_crop_nn_01", b"W1", {"crop_nn": {
+                "folds": [{"roll": "A", "objective": 0.5, "fold_model": "folds/A"},
+                          {"roll": "B", "objective": 0.6}]}})
+            m1 = _model(presets, "m1", b"W1", {"trained_on_rolls": ["A", "B"]})
+            sess, rec = hb.fold_source(m1, "crop_nn")
+            check("the training session keeps them itself",
+                  sess == "2026-01-01_000000_crop_nn_01" and set(rec) == {"A"}, rec)
+            check("fold_model_dir is inside that session",
+                  hb.fold_model_dir(sess, rec["A"])
+                  == calib / "2026-01-01_000000_crop_nn_01" / "folds" / "A")
+            # an older session without fold models, rebuilt twice: one refold
+            # whose ground truth didn't match (not used), a newer one that did
+            old_s = "2026-01-02_000000_crop_nn_02"
+            _session(calib, old_s, b"W2", {"crop_nn": {"folds": [
+                {"roll": "A", "objective": 0.4}]}})
+            m2 = _model(presets, "m2", b"W2", {"trained_on_rolls": ["A"]})
+            check("no fold models anywhere -> nothing",
+                  hb.fold_source(m2, "crop_nn") == (None, {}))
+            folds = {"crop_nn": {"folds": [{"roll": "A", "objective": 0.4,
+                                            "fold_model": "folds/A"}]}}
+            _refold_session(calib, "2026-01-03_000000_crop_nn_03", old_s, False, folds)
+            check("a refold on other ground truth is not used",
+                  hb.fold_source(m2, "crop_nn") == (None, {}))
+            _refold_session(calib, "2026-01-04_000000_crop_nn_04", old_s, True, folds)
+            sess, rec = hb.fold_source(m2, "crop_nn")
+            check("the verified refold stands in for the session",
+                  sess == "2026-01-04_000000_crop_nn_04" and set(rec) == {"A"},
+                  (sess, rec))
+            check("reproductions lists only the verified one",
+                  [d.name for d in hb.reproductions(old_s)]
+                  == ["2026-01-04_000000_crop_nn_04"])
+            # B&W prior folds keep the prior itself
+            _session(calib, "2026-01-05_000000_inversion_nn_direct_01", b"W5",
+                     {"nn_direct": {"bw_folds": [
+                         {"roll": "C", "median_total": 0.02, "prior_bw": {"gamma": 1.5}},
+                         {"roll": "D", "median_total": 0.03}]}})
+            m5 = _model(presets, "m5", b"W5", {"bw_prior_rolls": ["C", "D"]})
+            sess, rec = hb.fold_source(m5, "nn_direct", bw=True)
+            check("B&W: the folds that kept their prior",
+                  set(rec) == {"C"} and rec["C"]["prior_bw"]["gamma"] == 1.5, rec)
+            check("markers: § fold model, † recorded, none live",
+                  hb.mark({"base_from": "s", "base_refold": "s"}) == " §"
+                  and hb.mark({"base_from": "s"}) == " †" and hb.mark({}) == "")
+        finally:
+            hb.CALIB_DIR = old
+
+
+def test_reproduction():
+    print("refold: rebuilt folds checked against the session's records:")
+    with tempfile.TemporaryDirectory() as t:
+        calib = Path(t) / "calibrations"
+        old = hb.CALIB_DIR
+        hb.CALIB_DIR = calib
+        try:
+            legacy = hb.Digest("2:zz")
+            legacy.legacy = "bb"
+            s = _session(calib, "2026-01-01_000000_inversion_nn_direct_01", b"W", {
+                "nn_direct": {"folds": [
+                    {"roll": "A", "median_total": 0.03, "gt_digest": "2:aa"},
+                    {"roll": "B", "median_total": 0.04, "gt_digest": "bb"},
+                    {"roll": "C", "median_total": 0.05}],
+                    "bw_folds": [{"roll": "D", "median_total": 0.02,
+                                  "gt_digest": "2:dd"}]}})
+            new = [{"roll": "A", "median_total": 0.03, "gt_digest": hb.Digest("2:aa")},
+                   {"roll": "B", "median_total": 0.041, "gt_digest": legacy},
+                   {"roll": "C", "median_total": 0.05, "gt_digest": None}]
+            bw = [{"roll": "D", "median_total": 0.02, "gt_digest": hb.Digest("2:dd")}]
+            rep = hb.reproduction(s, "nn_direct", "median_total", new, bw)
+            check("same ground truth everywhere (an older record by its formula, one "
+                  "without a digest by its value) -> used",
+                  rep["gt_match"] and len(rep["rows"]) == 4
+                  and abs(rep["max_abs_diff"] - 0.001) < 1e-12, rep)
+            other = [dict(new[0], gt_digest=hb.Digest("2:xx"))] + new[1:]
+            rep2 = hb.reproduction(s, "nn_direct", "median_total", other, bw)
+            check("another ground truth on one roll -> not used",
+                  not rep2["gt_match"] and not rep2["rows"][0]["ok"], rep2["rows"][0])
+            moved = new[:2] + [dict(new[2], median_total=0.06)]
+            check("no digest and the value moved -> not used",
+                  not hb.reproduction(s, "nn_direct", "median_total", moved,
+                                      bw)["gt_match"])
+            check("a roll the session never held out -> not used",
+                  not hb.reproduction(s, "nn_direct", "median_total",
+                                      new + [{"roll": "E", "median_total": 0.1}],
+                                      bw)["gt_match"])
+            lines = "\n".join(hb.reproduction_lines(rep2, "2026-01-01T00:00:00"))
+            check("the report says when it is not used",
+                  "NOT used" in lines and "NOT the same" in lines, lines[-300:])
+        finally:
+            hb.CALIB_DIR = old
+
+
+def test_refold_setup():
+    print("refold setup: the session's own options + base preset, GT as of then:")
+    import auto_negadoctor as an
+    import run_quality_tests as rqt
+    with tempfile.TemporaryDirectory() as t:
+        calib = Path(t) / "calibrations"
+        saved = (hb.CALIB_DIR, rqt.discover_rolls, rqt.roll_as_of)
+        hb.CALIB_DIR = calib
+        asked = []
+        rqt.discover_rolls = lambda *a, **k: [{"id": "A"}, {"id": "B"}]
+        rqt.roll_as_of = lambda r, when: (asked.append(when), dict(r, then=when))[1]
+
+        def sess(name, kind="crop_nn", **fit):
+            d = calib / name
+            d.mkdir(parents=True)
+            (d / "config.json").write_text(json.dumps(
+                {"kind": kind, "rolls": ["A", "B"], "created": "2026-01-01T10:00:00",
+                 "base_preset": an.DEFAULT_PRESET,
+                 "fit": dict({"method": "train", "cross_validate": True,
+                              "cv_final_fit": True, "epochs": 7}, **fit)}))
+            return name
+
+        def refused(fit, kind="crop_nn"):
+            try:
+                hb.refold_setup(fit, kind)
+            except ValueError as e:
+                return str(e)
+            return None
+        try:
+            ok = sess("S1")
+            d, fit, rolls = hb.refold_setup({"session": ok}, "crop_nn")
+            check("its options, cross-validation only, no final model, its base",
+                  d.name == ok and fit["epochs"] == 7 and fit["method"] == "train"
+                  and fit["cross_validate"] and fit["cv_final_fit"] is False
+                  and fit["base_preset"] == an.DEFAULT_PRESET, fit)
+            check("its rolls, each with the ground truth as of its start",
+                  [r["id"] for r in rolls] == ["A", "B"]
+                  and asked == ["2026-01-01T10:00:00"] * 2, asked)
+            check("no session named -> refused", refused({}))
+            check("another kind's session -> refused",
+                  refused({"session": ok}, "film_base_nn"))
+            check("a session without cross-validation -> refused",
+                  refused({"session": sess("S2", cross_validate=False)}))
+            check("another base preset asked for -> refused",
+                  "own base preset" in (refused({"session": ok,
+                                                 "base_preset": "other"}) or ""))
+            check("a base preset this process did not load -> refused",
+                  "this process loaded" in (refused(
+                      {"session": sess("S3", base_preset="chain_x")}) or ""))
+            rqt.discover_rolls = lambda *a, **k: [{"id": "A"}]
+            check("a roll without local TIFFs -> refused",
+                  "no local TIFFs" in (refused({"session": ok}) or ""))
+        finally:
+            hb.CALIB_DIR, rqt.discover_rolls, rqt.roll_as_of = saved
+
+
+def test_fold_baselines():
+    print("trainers: the base model's fold model on today's ground truth (§) "
+          "comes first:")
+    import crop_nn_train as cnt
+    import nn_direct_train as ndt
+    import film_base_nn_train as fbt
+    with tempfile.TemporaryDirectory() as t:
+        calib, presets = Path(t) / "calibrations", Path(t) / "presets"
+        old_dir, old_for, old_fb = hb.CALIB_DIR, cnt.an.crop_model_for, cnt._fold_baseline
+        hb.CALIB_DIR = calib
+        try:
+            _session(calib, "2026-01-01_000000_crop_nn_01", b"W1", {"crop_nn": {
+                "folds": [{"roll": r, "n": 3, "objective": 0.5,
+                           "total_overtrim_area": 0.5, "total_undertrim_area": 0.0,
+                           "containment_violations": 1, "median_edge_err": 0.001,
+                           "containment_weight": 5.0, "gt_digest": r.lower() + "0",
+                           **({"fold_model": f"folds/{r}"} if r != "B" else {})}
+                          for r in "ABC"]}})
+            m = _model(presets, "m1", b"W1", {"trained_on_rolls": ["A", "B", "C"]})
+            m.mono = False
+            cnt.an.crop_model_for = lambda cfg, bw: (m, None)
+            seen = []
+
+            def fake(fsess, rec, data, roll, W):
+                seen.append((fsess, rec["fold_model"], roll))
+                return None if roll == "C" else {
+                    "objective": 0.7, "total_overtrim_area": 0.6,
+                    "total_undertrim_area": 0.02, "containment_violations": 2,
+                    "median_edge_err": 0.002}
+            cnt._fold_baseline = fake
+            folds = [{"roll": r, "n": 3, "base_objective": 0.1} for r in "ABC"]
+            subs = cnt._heldout_baselines(folds, None, [], 5.0,
+                                          data=types.SimpleNamespace(frames=[], rolls=[]),
+                                          gt_now={"A": "a1", "B": "b0", "C": "c0"})
+            a, b, c = folds
+            check("re-saved ground truth + a kept fold model: § on today's GT",
+                  a["base_objective"] == 0.7 and a["base_refold"]
+                  and a["base_containment_violations"] == 2
+                  and a["base_objective_insample"] == 0.1 and "base_stale" not in a, a)
+            check("no fold model kept: the recorded held-out result (†)",
+                  b["base_objective"] == 0.5 and not b.get("base_refold")
+                  and b["base_from"], b)
+            check("a fold model that can't run here: falls back to the record",
+                  c["base_objective"] == 0.5 and not c.get("base_refold"), c)
+            check("only the † ones are returned as substitutions",
+                  sorted(s_[0] for s_ in subs) == ["B", "C"], subs)
+            check("the fold model was looked up in its session",
+                  ("2026-01-01_000000_crop_nn_01", "folds/A", "A") in seen, seen)
+            lines = hb.refold_lines(folds)
+            check("§ report lines name the fold model's session",
+                  lines and lines[0].startswith("§") and "2026-01-01" in lines[2]
+                  and sum(ln.startswith("- ") for ln in lines) == 1, lines)
+            folds = [{"roll": "A", "n": 3, "base_objective": 0.1}]
+            cnt._heldout_baselines(folds, None, [], 5.0, gt_now={"A": "a1"})
+            check("without the data (no frames to score): as before (‡ stale)",
+                  folds[0]["base_objective"] == 0.1 and folds[0].get("base_stale"))
+        finally:
+            hb.CALIB_DIR, cnt.an.crop_model_for = old_dir, old_for
+            cnt._fold_baseline = old_fb
+        # the direct inversion (colour + B&W) and the film base, same rule
+        calib2 = Path(t) / "calibrations2"
+        old_cfg, old_get, old_nfb = (ndt.nn_direct_dataset._base_cfg, ndt.nd.get_model,
+                                     ndt._fold_baseline)
+        hb.CALIB_DIR = calib2
+        try:
+            _session(calib2, "2026-01-01_000000_inversion_nn_direct_01", b"D1",
+                     {"nn_direct": {
+                         "folds": [{"roll": "A", "median_total": 0.03,
+                                    "over_clip": 0, "gt_digest": "a0",
+                                    "fold_model": "folds/A"}],
+                         "bw_folds": [{"roll": "C", "median_total": 0.02,
+                                       "over_clip": 0, "prior_bw": {"gamma": 1.5}}]}})
+            base = _model(presets, "d1", b"D1", {"trained_on_rolls": ["A"],
+                                                 "bw_prior_rolls": ["C"]})
+            base.prior_bw = {"gamma": 1.5}
+            ndt.nn_direct_dataset._base_cfg = lambda preset: types.SimpleNamespace(
+                INVERSION_NN_MODEL="d1")
+            ndt.nd.get_model = lambda name: base
+            ndt._fold_baseline = (lambda b_, fsess, rec, data, roll, clip, bw:
+                                  (0.05 if bw else 0.04, 1))
+            folds = [{"roll": "A", "median_base_total": 0.01, "base_over_clip": 0}]
+            ndt._heldout_baselines(folds, "p", gt_now={"A": "a1"}, data=object(),
+                                   clip_budget=0.01)
+            check("direct inversion: § on today's GT",
+                  folds[0]["median_base_total"] == 0.04 and folds[0]["base_over_clip"] == 1
+                  and folds[0]["base_refold"], folds[0])
+            bwf = [{"roll": "C", "median_base_total": 0.01, "base_over_clip": 0}]
+            ndt._heldout_baselines(bwf, "p", bw=True, data=object(), clip_budget=0.01)
+            check("…and its B&W prior's fold prior",
+                  bwf[0]["median_base_total"] == 0.05 and bwf[0]["base_refold"], bwf[0])
+        finally:
+            ndt.nn_direct_dataset._base_cfg, ndt.nd.get_model = old_cfg, old_get
+            ndt._fold_baseline = old_nfb
+            hb.CALIB_DIR = old_dir
+        calib3 = Path(t) / "calibrations3"
+        o_load, o_get, o_tl, o_score = (fbt.fbn.FilmBaseModel.load, fbt.fbn.get_model,
+                                        fbt.an._tuning.load, fbt.score_roll)
+        hb.CALIB_DIR = calib3
+        try:
+            _session(calib3, "2026-01-01_000000_film_base_nn_01", b"F1",
+                     {"film_base_nn": {"folds": [
+                         {"roll": "A", "error_d": 0.004, "stem": "S",
+                          "gt_source": "override", "fold_model": "folds/A"}]}})
+            fm = _model(presets, "f1", b"F1", {"trained_on_rolls": ["A"]})
+            fbt.an._tuning.load = lambda preset: types.SimpleNamespace(
+                FILM_BASE_NN_MODEL="f1")
+            fbt.fbn.get_model = lambda name: fm
+            fbt.fbn.FilmBaseModel.load = classmethod(lambda cls, p: "FOLD")
+            fbt.score_roll = lambda ds, model, tol: {"error_d": 0.031 if model == "FOLD"
+                                                     else 0.0}
+            recs = [{"roll": "A", "stem": "S2", "gt_source": "approved_auto",
+                     "base_error_d": 0.001, "base_right": True}]
+            fbt._heldout_baselines(recs, "p", 0.02, data=[{"roll": "A"}])
+            check("film base: § even where the approved base moved to another frame",
+                  recs[0]["base_error_d"] == 0.031 and recs[0]["base_right"] is False
+                  and recs[0]["base_refold"], recs[0])
+        finally:
+            fbt.fbn.FilmBaseModel.load, fbt.fbn.get_model = o_load, o_get
+            fbt.an._tuning.load, fbt.score_roll = o_tl, o_score
+            hb.CALIB_DIR = old_dir
+
+
 def main():
     test_recorded()
     test_crop_substitution()
@@ -364,6 +684,11 @@ def main():
     test_crop_stale_gt()
     test_carried_bw_prior()
     test_bw_prior_always()
+    test_roll_as_of()
+    test_fold_source()
+    test_reproduction()
+    test_refold_setup()
+    test_fold_baselines()
     print()
     if FAILURES:
         print(f"FAILED ({len(FAILURES)}): {', '.join(FAILURES)}")

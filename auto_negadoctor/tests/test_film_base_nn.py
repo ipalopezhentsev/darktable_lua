@@ -405,6 +405,11 @@ def test_end_to_end(tmp):
               set((meta.get("upstream") or {})) == {"vignette"}, meta.get("upstream"))
         check("the session name resolves to its model until adopted",
               fbn.resolve_model_dir(session.name) == session / "model")
+        fr = res["film_base_nn"]["folds"]
+        check("every fold's model is kept (folds/<roll>/, heldout_baseline)",
+              len(fr) == len(BASES)
+              and all((session / f["fold_model"] / fbn.META_FILE).is_file()
+                      for f in fr), [f.get("fold_model") for f in fr])
         _manager_adopt(session, tmp)
     finally:
         rc.CALIB_DIR, fbn.CALIB_DIR = o_dir, o_calib

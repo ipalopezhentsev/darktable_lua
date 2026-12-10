@@ -1,0 +1,10 @@
+{
+  "kind": "inversion_nn_direct",
+  "rolls": [],
+  "comment": "Rebuild the fold models of an older cross-validated inversion_nn_direct session (set fit.session to its folder name): its own options + base preset, the ground truth as it was when it started. Verdicts on that session's model then score its fold models HELD OUT on your CURRENT ground truth (\u00a7). Sessions since 2026-12-10 keep their fold models themselves.",
+  "fit": {
+    "method": "refold",
+    "session": "",
+    "base_preset": ""
+  }
+}

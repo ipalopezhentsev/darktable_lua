@@ -63,8 +63,14 @@ def _apply_base_preset_from_argv(argv):
                     else a.split("=", 1)[1] if a.startswith("--config=") else None)
             if path:
                 try:
-                    name = ((json.loads(Path(path).read_text()).get("fit") or {})
-                            .get("base_preset")) or None
+                    fit = json.loads(Path(path).read_text()).get("fit") or {}
+                    name = fit.get("base_preset") or None
+                    if not name and fit.get("method") == "refold" and fit.get("session"):
+                        # a refold runs on the base preset of the session it rebuilds
+                        old = json.loads((TESTS_DIR / "calibrations" / fit["session"]
+                                          / "config.json").read_text())
+                        name = ((old.get("fit") or {}).get("base_preset")
+                                or old.get("base_preset") or None)
                 except (OSError, ValueError):
                     pass
     if name:

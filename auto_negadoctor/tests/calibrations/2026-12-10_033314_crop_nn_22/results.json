@@ -1,0 +1,4677 @@
+{
+  "method_desc": "train+cv(epochs=200, ensemble=5, ch=32, q=0.833, base=chain_10Dec2026_3_crop)",
+  "prep_seconds": 443.58,
+  "prep_seconds_by_roll": {
+    "1905-1": 29.94,
+    "2209-3": 31.81,
+    "2305-1": 34.19,
+    "2306-07-1": 31.96,
+    "2308-10-1": 35.0,
+    "2404-06-1": 35.45,
+    "2406-07-1": 36.27,
+    "2410-1": 38.74,
+    "2506-1": 40.18,
+    "2510-11-1": 42.0,
+    "2511-12-1": 42.26,
+    "2512-2601-1": 44.44
+  },
+  "trial_count": 25,
+  "objective_initial": 3.7039524554494614,
+  "objective_final": 3.533502439565314,
+  "trace": {
+    "method": "crop_nn_train",
+    "trials": 25,
+    "improvements": []
+  },
+  "aggregate": {
+    "n": 146,
+    "objective": 3.533502439565314,
+    "base_objective": 3.7039524554494614,
+    "total_overtrim_area": 2.33587704470938,
+    "total_undertrim_area": 0.23952507897118674,
+    "base_total_overtrim_area": 2.440317937698177,
+    "base_total_undertrim_area": 0.25272690355025684,
+    "containment_violations": 52,
+    "base_containment_violations": 54,
+    "frames_improved": 14,
+    "frames_worse": 132,
+    "median_edge_err": 0.0025,
+    "p90_edge_err": 0.01347,
+    "max_edge_err": 0.06707,
+    "base_median_edge_err": 0.0015,
+    "base_p90_edge_err": 0.00225,
+    "base_max_edge_err": 0.00449,
+    "edges_over_half_pct": 165,
+    "base_edges_over_half_pct": 0,
+    "containment_weight": 5.0,
+    "base_objective_insample": 0.9795499091906278,
+    "base_heldout_rolls": [
+      "1905-1",
+      "2209-3",
+      "2306-07-1",
+      "2308-10-1"
+    ],
+    "scored": "out-of-fold (held-out)",
+    "quantile": 0.8333333333333334,
+    "verdict": "ADOPT"
+  },
+  "per_roll": {
+    "1905-1": {
+      "n": 37,
+      "median_cost": 0.0419154184124244,
+      "worst_frames": [
+        {
+          "stem": "Dslr0118",
+          "cost": 0.0762154369938801
+        },
+        {
+          "stem": "Dslr0086",
+          "cost": 0.06940585795376214
+        },
+        {
+          "stem": "Dslr0083",
+          "cost": 0.06011063458668249
+        },
+        {
+          "stem": "Dslr0087",
+          "cost": 0.05783028537519556
+        },
+        {
+          "stem": "Dslr0114",
+          "cost": 0.055386599174024324
+        }
+      ],
+      "base_cost_total": 0.28013455071838306,
+      "cost_total": 1.4974772676868486
+    },
+    "2209-3": {
+      "n": 37,
+      "median_cost": 0.01945995396594199,
+      "worst_frames": [
+        {
+          "stem": "2209-3-0007",
+          "cost": 0.07464650279021537
+        },
+        {
+          "stem": "2209-3-0015",
+          "cost": 0.07103585621549693
+        },
+        {
+          "stem": "2209-3-0016",
+          "cost": 0.06980595865326404
+        },
+        {
+          "stem": "2209-3-0008",
+          "cost": 0.06212799625973279
+        },
+        {
+          "stem": "2209-3-0005",
+          "cost": 0.06149862437287587
+        }
+      ],
+      "base_cost_total": 0.2368663573753394,
+      "cost_total": 1.0387741783699869
+    },
+    "2306-07-1": {
+      "n": 34,
+      "median_cost": 0.010989657321992651,
+      "worst_frames": [
+        {
+          "stem": "DSC_0034",
+          "cost": 0.04364356871841901
+        },
+        {
+          "stem": "DSC_0008",
+          "cost": 0.035528043013072955
+        },
+        {
+          "stem": "DSC_0026",
+          "cost": 0.03047508586430742
+        },
+        {
+          "stem": "DSC_0031",
+          "cost": 0.029685748622874368
+        },
+        {
+          "stem": "DSC_0030",
+          "cost": 0.02253525981070891
+        }
+      ],
+      "base_cost_total": 0.21658672145199093,
+      "cost_total": 0.4645292747837658
+    },
+    "2308-10-1": {
+      "n": 38,
+      "median_cost": 0.011338059616502728,
+      "worst_frames": [
+        {
+          "stem": "DSC_0020",
+          "cost": 0.03924208639777502
+        },
+        {
+          "stem": "DSC_0008",
+          "cost": 0.035861460262657865
+        },
+        {
+          "stem": "DSC_0021",
+          "cost": 0.032704860549171925
+        },
+        {
+          "stem": "DSC_0022",
+          "cost": 0.027780400160639686
+        },
+        {
+          "stem": "DSC_0025",
+          "cost": 0.020202462941983898
+        }
+      ],
+      "base_cost_total": 0.24596227964491438,
+      "cost_total": 0.5327217187247127
+    }
+  },
+  "per_frame": [
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0083",
+      "cost": 0.06011063458668249,
+      "overtrim_area": 0.06011063458668249,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.02245508982035928,
+      "base_cost": 0.00783380686075297,
+      "base_overtrim_area": 0.00783380686075297,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0029940119760479044,
+      "delta": 0.05227682772592952,
+      "edge_errs": [
+        0.01802,
+        0.02246,
+        0.01502,
+        0.00674
+      ],
+      "base_edge_errs": [
+        0.002,
+        0.00299,
+        0.0015,
+        0.0015
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0084",
+      "cost": 0.04390618163073253,
+      "overtrim_area": 0.04390618163073253,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.019461077844311378,
+      "base_cost": 0.008475541409673146,
+      "base_overtrim_area": 0.008475541409673146,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0029940119760479044,
+      "delta": 0.035430640221059385,
+      "edge_errs": [
+        0.01401,
+        0.01946,
+        0.00851,
+        0.00374
+      ],
+      "base_edge_errs": [
+        0.002,
+        0.00299,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0085",
+      "cost": 0.04294039548530566,
+      "overtrim_area": 0.04294039548530566,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.01501501501501495,
+      "base_cost": 0.007287227347107587,
+      "base_overtrim_area": 0.007287227347107587,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359285,
+      "delta": 0.03565316813819808,
+      "edge_errs": [
+        0.01101,
+        0.01272,
+        0.01502,
+        0.00599
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0086",
+      "cost": 0.06940585795376214,
+      "overtrim_area": 0.06940585795376214,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.0239520958083832,
+      "base_cost": 0.008378513243782705,
+      "base_overtrim_area": 0.008378513243782705,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0029940119760479044,
+      "delta": 0.061027344709979434,
+      "edge_errs": [
+        0.00851,
+        0.0232,
+        0.01802,
+        0.02395
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00299,
+        0.002,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0087",
+      "cost": 0.05783028537519556,
+      "overtrim_area": 0.05783028537519556,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.02245508982035928,
+      "base_cost": 0.0072962183740626855,
+      "base_overtrim_area": 0.0072962183740626855,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035944,
+      "delta": 0.050534067001132874,
+      "edge_errs": [
+        0.01401,
+        0.02246,
+        0.00801,
+        0.01572
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0088",
+      "cost": 0.038871955788123455,
+      "overtrim_area": 0.038871955788123455,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.02694610778443114,
+      "base_cost": 0.00807544071017125,
+      "base_overtrim_area": 0.00807544071017125,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0029940119760479044,
+      "delta": 0.030796515077952204,
+      "edge_errs": [
+        0.00801,
+        0.02695,
+        0.00501,
+        -0.0
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00299,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0089",
+      "cost": 0.04270400640161119,
+      "overtrim_area": 0.04270400640161119,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.0187125748502994,
+      "base_cost": 0.007619520718323114,
+      "base_overtrim_area": 0.007619520718323114,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0029940119760479044,
+      "delta": 0.03508448568328808,
+      "edge_errs": [
+        0.00601,
+        0.01871,
+        0.0025,
+        0.01647
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00299,
+        0.001,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0090",
+      "cost": 0.0419154184124244,
+      "overtrim_area": 0.0419154184124244,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.01721556886227545,
+      "base_cost": 0.008154112196028363,
+      "base_overtrim_area": 0.008154112196028363,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0029940119760479044,
+      "delta": 0.03376130621639604,
+      "edge_errs": [
+        0.0015,
+        0.01722,
+        0.01351,
+        0.01048
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00299,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0091",
+      "cost": 0.0294017820215425,
+      "overtrim_area": 0.0294017820215425,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.01721556886227545,
+      "base_cost": 0.008126764489039939,
+      "base_overtrim_area": 0.008126764489039939,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0029940119760479044,
+      "delta": 0.021275017532502563,
+      "edge_errs": [
+        0.0015,
+        0.01722,
+        0.00901,
+        0.00225
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00299,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0092",
+      "cost": 0.028981076885268502,
+      "overtrim_area": 0.028981076885268502,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.01001001001001001,
+      "base_cost": 0.0073366779953606305,
+      "base_overtrim_area": 0.0073366779953606305,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359285,
+      "delta": 0.021644398889907872,
+      "edge_errs": [
+        0.01001,
+        0.0015,
+        0.01001,
+        0.00823
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0093",
+      "cost": 0.026942361523199846,
+      "overtrim_area": 0.026942361523199846,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.012724550898203544,
+      "base_cost": 0.007383880886874899,
+      "base_overtrim_area": 0.007383880886874899,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359285,
+      "delta": 0.019558480636324947,
+      "edge_errs": [
+        0.00651,
+        0.00374,
+        0.0045,
+        0.01272
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0094",
+      "cost": 0.0461239682796569,
+      "overtrim_area": 0.0461239682796569,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.01497005988023952,
+      "base_cost": 0.007354660049270828,
+      "base_overtrim_area": 0.007354660049270828,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359268,
+      "delta": 0.038769308230386074,
+      "edge_errs": [
+        0.01001,
+        0.01497,
+        0.00901,
+        0.01347
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0095",
+      "cost": 0.015665365964767163,
+      "overtrim_area": 0.015665365964767163,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.008982035928143714,
+      "base_cost": 0.007354660049270828,
+      "base_overtrim_area": 0.007354660049270828,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359285,
+      "delta": 0.008310705915496335,
+      "edge_errs": [
+        0.003,
+        0.00299,
+        0.001,
+        0.00898
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0096",
+      "cost": 0.05049473125820431,
+      "overtrim_area": 0.05049473125820431,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.019461077844311378,
+      "base_cost": 0.00813837789885694,
+      "base_overtrim_area": 0.00813837789885694,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0029940119760479044,
+      "delta": 0.04235635335934737,
+      "edge_errs": [
+        0.00651,
+        0.01946,
+        0.01602,
+        0.00973
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00299,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0097",
+      "cost": 0.04233087878297459,
+      "overtrim_area": 0.04233087878297459,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.017517517517517518,
+      "base_cost": 0.007836054617491744,
+      "base_overtrim_area": 0.007836054617491744,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359285,
+      "delta": 0.03449482416548284,
+      "edge_errs": [
+        0.01752,
+        0.01422,
+        0.01101,
+        0.00075
+      ],
+      "base_edge_errs": [
+        0.002,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": true
+    },
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0098",
+      "cost": 0.044737476997956035,
+      "overtrim_area": 0.023074721428014842,
+      "undertrim_area": 0.0043325511139882394,
+      "contained": false,
+      "max_edge_err": 0.008233532934131704,
+      "base_cost": 0.007314200427972883,
+      "base_overtrim_area": 0.007314200427972883,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359285,
+      "delta": 0.03742327656998315,
+      "edge_errs": [
+        0.00801,
+        0.00749,
+        -0.0045,
+        0.00823
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0099",
+      "cost": 0.020695845546144946,
+      "overtrim_area": 0.020695845546144946,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.011976047904191617,
+      "base_cost": 0.007325439211666757,
+      "base_overtrim_area": 0.007325439211666757,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035928,
+      "delta": 0.01337040633447819,
+      "edge_errs": [
+        0.0015,
+        0.01198,
+        0.004,
+        0.00374
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0100",
+      "cost": 0.047019324713935495,
+      "overtrim_area": 0.047019324713935495,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.027694610778443117,
+      "base_cost": 0.007231033428638219,
+      "base_overtrim_area": 0.007231033428638219,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359875,
+      "delta": 0.039788291285297275,
+      "edge_errs": [
+        0.01451,
+        0.02769,
+        0.004,
+        0.00299
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0101",
+      "cost": 0.032331358304412194,
+      "overtrim_area": 0.032331358304412194,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.012512512512512513,
+      "base_cost": 0.006802835769901638,
+      "base_overtrim_area": 0.006802835769901638,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359285,
+      "delta": 0.025528522534510555,
+      "edge_errs": [
+        0.00601,
+        0.01123,
+        0.01251,
+        0.00374
+      ],
+      "base_edge_errs": [
+        0.001,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0102",
+      "cost": 0.01769134403864943,
+      "overtrim_area": 0.01769134403864943,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.008008008008008102,
+      "base_cost": 0.007305209401017784,
+      "base_overtrim_area": 0.007305209401017784,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.00224550898203597,
+      "delta": 0.010386134637631644,
+      "edge_errs": [
+        0.002,
+        0.00749,
+        0.00801,
+        0.00075
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0103",
+      "cost": 0.01842935750121379,
+      "overtrim_area": 0.01842935750121379,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.009009009009009007,
+      "base_cost": 0.0073074571577565585,
+      "base_overtrim_area": 0.0073074571577565585,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359268,
+      "delta": 0.011121900343457232,
+      "edge_errs": [
+        0.00901,
+        0.00599,
+        0.004,
+        -0.0
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0104",
+      "cost": 0.0292923911935888,
+      "overtrim_area": 0.0292923911935888,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.01001001001001001,
+      "base_cost": 0.007323191454927982,
+      "base_overtrim_area": 0.007323191454927982,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035944,
+      "delta": 0.021969199738660815,
+      "edge_errs": [
+        0.01001,
+        0.00449,
+        0.00601,
+        0.00973
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0105",
+      "cost": 0.04108150066233898,
+      "overtrim_area": 0.04108150066233898,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.020209580838323353,
+      "base_cost": 0.007397367427307547,
+      "base_overtrim_area": 0.007397367427307547,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035928,
+      "delta": 0.03368413323503144,
+      "edge_errs": [
+        0.001,
+        0.02021,
+        0.01702,
+        0.00374
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0106",
+      "cost": 0.04168315021608435,
+      "overtrim_area": 0.04168315021608435,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.03293413173652695,
+      "base_cost": 0.00730296164427901,
+      "base_overtrim_area": 0.00730296164427901,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035946,
+      "delta": 0.03438018857180534,
+      "edge_errs": [
+        0.0035,
+        0.03293,
+        0.0035,
+        0.00299
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0107",
+      "cost": 0.031554009098919276,
+      "overtrim_area": 0.029158275041508575,
+      "undertrim_area": 0.0004791468114821408,
+      "contained": true,
+      "max_edge_err": 0.021706586826347303,
+      "base_cost": 0.007363651076225926,
+      "base_overtrim_area": 0.007363651076225926,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359285,
+      "delta": 0.02419035802269335,
+      "edge_errs": [
+        0.0035,
+        0.02171,
+        -0.0005,
+        0.00449
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0108",
+      "cost": 0.04248110385834937,
+      "overtrim_area": 0.04248110385834937,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.0187125748502994,
+      "base_cost": 0.007877638117159075,
+      "base_overtrim_area": 0.007877638117159075,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035928,
+      "delta": 0.0346034657411903,
+      "edge_errs": [
+        0.01802,
+        0.01871,
+        0.0045,
+        0.00225
+      ],
+      "base_edge_errs": [
+        0.002,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0109",
+      "cost": 0.03574682466898036,
+      "overtrim_area": 0.03574682466898036,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.02245508982035928,
+      "base_cost": 0.00812151972331613,
+      "base_overtrim_area": 0.00812151972331613,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0029940119760479044,
+      "delta": 0.02762530494566423,
+      "edge_errs": [
+        0.002,
+        0.02246,
+        0.00751,
+        0.00449
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00299,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0110",
+      "cost": 0.0535644177111243,
+      "overtrim_area": 0.0535644177111243,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.018518518518518517,
+      "base_cost": 0.007884756013498528,
+      "base_overtrim_area": 0.007884756013498528,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359285,
+      "delta": 0.04567966169762577,
+      "edge_errs": [
+        0.01852,
+        0.01647,
+        0.00801,
+        0.01198
+      ],
+      "base_edge_errs": [
+        0.002,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0111",
+      "cost": 0.045075015134895376,
+      "overtrim_area": 0.045075015134895376,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.01551551551551554,
+      "base_cost": 0.0073479167790545035,
+      "base_overtrim_area": 0.0073479167790545035,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359302,
+      "delta": 0.03772709835584087,
+      "edge_errs": [
+        0.01451,
+        0.00449,
+        0.01552,
+        0.01198
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0112",
+      "cost": 0.03773871176565787,
+      "overtrim_area": 0.03773871176565787,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.0187125748502994,
+      "base_cost": 0.007363651076225926,
+      "base_overtrim_area": 0.007363651076225926,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035928,
+      "delta": 0.030375060689431944,
+      "edge_errs": [
+        0.0025,
+        0.01871,
+        0.00701,
+        0.01048
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0113",
+      "cost": 0.04413020805236374,
+      "overtrim_area": 0.04413020805236374,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.01701701701701702,
+      "base_cost": 0.007835679991368614,
+      "base_overtrim_area": 0.007835679991368614,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035928,
+      "delta": 0.03629452806099513,
+      "edge_errs": [
+        0.01702,
+        0.01572,
+        0.00601,
+        0.00674
+      ],
+      "base_edge_errs": [
+        0.002,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0114",
+      "cost": 0.055386599174024324,
+      "overtrim_area": 0.055386599174024324,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.023952095808383235,
+      "base_cost": 0.008081809354264445,
+      "base_overtrim_area": 0.008081809354264445,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0029940119760479044,
+      "delta": 0.04730478981975988,
+      "edge_errs": [
+        0.01852,
+        0.02395,
+        0.00651,
+        0.00823
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00299,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0115",
+      "cost": 0.036494578410746076,
+      "overtrim_area": 0.036494578410746076,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.016516516516516516,
+      "base_cost": 0.00718383053712395,
+      "base_overtrim_area": 0.00718383053712395,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359285,
+      "delta": 0.029310747873622124,
+      "edge_errs": [
+        0.01652,
+        0.01347,
+        0.00551,
+        0.00299
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0116",
+      "cost": 0.043229981478484475,
+      "overtrim_area": 0.043229981478484475,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.019461077844311378,
+      "base_cost": 0.007327686968405531,
+      "base_overtrim_area": 0.007327686968405531,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359276,
+      "delta": 0.035902294510078946,
+      "edge_errs": [
+        0.01602,
+        0.01946,
+        0.00701,
+        0.00225
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0117",
+      "cost": 0.03926980873088658,
+      "overtrim_area": 0.03926980873088658,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.016516516516516516,
+      "base_cost": 0.007253510996025966,
+      "base_overtrim_area": 0.007253510996025966,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": 0.03201629773486061,
+      "edge_errs": [
+        0.01652,
+        0.01572,
+        0.0035,
+        0.00524
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0118",
+      "cost": 0.0762154369938801,
+      "overtrim_area": 0.0762154369938801,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.05239520958083832,
+      "base_cost": 0.007217546888205571,
+      "base_overtrim_area": 0.007217546888205571,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820360014,
+      "delta": 0.06899789010567453,
+      "edge_errs": [
+        0.01151,
+        0.0524,
+        0.01101,
+        0.00524
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "1905-1",
+      "stem": "Dslr0119",
+      "cost": 0.026003923084761408,
+      "overtrim_area": 0.026003923084761408,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.020209580838323353,
+      "base_cost": 0.007314200427972883,
+      "base_overtrim_area": 0.007314200427972883,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035946,
+      "delta": 0.018689722656788525,
+      "edge_errs": [
+        0.0005,
+        0.02021,
+        0.00601,
+        0.0
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0001",
+      "cost": 0.010624771478064891,
+      "overtrim_area": 0.0041100231968495445,
+      "undertrim_area": 0.0013029496562430695,
+      "contained": false,
+      "max_edge_err": 0.0020020020020020263,
+      "base_cost": 0.006507255758752765,
+      "base_overtrim_area": 0.006507255758752765,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359736,
+      "delta": 0.004117515719312127,
+      "edge_errs": [
+        0.002,
+        -0.0015,
+        0.002,
+        0.00075
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0002",
+      "cost": 0.006053958149766533,
+      "overtrim_area": 0.006053958149766533,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.003503503503503508,
+      "base_cost": 0.006520742299185413,
+      "base_overtrim_area": 0.006520742299185413,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": -0.00046678414941887965,
+      "edge_errs": [
+        0.0035,
+        0.00225,
+        0.0005,
+        0.00075
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0003",
+      "cost": 0.006761252270234306,
+      "overtrim_area": 0.0004225782668896441,
+      "undertrim_area": 0.0012677348006689324,
+      "contained": false,
+      "max_edge_err": 0.0015015015015015024,
+      "base_cost": 0.006469043894193595,
+      "base_overtrim_area": 0.006469043894193595,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": 0.0002922083760407111,
+      "edge_errs": [
+        0.0005,
+        0.0,
+        -0.0015,
+        -0.0
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0004",
+      "cost": 0.00496492000983019,
+      "overtrim_area": 0.0016738295181408954,
+      "undertrim_area": 0.0006582180983378588,
+      "contained": true,
+      "max_edge_err": 0.0015015015015015024,
+      "base_cost": 0.0064555573537609465,
+      "base_overtrim_area": 0.0064555573537609465,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": -0.0014906373439307567,
+      "edge_errs": [
+        0.0015,
+        0.0,
+        0.0005,
+        -0.00075
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0005",
+      "cost": 0.06149862437287587,
+      "overtrim_area": 0.00042707378036719354,
+      "undertrim_area": 0.012214310118501735,
+      "contained": false,
+      "max_edge_err": 0.013473053892215578,
+      "base_cost": 0.0064780349211486935,
+      "base_overtrim_area": 0.0064780349211486935,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035918,
+      "delta": 0.05502058945172718,
+      "edge_errs": [
+        0.0005,
+        -0.01347,
+        -0.0005,
+        -0.0
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0006",
+      "cost": 0.0587507417597238,
+      "overtrim_area": 0.0021016525507543474,
+      "undertrim_area": 0.01132981784179389,
+      "contained": false,
+      "max_edge_err": 0.008982035928143707,
+      "base_cost": 0.006370142597687508,
+      "base_overtrim_area": 0.006370142597687508,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035946,
+      "delta": 0.052380599162036294,
+      "edge_errs": [
+        -0.002,
+        -0.00898,
+        0.0025,
+        -0.00225
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0007",
+      "cost": 0.07464650279021537,
+      "overtrim_area": 0.01907820994647342,
+      "undertrim_area": 0.011113658568748389,
+      "contained": false,
+      "max_edge_err": 0.02002002002002002,
+      "base_cost": 0.006092170014325703,
+      "base_overtrim_area": 0.006092170014325703,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035925,
+      "delta": 0.06855433277588967,
+      "edge_errs": [
+        0.02002,
+        0.00225,
+        -0.01301,
+        -0.0
+      ],
+      "base_edge_errs": [
+        0.001,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": true
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0008",
+      "cost": 0.06212799625973279,
+      "overtrim_area": 0.013239287191383,
+      "undertrim_area": 0.009777741813669957,
+      "contained": false,
+      "max_edge_err": 0.01422155688622756,
+      "base_cost": 0.006464548380716045,
+      "base_overtrim_area": 0.006464548380716045,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035946,
+      "delta": 0.055663447879016746,
+      "edge_errs": [
+        0.0005,
+        -0.01123,
+        0.0005,
+        0.01422
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0009",
+      "cost": 0.0050136214058369745,
+      "overtrim_area": 0.0050136214058369745,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.0029940119760479,
+      "base_cost": 0.0065297333261405115,
+      "base_overtrim_area": 0.0065297333261405115,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820360014,
+      "delta": -0.001516111920303537,
+      "edge_errs": [
+        0.001,
+        0.00299,
+        0.001,
+        0.00075
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0010",
+      "cost": 0.006321066575557593,
+      "overtrim_area": 0.003033722345099591,
+      "undertrim_area": 0.0006574688460916006,
+      "contained": true,
+      "max_edge_err": 0.0015015015015015024,
+      "base_cost": 0.005861774948601296,
+      "base_overtrim_area": 0.005861774948601296,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820358765,
+      "delta": 0.00045929162695629733,
+      "edge_errs": [
+        0.0015,
+        0.0015,
+        0.0005,
+        -0.00075
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.0015,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0011",
+      "cost": 0.013966061870253486,
+      "overtrim_area": 0.005417093740447034,
+      "undertrim_area": 0.0017097936259612906,
+      "contained": false,
+      "max_edge_err": 0.0025025025025025016,
+      "base_cost": 0.005417093740447034,
+      "base_overtrim_area": 0.005417093740447034,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": 0.00854896812980645,
+      "edge_errs": [
+        0.0025,
+        0.0015,
+        -0.002,
+        0.00225
+      ],
+      "base_edge_errs": [
+        0.001,
+        0.00225,
+        0.0015,
+        0.0015
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0012",
+      "cost": 0.03275056493619368,
+      "overtrim_area": 0.001308194421966877,
+      "undertrim_area": 0.00628847410284536,
+      "contained": false,
+      "max_edge_err": 0.00523952095808379,
+      "base_cost": 0.006464548380716045,
+      "base_overtrim_area": 0.006464548380716045,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359597,
+      "delta": 0.026286016555477635,
+      "edge_errs": [
+        -0.0005,
+        0.0015,
+        -0.0015,
+        -0.00524
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0013",
+      "cost": 0.012905869941798086,
+      "overtrim_area": 0.012905869941798086,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.007007007007007009,
+      "base_cost": 0.006469043894193595,
+      "base_overtrim_area": 0.006469043894193595,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035918,
+      "delta": 0.006436826047604491,
+      "edge_errs": [
+        0.00701,
+        0.00449,
+        0.0005,
+        0.00299
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0014",
+      "cost": 0.01945995396594199,
+      "overtrim_area": 0.002111018203832575,
+      "undertrim_area": 0.003469787152421883,
+      "contained": false,
+      "max_edge_err": 0.002994011976047914,
+      "base_cost": 0.006464548380716045,
+      "base_overtrim_area": 0.006464548380716045,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035918,
+      "delta": 0.012995405585225946,
+      "edge_errs": [
+        0.0025,
+        -0.00299,
+        -0.001,
+        -0.0
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0015",
+      "cost": 0.07103585621549693,
+      "overtrim_area": 0.05950486414558271,
+      "undertrim_area": 0.002306198413982845,
+      "contained": false,
+      "max_edge_err": 0.06706706706706705,
+      "base_cost": 0.006484778191365018,
+      "base_overtrim_area": 0.006484778191365018,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": 0.06455107802413192,
+      "edge_errs": [
+        0.06707,
+        0.00299,
+        -0.002,
+        -0.00075
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0016",
+      "cost": 0.06980595865326404,
+      "overtrim_area": 0.002133495771220322,
+      "undertrim_area": 0.013534492576408744,
+      "contained": false,
+      "max_edge_err": 0.011227544910179646,
+      "base_cost": 0.006491521461581342,
+      "base_overtrim_area": 0.006491521461581342,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035918,
+      "delta": 0.0633144371916827,
+      "edge_errs": [
+        0.0025,
+        -0.01123,
+        -0.002,
+        -0.00225
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0017",
+      "cost": 0.046918175660690634,
+      "overtrim_area": 0.03848159536782291,
+      "undertrim_area": 0.0016873160585735437,
+      "contained": false,
+      "max_edge_err": 0.030030030030030026,
+      "base_cost": 0.006513999028969089,
+      "base_overtrim_area": 0.006513999028969089,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": 0.04040417663172154,
+      "edge_errs": [
+        0.03003,
+        0.01422,
+        -0.002,
+        0.00075
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0018",
+      "cost": 0.036683389976803156,
+      "overtrim_area": 0.0012643631655607703,
+      "undertrim_area": 0.007083805362248476,
+      "contained": false,
+      "max_edge_err": 0.005988023952095814,
+      "base_cost": 0.00638587689485893,
+      "base_overtrim_area": 0.00638587689485893,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359875,
+      "delta": 0.030297513081944227,
+      "edge_errs": [
+        0.0005,
+        -0.00599,
+        0.001,
+        -0.00225
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0019",
+      "cost": 0.04310073546600493,
+      "overtrim_area": 0.04310073546600493,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.040540540540540536,
+      "base_cost": 0.006549963136789484,
+      "base_overtrim_area": 0.006549963136789484,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035918,
+      "delta": 0.03655077232921545,
+      "edge_errs": [
+        0.04054,
+        0.00749,
+        0.002,
+        -0.0
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0020",
+      "cost": 0.04582351812890735,
+      "overtrim_area": 0.00168881456306606,
+      "undertrim_area": 0.008826940713168257,
+      "contained": false,
+      "max_edge_err": 0.005005005005004941,
+      "base_cost": 0.006453309597022172,
+      "base_overtrim_area": 0.006453309597022172,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035918,
+      "delta": 0.03937020853188518,
+      "edge_errs": [
+        0.002,
+        -0.00374,
+        -0.00501,
+        -0.0015
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0021",
+      "cost": 0.019334079588570606,
+      "overtrim_area": 0.0029816493139846433,
+      "undertrim_area": 0.0032704860549171927,
+      "contained": false,
+      "max_edge_err": 0.0035035035035035633,
+      "base_cost": 0.006482530434626243,
+      "base_overtrim_area": 0.006482530434626243,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": 0.012851549153944363,
+      "edge_errs": [
+        0.0,
+        -0.00225,
+        0.0035,
+        -0.0015
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0022",
+      "cost": 0.007620644596692501,
+      "overtrim_area": 0.004329554105003207,
+      "undertrim_area": 0.0006582180983378588,
+      "contained": true,
+      "max_edge_err": 0.003503503503503501,
+      "base_cost": 0.006534228839618061,
+      "base_overtrim_area": 0.006534228839618061,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820360014,
+      "delta": 0.00108641575707444,
+      "edge_errs": [
+        0.0035,
+        -0.00075,
+        -0.0,
+        0.0015
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0023",
+      "cost": 0.010640505775236314,
+      "overtrim_area": 0.0019679110247972525,
+      "undertrim_area": 0.0017345189500878125,
+      "contained": false,
+      "max_edge_err": 0.002245508982035925,
+      "base_cost": 0.006460052867238496,
+      "base_overtrim_area": 0.006460052867238496,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035925,
+      "delta": 0.004180452907997818,
+      "edge_errs": [
+        -0.0005,
+        0.00225,
+        -0.0,
+        -0.0015
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0024",
+      "cost": 0.04582052111992231,
+      "overtrim_area": 0.0019611677545809283,
+      "undertrim_area": 0.008771870673068278,
+      "contained": false,
+      "max_edge_err": 0.004004004004004025,
+      "base_cost": 0.006444318570067073,
+      "base_overtrim_area": 0.006444318570067073,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": 0.03937620254985524,
+      "edge_errs": [
+        -0.0025,
+        0.00225,
+        -0.004,
+        -0.00374
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": true
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0025",
+      "cost": 0.00865686045326764,
+      "overtrim_area": 0.00865686045326764,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.005005005005005003,
+      "base_cost": 0.0065184945424466385,
+      "base_overtrim_area": 0.0065184945424466385,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": 0.002138365910821001,
+      "edge_errs": [
+        0.002,
+        0.00299,
+        0.00501,
+        -0.0
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": true
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0026",
+      "cost": 0.008430211648774524,
+      "overtrim_area": 0.008430211648774524,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.005505505505505506,
+      "base_cost": 0.005888748029466592,
+      "base_overtrim_area": 0.005888748029466592,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035918,
+      "delta": 0.002541463619307931,
+      "edge_errs": [
+        0.00551,
+        0.00225,
+        0.002,
+        0.0
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.0015,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0027",
+      "cost": 0.006643245041448634,
+      "overtrim_area": 0.0023949848051644457,
+      "undertrim_area": 0.0008496520472568377,
+      "contained": false,
+      "max_edge_err": 0.002245508982035918,
+      "base_cost": 0.006482530434626243,
+      "base_overtrim_area": 0.006482530434626243,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035918,
+      "delta": 0.00016071460682239112,
+      "edge_errs": [
+        -0.001,
+        0.00225,
+        0.0005,
+        -0.0
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0028",
+      "cost": 0.019741672810535085,
+      "overtrim_area": 0.01140249530968094,
+      "undertrim_area": 0.0016678355001708296,
+      "contained": false,
+      "max_edge_err": 0.008233532934131732,
+      "base_cost": 0.0064330797863732,
+      "base_overtrim_area": 0.0064330797863732,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": 0.013308593024161885,
+      "edge_errs": [
+        -0.002,
+        0.0015,
+        0.0035,
+        0.00823
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0029",
+      "cost": 0.02267761773749798,
+      "overtrim_area": 0.001256496016975059,
+      "undertrim_area": 0.004284224344104584,
+      "contained": false,
+      "max_edge_err": 0.002245508982035932,
+      "base_cost": 0.006410602218985453,
+      "base_overtrim_area": 0.006410602218985453,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035918,
+      "delta": 0.016267015518512527,
+      "edge_errs": [
+        0.0015,
+        -0.00225,
+        -0.002,
+        -0.00075
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0030",
+      "cost": 0.05546714379049709,
+      "overtrim_area": 0.0,
+      "undertrim_area": 0.011093428758099417,
+      "contained": false,
+      "max_edge_err": 0.010010010010009944,
+      "base_cost": 0.006439823056589524,
+      "base_overtrim_area": 0.006439823056589524,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359736,
+      "delta": 0.049027320733907566,
+      "edge_errs": [
+        0.0,
+        0.0,
+        -0.01001,
+        -0.00299
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0031",
+      "cost": 0.024444354534174893,
+      "overtrim_area": 0.0030719342096587605,
+      "undertrim_area": 0.004274484064903226,
+      "contained": false,
+      "max_edge_err": 0.005005005005004962,
+      "base_cost": 0.006248763733793674,
+      "base_overtrim_area": 0.006248763733793674,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035925,
+      "delta": 0.018195590800381217,
+      "edge_errs": [
+        0.0,
+        0.00299,
+        -0.00501,
+        0.00075
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0032",
+      "cost": 0.03466602830375286,
+      "overtrim_area": 0.0032929636223049397,
+      "undertrim_area": 0.006274612936289583,
+      "contained": false,
+      "max_edge_err": 0.003742514970059889,
+      "base_cost": 0.006493769218320116,
+      "base_overtrim_area": 0.006493769218320116,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359597,
+      "delta": 0.028172259085432742,
+      "edge_errs": [
+        -0.0005,
+        0.00374,
+        -0.003,
+        -0.00374
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0033",
+      "cost": 0.018969942996889103,
+      "overtrim_area": 0.0025894157630684577,
+      "undertrim_area": 0.0032761054467641292,
+      "contained": false,
+      "max_edge_err": 0.0030030030030029978,
+      "base_cost": 0.006545467623311934,
+      "base_overtrim_area": 0.006545467623311934,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035918,
+      "delta": 0.012424475373577168,
+      "edge_errs": [
+        0.003,
+        -0.0015,
+        -0.0015,
+        -0.00075
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0034",
+      "cost": 0.017974561387735042,
+      "overtrim_area": 0.013628898359437282,
+      "undertrim_area": 0.0008691326056595518,
+      "contained": false,
+      "max_edge_err": 0.008233532934131732,
+      "base_cost": 0.006610652568736401,
+      "base_overtrim_area": 0.006610652568736401,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035925,
+      "delta": 0.011363908818998642,
+      "edge_errs": [
+        0.00651,
+        0.00075,
+        -0.001,
+        0.00823
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0035",
+      "cost": 0.006905857953762145,
+      "overtrim_area": 0.006905857953762145,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.004504504504504507,
+      "base_cost": 0.006520742299185413,
+      "base_overtrim_area": 0.006520742299185413,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359736,
+      "delta": 0.00038511565457673234,
+      "edge_errs": [
+        0.0045,
+        0.00075,
+        0.0005,
+        0.00225
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0036",
+      "cost": 0.01741037444630259,
+      "overtrim_area": 0.002350404296512081,
+      "undertrim_area": 0.003011994029958102,
+      "contained": false,
+      "max_edge_err": 0.0020020020020020055,
+      "base_cost": 0.006491521461581342,
+      "base_overtrim_area": 0.006491521461581342,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": 0.010918852984721249,
+      "edge_errs": [
+        0.002,
+        -0.0015,
+        -0.002,
+        0.00075
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2209-3",
+      "stem": "2209-3-0037",
+      "cost": 0.02415701629773486,
+      "overtrim_area": 0.0038578998159836484,
+      "undertrim_area": 0.004059823296350243,
+      "contained": false,
+      "max_edge_err": 0.002994011976047886,
+      "base_cost": 0.006417345489201777,
+      "base_overtrim_area": 0.006417345489201777,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035925,
+      "delta": 0.017739670808533083,
+      "edge_errs": [
+        0.0015,
+        -0.00225,
+        -0.0025,
+        0.00299
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2306-07-1",
+      "stem": "DSC_0001",
+      "cost": 0.02008333183482884,
+      "overtrim_area": 0.002631373888858919,
+      "undertrim_area": 0.003490391589193984,
+      "contained": false,
+      "max_edge_err": 0.0029940119760479,
+      "base_cost": 0.006114272955590321,
+      "base_overtrim_area": 0.006114272955590321,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982036029,
+      "delta": 0.01396905887923852,
+      "edge_errs": [
+        -0.0005,
+        0.00299,
+        -0.002,
+        -0.0015
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.001,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2306-07-1",
+      "stem": "DSC_0003",
+      "cost": 0.011353793913674153,
+      "overtrim_area": 0.004818441195686704,
+      "undertrim_area": 0.0013070705435974897,
+      "contained": false,
+      "max_edge_err": 0.004491017964071857,
+      "base_cost": 0.006561201920483358,
+      "base_overtrim_area": 0.006561201920483358,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": 0.004792591993190795,
+      "edge_errs": [
+        0.001,
+        0.00449,
+        -0.0015,
+        -0.0
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2306-07-1",
+      "stem": "DSC_0004",
+      "cost": 0.003696810583038128,
+      "overtrim_area": 0.003696810583038128,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.0020020020020019985,
+      "base_cost": 0.005195315075554596,
+      "base_overtrim_area": 0.005195315075554596,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0015015015015015093,
+      "delta": -0.0014985044925164685,
+      "edge_errs": [
+        0.0015,
+        0.00075,
+        0.002,
+        0.0
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.0015,
+        0.0015,
+        0.0015
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2306-07-1",
+      "stem": "DSC_0005",
+      "cost": 0.018923863983744224,
+      "overtrim_area": 0.0004341916767066468,
+      "undertrim_area": 0.0036979344614075154,
+      "contained": false,
+      "max_edge_err": 0.002245508982035932,
+      "base_cost": 0.006507255758752765,
+      "base_overtrim_area": 0.006507255758752765,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": 0.012416608224991459,
+      "edge_errs": [
+        0.0005,
+        -0.00225,
+        -0.002,
+        -0.0
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2306-07-1",
+      "stem": "DSC_0006",
+      "cost": 0.012833567100034166,
+      "overtrim_area": 0.007397742053430676,
+      "undertrim_area": 0.001087165009320698,
+      "contained": true,
+      "max_edge_err": 0.005505505505505506,
+      "base_cost": 0.0065409721098343854,
+      "base_overtrim_area": 0.0065409721098343854,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035925,
+      "delta": 0.00629259499019978,
+      "edge_errs": [
+        0.00551,
+        0.00299,
+        -0.0005,
+        -0.00075
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2306-07-1",
+      "stem": "DSC_0007",
+      "cost": 0.0067526358694023365,
+      "overtrim_area": 0.0034840229451007895,
+      "undertrim_area": 0.0006537225848603094,
+      "contained": true,
+      "max_edge_err": 0.0020020020020020055,
+      "base_cost": 0.006531981082879287,
+      "base_overtrim_area": 0.006531981082879287,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": 0.00022065478652304963,
+      "edge_errs": [
+        0.002,
+        0.0015,
+        0.0005,
+        -0.00075
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2306-07-1",
+      "stem": "DSC_0008",
+      "cost": 0.035528043013072955,
+      "overtrim_area": 0.0025984067900235563,
+      "undertrim_area": 0.006585927244609879,
+      "contained": false,
+      "max_edge_err": 0.005239520958083825,
+      "base_cost": 0.006549963136789484,
+      "base_overtrim_area": 0.006549963136789484,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": 0.02897807987628347,
+      "edge_errs": [
+        0.002,
+        -0.00524,
+        0.001,
+        -0.00225
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2306-07-1",
+      "stem": "DSC_0009",
+      "cost": 0.018487049924175672,
+      "overtrim_area": 0.018487049924175672,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.008233532934131732,
+      "base_cost": 0.005518242793691896,
+      "base_overtrim_area": 0.005518242793691896,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": 0.012968807130483775,
+      "edge_errs": [
+        0.0015,
+        0.00823,
+        0.0045,
+        0.00674
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.001,
+        0.0015
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2306-07-1",
+      "stem": "DSC_0010",
+      "cost": 0.01062552073031115,
+      "overtrim_area": 0.008458308608009207,
+      "undertrim_area": 0.0004334424244603885,
+      "contained": true,
+      "max_edge_err": 0.005988023952095814,
+      "base_cost": 0.006516246785707863,
+      "base_overtrim_area": 0.006516246785707863,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359597,
+      "delta": 0.004109273944603286,
+      "edge_errs": [
+        -0.0005,
+        0.00599,
+        0.0015,
+        0.00225
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2306-07-1",
+      "stem": "DSC_0011",
+      "cost": 0.013955946964929002,
+      "overtrim_area": 0.005229031426636217,
+      "undertrim_area": 0.0017453831076585569,
+      "contained": false,
+      "max_edge_err": 0.0030030030030029978,
+      "base_cost": 0.0065409721098343854,
+      "base_overtrim_area": 0.0065409721098343854,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": 0.007414974855094616,
+      "edge_errs": [
+        -0.0005,
+        -0.0015,
+        0.003,
+        0.00299
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2306-07-1",
+      "stem": "DSC_0012",
+      "cost": 0.010240405075734416,
+      "overtrim_area": 0.005917219614824405,
+      "undertrim_area": 0.0008646370921820024,
+      "contained": true,
+      "max_edge_err": 0.003742514970059882,
+      "base_cost": 0.006545467623311934,
+      "base_overtrim_area": 0.006545467623311934,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035918,
+      "delta": 0.003694937452422482,
+      "edge_errs": [
+        -0.0005,
+        0.00299,
+        -0.0005,
+        0.00374
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2306-07-1",
+      "stem": "DSC_0013",
+      "cost": 0.014408869947792105,
+      "overtrim_area": 0.010089430748113384,
+      "undertrim_area": 0.0008638878399357441,
+      "contained": false,
+      "max_edge_err": 0.005988023952095849,
+      "base_cost": 0.006563449677222132,
+      "base_overtrim_area": 0.006563449677222132,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359736,
+      "delta": 0.007845420270569971,
+      "edge_errs": [
+        0.001,
+        0.00449,
+        -0.001,
+        0.00599
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2306-07-1",
+      "stem": "DSC_0014",
+      "cost": 0.013113412814011616,
+      "overtrim_area": 0.009837307367247488,
+      "undertrim_area": 0.0006552210893528259,
+      "contained": true,
+      "max_edge_err": 0.00823353293413169,
+      "base_cost": 0.0059059808311305315,
+      "base_overtrim_area": 0.0059059808311305315,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035918,
+      "delta": 0.007207431982881085,
+      "edge_errs": [
+        0.0,
+        -0.00075,
+        0.003,
+        0.00823
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.0015
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2306-07-1",
+      "stem": "DSC_0015",
+      "cost": 0.012405744067420715,
+      "overtrim_area": 0.012405744067420715,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.005239520958083825,
+      "base_cost": 0.0065409721098343854,
+      "base_overtrim_area": 0.0065409721098343854,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359597,
+      "delta": 0.005864771957586329,
+      "edge_errs": [
+        0.0025,
+        0.00524,
+        0.002,
+        0.00449
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2306-07-1",
+      "stem": "DSC_0016",
+      "cost": 0.007586178993364622,
+      "overtrim_area": 0.007586178993364622,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.004004004004003997,
+      "base_cost": 0.006062199924475374,
+      "base_overtrim_area": 0.006062199924475374,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359736,
+      "delta": 0.0015239790688892484,
+      "edge_errs": [
+        0.001,
+        0.00225,
+        0.004,
+        0.0015
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.001,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2306-07-1",
+      "stem": "DSC_0017",
+      "cost": 0.003686695677713642,
+      "overtrim_area": 0.003686695677713642,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.0014970059880238945,
+      "base_cost": 0.00650051248853644,
+      "base_overtrim_area": 0.00650051248853644,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035925,
+      "delta": -0.0028138168108227985,
+      "edge_errs": [
+        0.001,
+        0.00075,
+        0.001,
+        0.0015
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2306-07-1",
+      "stem": "DSC_0018",
+      "cost": 0.006774738810666954,
+      "overtrim_area": 0.006774738810666954,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.002994011976047928,
+      "base_cost": 0.005907104709499919,
+      "base_overtrim_area": 0.005907104709499919,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359597,
+      "delta": 0.0008676341011670356,
+      "edge_errs": [
+        0.0015,
+        0.00075,
+        0.0025,
+        0.00299
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.0015,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2306-07-1",
+      "stem": "DSC_0019",
+      "cost": 0.017344814874754994,
+      "overtrim_area": 0.0008706311101520682,
+      "undertrim_area": 0.0032948367529205855,
+      "contained": false,
+      "max_edge_err": 0.002994011976047914,
+      "base_cost": 0.006556706407005808,
+      "base_overtrim_area": 0.006556706407005808,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035918,
+      "delta": 0.010788108467749186,
+      "edge_errs": [
+        0.001,
+        -0.00299,
+        -0.0,
+        -0.00075
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2306-07-1",
+      "stem": "DSC_0020",
+      "cost": 0.008956561351770932,
+      "overtrim_area": 0.008956561351770932,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.004004004004004025,
+      "base_cost": 0.006588175001348654,
+      "base_overtrim_area": 0.006588175001348654,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359597,
+      "delta": 0.002368386350422278,
+      "edge_errs": [
+        0.004,
+        0.0015,
+        0.004,
+        0.00075
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2306-07-1",
+      "stem": "DSC_0021",
+      "cost": 0.007454310598023173,
+      "overtrim_area": 0.007454310598023173,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.004491017964071864,
+      "base_cost": 0.005918718119316922,
+      "base_overtrim_area": 0.005918718119316922,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": 0.0015355924787062514,
+      "edge_errs": [
+        0.0,
+        0.00299,
+        0.001,
+        0.00449
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.0015,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2306-07-1",
+      "stem": "DSC_0022",
+      "cost": 0.0059059808311305315,
+      "overtrim_area": 0.0059059808311305315,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.003742514970059882,
+      "base_cost": 0.006563449677222132,
+      "base_overtrim_area": 0.006563449677222132,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359875,
+      "delta": -0.0006574688460916009,
+      "edge_errs": [
+        0.003,
+        0.00374,
+        -0.0,
+        0.0
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2306-07-1",
+      "stem": "DSC_0023",
+      "cost": 0.016420986855118593,
+      "overtrim_area": 0.0065701929474384566,
+      "undertrim_area": 0.001970158781536027,
+      "contained": false,
+      "max_edge_err": 0.004491017964071808,
+      "base_cost": 0.0065701929474384566,
+      "base_overtrim_area": 0.0065701929474384566,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035918,
+      "delta": 0.009850793907680136,
+      "edge_errs": [
+        0.0,
+        -0.00225,
+        0.003,
+        0.00449
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2306-07-1",
+      "stem": "DSC_0024",
+      "cost": 0.00480757703811596,
+      "overtrim_area": 0.00480757703811596,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.0029940119760479,
+      "base_cost": 0.006554458650267034,
+      "base_overtrim_area": 0.006554458650267034,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359875,
+      "delta": -0.0017468816121510734,
+      "edge_errs": [
+        0.0,
+        0.00299,
+        0.0025,
+        0.0
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2306-07-1",
+      "stem": "DSC_0025",
+      "cost": 0.005236523949098799,
+      "overtrim_area": 0.005236523949098799,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.002994011976047914,
+      "base_cost": 0.00654771538005071,
+      "base_overtrim_area": 0.00654771538005071,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359597,
+      "delta": -0.0013111914309519102,
+      "edge_errs": [
+        0.0015,
+        0.00299,
+        0.0015,
+        0.0
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2306-07-1",
+      "stem": "DSC_0026",
+      "cost": 0.03047508586430742,
+      "overtrim_area": 0.0043561525597453745,
+      "undertrim_area": 0.005223786660912409,
+      "contained": false,
+      "max_edge_err": 0.005988023952095807,
+      "base_cost": 0.0065297333261405115,
+      "base_overtrim_area": 0.0065297333261405115,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035946,
+      "delta": 0.02394535253816691,
+      "edge_errs": [
+        0.0015,
+        -0.00599,
+        0.0005,
+        0.00299
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2306-07-1",
+      "stem": "DSC_0027",
+      "cost": 0.007787353221484958,
+      "overtrim_area": 0.005627633621645598,
+      "undertrim_area": 0.00043194391996787207,
+      "contained": true,
+      "max_edge_err": 0.00449101796407185,
+      "base_cost": 0.006491521461581342,
+      "base_overtrim_area": 0.006491521461581342,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035918,
+      "delta": 0.0012958317599036165,
+      "edge_errs": [
+        -0.0005,
+        0.00449,
+        0.002,
+        -0.0
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2306-07-1",
+      "stem": "DSC_0028",
+      "cost": 0.008538478598358839,
+      "overtrim_area": 0.008538478598358839,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.004491017964071857,
+      "base_cost": 0.006556706407005808,
+      "base_overtrim_area": 0.006556706407005808,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": 0.0019817721913530303,
+      "edge_errs": [
+        0.001,
+        0.00449,
+        0.0005,
+        0.00374
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2306-07-1",
+      "stem": "DSC_0029",
+      "cost": 0.006142369914825005,
+      "overtrim_area": 0.006142369914825005,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.002994011976047914,
+      "base_cost": 0.0065701929474384566,
+      "base_overtrim_area": 0.0065701929474384566,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": -0.0004278230326134518,
+      "edge_errs": [
+        0.0005,
+        0.00299,
+        0.0005,
+        0.00299
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2306-07-1",
+      "stem": "DSC_0030",
+      "cost": 0.02253525981070891,
+      "overtrim_area": 0.006107904311497126,
+      "undertrim_area": 0.0032854710998423573,
+      "contained": false,
+      "max_edge_err": 0.004491017964071857,
+      "base_cost": 0.006538724353095611,
+      "base_overtrim_area": 0.006538724353095611,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035925,
+      "delta": 0.0159965354576133,
+      "edge_errs": [
+        0.0015,
+        0.00449,
+        0.001,
+        -0.00374
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2306-07-1",
+      "stem": "DSC_0031",
+      "cost": 0.029685748622874368,
+      "overtrim_area": 0.006936577295858733,
+      "undertrim_area": 0.004549834265403127,
+      "contained": false,
+      "max_edge_err": 0.005239520958083832,
+      "base_cost": 0.00650500800201399,
+      "base_overtrim_area": 0.00650500800201399,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035925,
+      "delta": 0.02318074062086038,
+      "edge_errs": [
+        0.001,
+        0.00449,
+        0.0025,
+        -0.00524
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2306-07-1",
+      "stem": "DSC_0032",
+      "cost": 0.006947066827306348,
+      "overtrim_area": 0.006947066827306348,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.004491017964071892,
+      "base_cost": 0.006516246785707863,
+      "base_overtrim_area": 0.006516246785707863,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359597,
+      "delta": 0.00043082004159848523,
+      "edge_errs": [
+        0.0005,
+        0.0015,
+        0.0015,
+        0.00449
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2306-07-1",
+      "stem": "DSC_0033",
+      "cost": 0.013917735100369831,
+      "overtrim_area": 0.013917735100369831,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.007485029940119764,
+      "base_cost": 0.0065409721098343854,
+      "base_overtrim_area": 0.0065409721098343854,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": 0.007376762990535446,
+      "edge_errs": [
+        0.002,
+        0.00749,
+        0.0035,
+        0.00299
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2306-07-1",
+      "stem": "DSC_0034",
+      "cost": 0.04364356871841901,
+      "overtrim_area": 0.009829814844784904,
+      "undertrim_area": 0.006762750774726822,
+      "contained": false,
+      "max_edge_err": 0.008233532934131732,
+      "base_cost": 0.006549963136789484,
+      "base_overtrim_area": 0.006549963136789484,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359597,
+      "delta": 0.03709360558162953,
+      "edge_errs": [
+        0.003,
+        0.00823,
+        -0.0025,
+        -0.00524
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2306-07-1",
+      "stem": "DSC_0035",
+      "cost": 0.008273243303183422,
+      "overtrim_area": 0.003942565319810829,
+      "undertrim_area": 0.0008661355966745188,
+      "contained": false,
+      "max_edge_err": 0.003742514970059882,
+      "base_cost": 0.005886125646604689,
+      "base_overtrim_area": 0.005886125646604689,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820358626,
+      "delta": 0.0023871176565787335,
+      "edge_errs": [
+        0.0,
+        0.00374,
+        -0.001,
+        0.00075
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.0015,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0001",
+      "cost": 0.010111159063254872,
+      "overtrim_area": 0.010111159063254872,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.004491017964071878,
+      "base_cost": 0.007469295642948338,
+      "base_overtrim_area": 0.007469295642948338,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002994011976047928,
+      "delta": 0.002641863420306534,
+      "edge_errs": [
+        0.0005,
+        0.00299,
+        0.0035,
+        0.00449
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.0015,
+        0.0025,
+        0.00299
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0002",
+      "cost": 0.0054890219560878245,
+      "overtrim_area": 0.0054890219560878245,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.0029940119760479,
+      "base_cost": 0.005040219860579142,
+      "base_overtrim_area": 0.005040219860579142,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035925,
+      "delta": 0.00044880209550868244,
+      "edge_errs": [
+        0.0005,
+        0.00299,
+        0.0005,
+        0.00225
+      ],
+      "base_edge_errs": [
+        0.001,
+        0.00225,
+        0.001,
+        0.0015
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0003",
+      "cost": 0.011621276965588343,
+      "overtrim_area": 0.001736766706826587,
+      "undertrim_area": 0.001976902051752351,
+      "contained": false,
+      "max_edge_err": 0.0015015015015014954,
+      "base_cost": 0.006554458650267034,
+      "base_overtrim_area": 0.006554458650267034,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": 0.00506681831532131,
+      "edge_errs": [
+        0.0015,
+        -0.0015,
+        0.0005,
+        -0.00075
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0005",
+      "cost": 0.013741660822499146,
+      "overtrim_area": 0.01158006809204414,
+      "undertrim_area": 0.0004323185460910012,
+      "contained": true,
+      "max_edge_err": 0.007485029940119764,
+      "base_cost": 0.006554458650267034,
+      "base_overtrim_area": 0.006554458650267034,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359736,
+      "delta": 0.007187202172232112,
+      "edge_errs": [
+        0.002,
+        0.00749,
+        -0.0005,
+        0.00374
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0007",
+      "cost": 0.004143739547931164,
+      "overtrim_area": 0.0008713803623983265,
+      "undertrim_area": 0.0006544718371065677,
+      "contained": true,
+      "max_edge_err": 0.000748502994011982,
+      "base_cost": 0.006531981082879287,
+      "base_overtrim_area": 0.006531981082879287,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035946,
+      "delta": -0.0023882415349481224,
+      "edge_errs": [
+        0.0005,
+        -0.00075,
+        0.0005,
+        0.0
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0008",
+      "cost": 0.035861460262657865,
+      "overtrim_area": 0.01428299557042072,
+      "undertrim_area": 0.0043156929384474295,
+      "contained": false,
+      "max_edge_err": 0.016467065868263464,
+      "base_cost": 0.00650051248853644,
+      "base_overtrim_area": 0.00650051248853644,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820360014,
+      "delta": 0.029360947774121425,
+      "edge_errs": [
+        -0.001,
+        0.01647,
+        -0.001,
+        -0.00299
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0009",
+      "cost": 0.018040495585405766,
+      "overtrim_area": 0.006222914531297765,
+      "undertrim_area": 0.0023635162108216,
+      "contained": false,
+      "max_edge_err": 0.0067365269461078375,
+      "base_cost": 0.006469043894193595,
+      "base_overtrim_area": 0.006469043894193595,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359875,
+      "delta": 0.01157145169121217,
+      "edge_errs": [
+        0.0005,
+        -0.00225,
+        -0.0005,
+        0.00674
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0010",
+      "cost": 0.011325696954439468,
+      "overtrim_area": 0.006995018971066875,
+      "undertrim_area": 0.0008661355966745188,
+      "contained": false,
+      "max_edge_err": 0.0044910179640719194,
+      "base_cost": 0.004369639100178022,
+      "base_overtrim_area": 0.004369639100178022,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035925,
+      "delta": 0.006956057854261446,
+      "edge_errs": [
+        0.002,
+        0.0015,
+        -0.001,
+        0.00449
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0005,
+        0.00075
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0011",
+      "cost": 0.010929342516168863,
+      "overtrim_area": 0.010929342516168863,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.00823353293413176,
+      "base_cost": 0.009173095250939562,
+      "base_overtrim_area": 0.009173095250939562,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.004491017964071878,
+      "delta": 0.001756247265229301,
+      "edge_errs": [
+        0.0015,
+        0.00075,
+        0.002,
+        0.00823
+      ],
+      "base_edge_errs": [
+        0.001,
+        0.0015,
+        0.0035,
+        0.00449
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0013",
+      "cost": 0.00525750301199403,
+      "overtrim_area": 0.00525750301199403,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.002245508982035946,
+      "base_cost": 0.005909727092361823,
+      "base_overtrim_area": 0.005909727092361823,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035925,
+      "delta": -0.000652224080367793,
+      "edge_errs": [
+        0.0015,
+        0.00225,
+        0.0,
+        0.00225
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.0015
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0014",
+      "cost": 0.008534732337127546,
+      "overtrim_area": 0.008534732337127546,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.005239520958083832,
+      "base_cost": 0.006561201920483358,
+      "base_overtrim_area": 0.006561201920483358,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": 0.001973530416644188,
+      "edge_errs": [
+        0.003,
+        0.0015,
+        0.0,
+        0.00524
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0015",
+      "cost": 0.01135042227856599,
+      "overtrim_area": 0.009179463895032757,
+      "undertrim_area": 0.0004341916767066468,
+      "contained": true,
+      "max_edge_err": 0.005239520958083874,
+      "base_cost": 0.006563449677222132,
+      "base_overtrim_area": 0.006563449677222132,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359597,
+      "delta": 0.004786972601343858,
+      "edge_errs": [
+        0.0045,
+        0.00075,
+        -0.0005,
+        0.00524
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0016",
+      "cost": 0.007008505511499523,
+      "overtrim_area": 0.007008505511499523,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.005239520958083832,
+      "base_cost": 0.006561201920483358,
+      "base_overtrim_area": 0.006561201920483358,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": 0.0004473035910161653,
+      "edge_errs": [
+        0.0,
+        0.00524,
+        0.002,
+        0.00075
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0017",
+      "cost": 0.004772736808664952,
+      "overtrim_area": 0.004772736808664952,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.0029940119760478306,
+      "base_cost": 0.00650051248853644,
+      "base_overtrim_area": 0.00650051248853644,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": -0.001727775679871488,
+      "edge_errs": [
+        0.001,
+        0.0015,
+        -0.0,
+        0.00299
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0018",
+      "cost": 0.005865895835955716,
+      "overtrim_area": 0.005865895835955716,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.002245508982035946,
+      "base_cost": 0.0065184945424466385,
+      "base_overtrim_area": 0.0065184945424466385,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035946,
+      "delta": -0.0006525987064909221,
+      "edge_errs": [
+        0.002,
+        0.0015,
+        0.001,
+        0.00225
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0019",
+      "cost": 0.007855160549771329,
+      "overtrim_area": 0.003498258737779696,
+      "undertrim_area": 0.0008713803623983265,
+      "contained": false,
+      "max_edge_err": 0.002994011976047928,
+      "base_cost": 0.006549963136789484,
+      "base_overtrim_area": 0.006549963136789484,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359597,
+      "delta": 0.001305197412981845,
+      "edge_errs": [
+        -0.001,
+        0.0,
+        0.001,
+        0.00299
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0020",
+      "cost": 0.03924208639777502,
+      "overtrim_area": 0.0,
+      "undertrim_area": 0.007848417279555004,
+      "contained": false,
+      "max_edge_err": 0.004491017964071857,
+      "base_cost": 0.006507255758752765,
+      "base_overtrim_area": 0.006507255758752765,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": 0.03273483063902225,
+      "edge_errs": [
+        -0.002,
+        -0.00449,
+        -0.001,
+        -0.0015
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0021",
+      "cost": 0.032704860549171925,
+      "overtrim_area": 0.0,
+      "undertrim_area": 0.0065409721098343854,
+      "contained": false,
+      "max_edge_err": 0.002994011976047907,
+      "base_cost": 0.006513999028969089,
+      "base_overtrim_area": 0.006513999028969089,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": 0.026190861520202835,
+      "edge_errs": [
+        -0.001,
+        -0.00299,
+        -0.002,
+        -0.0015
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0022",
+      "cost": 0.027780400160639686,
+      "overtrim_area": 0.0026298753843664023,
+      "undertrim_area": 0.005030104955254656,
+      "contained": false,
+      "max_edge_err": 0.003742514970059889,
+      "base_cost": 0.00654321986657316,
+      "base_overtrim_area": 0.00654321986657316,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035918,
+      "delta": 0.021237180294066526,
+      "edge_errs": [
+        -0.0015,
+        -0.00374,
+        -0.0005,
+        0.00299
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0023",
+      "cost": 0.007869396342450234,
+      "overtrim_area": 0.007869396342450234,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.005239520958083721,
+      "base_cost": 0.00654321986657316,
+      "base_overtrim_area": 0.00654321986657316,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035918,
+      "delta": 0.001326176475877074,
+      "edge_errs": [
+        0.001,
+        0.00225,
+        0.0005,
+        0.00524
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0024",
+      "cost": 0.010234411057764351,
+      "overtrim_area": 0.0026238813663963367,
+      "undertrim_area": 0.0015221059382736029,
+      "contained": false,
+      "max_edge_err": 0.0029940119760478168,
+      "base_cost": 0.006527485569401737,
+      "base_overtrim_area": 0.006527485569401737,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": 0.003706925488362614,
+      "edge_errs": [
+        0.0,
+        -0.00075,
+        -0.001,
+        0.00299
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0025",
+      "cost": 0.020202462941983898,
+      "overtrim_area": 0.0037282791773809738,
+      "undertrim_area": 0.0032948367529205855,
+      "contained": false,
+      "max_edge_err": 0.0037425149700599514,
+      "base_cost": 0.00654321986657316,
+      "base_overtrim_area": 0.00654321986657316,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": 0.013659243075410738,
+      "edge_errs": [
+        0.0,
+        0.00374,
+        0.0005,
+        -0.00374
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0026",
+      "cost": 0.010897873921826017,
+      "overtrim_area": 0.006567195938453423,
+      "undertrim_area": 0.0008661355966745188,
+      "contained": true,
+      "max_edge_err": 0.005988023952095807,
+      "base_cost": 0.00654771538005071,
+      "base_overtrim_area": 0.00654771538005071,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": 0.004350158541775308,
+      "edge_errs": [
+        -0.0005,
+        0.00599,
+        -0.0005,
+        0.0015
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0027",
+      "cost": 0.009388130645615677,
+      "overtrim_area": 0.007220918523313733,
+      "undertrim_area": 0.0004334424244603885,
+      "contained": true,
+      "max_edge_err": 0.005988023952095814,
+      "base_cost": 0.006554458650267034,
+      "base_overtrim_area": 0.006554458650267034,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": 0.002833671995348643,
+      "edge_errs": [
+        -0.0005,
+        0.00599,
+        0.0015,
+        0.00075
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0028",
+      "cost": 0.01483894073714433,
+      "overtrim_area": 0.010482038925152698,
+      "undertrim_area": 0.0008713803623983265,
+      "contained": false,
+      "max_edge_err": 0.006006006006006009,
+      "base_cost": 0.006558954163744583,
+      "base_overtrim_area": 0.006558954163744583,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": 0.008279986573399747,
+      "edge_errs": [
+        0.00601,
+        0.00225,
+        -0.001,
+        0.00374
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0029",
+      "cost": 0.010945076813340287,
+      "overtrim_area": 0.010945076813340287,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.008233532934131739,
+      "base_cost": 0.006556706407005808,
+      "base_overtrim_area": 0.006556706407005808,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359597,
+      "delta": 0.004388370406334479,
+      "edge_errs": [
+        0.0005,
+        0.00823,
+        0.0015,
+        0.00225
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0030",
+      "cost": 0.014451577325828822,
+      "overtrim_area": 0.014451577325828822,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.011227544910179674,
+      "base_cost": 0.006574688460916005,
+      "base_overtrim_area": 0.006574688460916005,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359597,
+      "delta": 0.007876888864912817,
+      "edge_errs": [
+        0.001,
+        0.00075,
+        0.0035,
+        0.01123
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0031",
+      "cost": 0.020196468924013833,
+      "overtrim_area": 0.020196468924013833,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.008233532934131774,
+      "base_cost": 0.0059460658263053474,
+      "base_overtrim_area": 0.0059460658263053474,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": 0.014250403097708485,
+      "edge_errs": [
+        0.003,
+        0.00823,
+        0.0035,
+        0.00823
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.0015
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0032",
+      "cost": 0.017108425791060523,
+      "overtrim_area": 0.017108425791060523,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.011227544910179632,
+      "base_cost": 0.006151360941780103,
+      "base_overtrim_area": 0.006151360941780103,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035918,
+      "delta": 0.01095706484928042,
+      "edge_errs": [
+        0.0015,
+        0.01123,
+        0.003,
+        0.00374
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.001,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0033",
+      "cost": 0.008729537921154688,
+      "overtrim_area": 0.006554833276390163,
+      "undertrim_area": 0.000434940928952905,
+      "contained": true,
+      "max_edge_err": 0.004504504504504556,
+      "base_cost": 0.006565697433960907,
+      "base_overtrim_area": 0.006565697433960907,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359597,
+      "delta": 0.002163840487193781,
+      "edge_errs": [
+        -0.0005,
+        0.0015,
+        0.0045,
+        0.0015
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0034",
+      "cost": 0.009204563845282409,
+      "overtrim_area": 0.009204563845282409,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.002994011976047907,
+      "base_cost": 0.006145366923810037,
+      "base_overtrim_area": 0.006145366923810037,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": 0.0030591969214723716,
+      "edge_errs": [
+        0.002,
+        0.00299,
+        0.0025,
+        0.00299
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.001,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0035",
+      "cost": 0.019958955961949975,
+      "overtrim_area": 0.017816094537651424,
+      "undertrim_area": 0.00042857228485971,
+      "contained": true,
+      "max_edge_err": 0.010479041916167608,
+      "base_cost": 0.00658143173113233,
+      "base_overtrim_area": 0.00658143173113233,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": 0.013377524230817645,
+      "edge_errs": [
+        -0.0005,
+        0.00823,
+        0.0015,
+        0.01048
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0036",
+      "cost": 0.016338943734153316,
+      "overtrim_area": 0.016338943734153316,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.009730538922155696,
+      "base_cost": 0.006549963136789484,
+      "base_overtrim_area": 0.006549963136789484,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": 0.009788980597363831,
+      "edge_errs": [
+        0.0005,
+        0.00973,
+        0.0025,
+        0.00599
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0037",
+      "cost": 0.015107547667427907,
+      "overtrim_area": 0.015107547667427907,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.010479041916167664,
+      "base_cost": 0.0065701929474384566,
+      "base_overtrim_area": 0.0065701929474384566,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": 0.00853735471998945,
+      "edge_errs": [
+        0.0005,
+        0.01048,
+        0.0025,
+        0.00374
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0038",
+      "cost": 0.019220567873262484,
+      "overtrim_area": 0.017055228881576186,
+      "undertrim_area": 0.0004330677983372594,
+      "contained": true,
+      "max_edge_err": 0.01646706586826347,
+      "base_cost": 0.005925461389533246,
+      "base_overtrim_area": 0.005925461389533246,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820359736,
+      "delta": 0.013295106483729238,
+      "edge_errs": [
+        -0.0005,
+        0.01647,
+        0.0,
+        0.00299
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.0015,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0039",
+      "cost": 0.013393633154112196,
+      "overtrim_area": 0.013393633154112196,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.0059880239520957584,
+      "base_cost": 0.0066039092985200765,
+      "base_overtrim_area": 0.0066039092985200765,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": 0.006789723855592119,
+      "edge_errs": [
+        0.002,
+        0.00225,
+        0.00501,
+        0.00599
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0040",
+      "cost": 0.005904856952761144,
+      "overtrim_area": 0.005904856952761144,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.0037425149700599514,
+      "base_cost": 0.0065522108935282585,
+      "base_overtrim_area": 0.0065522108935282585,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.0022455089820360014,
+      "delta": -0.0006473539407671142,
+      "edge_errs": [
+        0.0005,
+        0.0015,
+        0.001,
+        0.00374
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    },
+    {
+      "roll": "2308-10-1",
+      "stem": "DSC_0041",
+      "cost": 0.017094189998381616,
+      "overtrim_area": 0.017094189998381616,
+      "undertrim_area": 0.0,
+      "contained": true,
+      "max_edge_err": 0.01796407185628742,
+      "base_cost": 0.006572440704177231,
+      "base_overtrim_area": 0.006572440704177231,
+      "base_undertrim_area": 0.0,
+      "base_contained": true,
+      "base_max_edge_err": 0.002245508982035932,
+      "delta": 0.010521749294204385,
+      "edge_errs": [
+        0.0,
+        0.01796,
+        0.0,
+        0.0015
+      ],
+      "base_edge_errs": [
+        0.0015,
+        0.00225,
+        0.0015,
+        0.00225
+      ],
+      "wide_guard": false,
+      "wide_rejected": false,
+      "deep_guard": false
+    }
+  ],
+  "verdict": {
+    "adopt": true,
+    "wins": 3,
+    "folds": 4,
+    "needed": 3,
+    "objective": 3.5335024395653143,
+    "base_objective": 3.7039524554494614,
+    "judged_rolls": [
+      "1905-1",
+      "2209-3",
+      "2306-07-1",
+      "2308-10-1"
+    ]
+  },
+  "crop_nn": {
+    "folds": [
+      {
+        "n": 37,
+        "objective": 1.4974772676868486,
+        "base_objective": 1.521064852277427,
+        "total_overtrim_area": 1.4734187780594967,
+        "total_undertrim_area": 0.00481169792547038,
+        "base_total_overtrim_area": 1.4935317053580526,
+        "base_total_undertrim_area": 0.005506629383874893,
+        "containment_violations": 1,
+        "base_containment_violations": 1,
+        "frames_improved": 0,
+        "frames_worse": 37,
+        "median_edge_err": 0.00851,
+        "p90_edge_err": 0.01946,
+        "max_edge_err": 0.0524,
+        "base_median_edge_err": 0.008995,
+        "base_p90_edge_err": 0.00225,
+        "base_max_edge_err": 0.00299,
+        "edges_over_half_pct": 104,
+        "base_edges_over_half_pct": 0,
+        "containment_weight": 5.0,
+        "roll": "1905-1",
+        "gt_digest": "82835612f2950826",
+        "base_objective_insample": 0.28013455071838306,
+        "base_from": "2026-12-09_105956_crop_nn_20"
+      },
+      {
+        "n": 37,
+        "objective": 1.0387741783699869,
+        "base_objective": 1.1808402714091337,
+        "total_overtrim_area": 0.3021487055918194,
+        "total_undertrim_area": 0.14732509455563347,
+        "base_total_overtrim_area": 0.39805524086961214,
+        "base_total_undertrim_area": 0.15655700610790432,
+        "containment_violations": 27,
+        "base_containment_violations": 25,
+        "frames_improved": 3,
+        "frames_worse": 34,
+        "median_edge_err": 0.002,
+        "p90_edge_err": 0.007154000000000005,
+        "max_edge_err": 0.06707,
+        "base_median_edge_err": 0.002,
+        "base_p90_edge_err": 0.00225,
+        "base_max_edge_err": 0.00225,
+        "edges_over_half_pct": 23,
+        "base_edges_over_half_pct": 0,
+        "containment_weight": 5.0,
+        "roll": "2209-3",
+        "gt_digest": "6dee7ba1fb4c3fdb",
+        "base_objective_insample": 0.2368663573753394,
+        "base_from": "2026-12-09_105956_crop_nn_20"
+      },
+      {
+        "n": 34,
+        "objective": 0.4645292747837658,
+        "base_objective": 0.4728190016363669,
+        "total_overtrim_area": 0.22568077059095024,
+        "total_undertrim_area": 0.04776970083856311,
+        "base_total_overtrim_area": 0.21643799488110865,
+        "base_total_undertrim_area": 0.05127620135105165,
+        "containment_violations": 13,
+        "base_containment_violations": 15,
+        "frames_improved": 6,
+        "frames_worse": 28,
+        "median_edge_err": 0.002,
+        "p90_edge_err": 0.004495,
+        "max_edge_err": 0.00823,
+        "base_median_edge_err": 0.002,
+        "base_p90_edge_err": 0.00225,
+        "base_max_edge_err": 0.00225,
+        "edges_over_half_pct": 13,
+        "base_edges_over_half_pct": 0,
+        "containment_weight": 5.0,
+        "roll": "2306-07-1",
+        "gt_digest": "9eb9557b92a9c493",
+        "base_objective_insample": 0.21658672145199093,
+        "base_from": "2026-12-09_105956_crop_nn_20"
+      },
+      {
+        "n": 38,
+        "objective": 0.5327217187247127,
+        "base_objective": 0.5292283301265337,
+        "total_overtrim_area": 0.3346287904671138,
+        "total_undertrim_area": 0.03961858565151978,
+        "base_total_overtrim_area": 0.33229299658940376,
+        "base_total_undertrim_area": 0.03938706670742599,
+        "containment_violations": 11,
+        "base_containment_violations": 13,
+        "frames_improved": 5,
+        "frames_worse": 33,
+        "median_edge_err": 0.00175,
+        "p90_edge_err": 0.0060079999999999995,
+        "max_edge_err": 0.01796,
+        "base_median_edge_err": 0.00175,
+        "base_p90_edge_err": 0.00225,
+        "base_max_edge_err": 0.00449,
+        "edges_over_half_pct": 25,
+        "base_edges_over_half_pct": 0,
+        "containment_weight": 5.0,
+        "roll": "2308-10-1",
+        "gt_digest": "ca7cf7a13c7194b1",
+        "base_objective_insample": 0.24596227964491438,
+        "base_from": "2026-12-09_105956_crop_nn_20"
+      }
+    ]
+  },
+  "wall_seconds": 4904.56
+}

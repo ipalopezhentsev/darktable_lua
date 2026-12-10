@@ -550,6 +550,37 @@ def gt_session_reviewed(session_dir):
     return {k for k in kinds if k in GT_REVIEW_KINDS}
 
 
+def gt_session_saved(session_dir):
+    """When a GT session was saved (ISO time, seconds): gt_session.json's
+    `saved`, else the date + time in its folder name (gt_<YYYY-MM-DD>_<HHMM>,
+    gt_0_converted_<YYYY-MM-DD>), else the folder's modification time."""
+    import re
+    from datetime import datetime
+    d = Path(session_dir)
+    p = d / GT_MANIFEST
+    if p.is_file():
+        try:
+            saved = json.loads(p.read_text()).get("saved")
+            if saved:
+                return str(saved)
+        except Exception:      # noqa: BLE001
+            pass
+    m = re.search(r"(\d{4}-\d{2}-\d{2})(?:_(\d{2})(\d{2}))?$", d.name)
+    if m:
+        return f"{m.group(1)}T{m.group(2) or '00'}:{m.group(3) or '00'}:00"
+    return datetime.fromtimestamp(d.stat().st_mtime).isoformat(timespec="seconds")
+
+
+def roll_as_of(roll, when):
+    """`roll` (a discover_rolls dict) with its ground truth AS IT WAS at `when`
+    (ISO time): only the annotation sessions saved before then. Sessions are
+    never rewritten (a saved GT session is read-only since 2026-12-09), so this
+    is the ground truth a calibration session made at `when` trained on
+    (heldout_baseline's refold verifies it by the recorded GT digests)."""
+    keep = [f for f in roll["fixtures"] if gt_session_saved(Path(f).parent) < when]
+    return dict(roll, fixtures=keep, gt=roll_gt_kinds(keep))
+
+
 def _by_session(fixtures):
     """[(session dir, [its annotation files])] in sorted order — the
     last-writer-wins order every ground-truth loader uses."""

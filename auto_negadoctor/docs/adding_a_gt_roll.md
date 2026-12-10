@@ -31,8 +31,11 @@ up on a roll. So it is checked, and re-fitted only when the new roll fails.
 were deleted on 2026-12-04, the analytical inversion on 2026-12-05. The ADOPT
 verdicts compare against the base preset's own (adopted) models. On a roll a
 model was trained on, that is its held-out score recorded in its training
-session, as long as the roll's ground truth is unchanged since. A roll you
-re-saved is scored live again (‡ in the report).
+session, as long as the roll's ground truth is unchanged since. On a roll you
+re-saved, the old model's fold model for that roll (trained without it, kept by
+its session) is scored on your new ground truth (§ in the report); without fold
+models (sessions before 2026-12-10 that were not rebuilt with method `refold`)
+the live score stands (‡).
 
 ---
 
@@ -215,7 +218,8 @@ never beats. So there the baseline is the model's own held-out result for the
 roll, recorded in the session it was trained in (marked † in the reports, with
 the live number beside it). Rolls it never saw, like a new roll, are scored
 live. Since 2026-12-05; before that the chain stopped at almost every step
-after an upstream change.
+after an upstream change. A roll whose ground truth you changed since gets the
+model's fold model for it scored on the new ground truth (§, since 2026-12-10).
 
 Every step:
 - is an ordinary recorded session in `tests/calibrations/`, listed in the Results

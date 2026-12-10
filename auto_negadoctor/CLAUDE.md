@@ -2057,6 +2057,9 @@ model that never saw its upstream. Lessons, now in the trainers:
   formula is compared with it (`Digest.legacy`, `stale_reason`); all 12 rolls'
   records of `2026-12-09_111930_inversion_nn_direct_11` still match. The crop
   and film-base digests are unchanged.
+- **Since 2026-12-10 a changed GT no longer falls back to the live score** when
+  the base model's FOLD MODELS exist: they are scored on today's GT (§) — see
+  "Kept fold models + refold".
 
 ### Slimmed to the newest models (2026-12-05)
 
@@ -2086,7 +2089,7 @@ that was deleted (git history has it):
 - **Held-out baselines still resolve:** `heldout_baseline.training_sessions` finds
   each current model's session by weights (the mono model's by scanning:
   `2026-12-04_011649_crop_nn_08`).
-- **Retraining after GT edits** = `retrain_chain` with base `chain_09Dec2026` since 2026-12-09 (2026-12-07 `chain_06Dec2026`, 2026-12-06 `chain_05Dec2026b`, before `chain_05Dec2026`)
+- **Retraining after GT edits** = `retrain_chain` with base `chain_10Dec2026` since 2026-12-10 (2026-12-09 `chain_09Dec2026`, 2026-12-07 `chain_06Dec2026`, 2026-12-06 `chain_05Dec2026b`, before `chain_05Dec2026`)
   (plan verified: tag `05Dec2026b` today, next free date tag later). Trainers
   train from scratch on all GT rolls and must beat the current model's recorded
   held-out scores (‡ / live where the roll's GT changed). **Known stop:** the
@@ -2336,6 +2339,89 @@ warnings. `chain_06Dec2026` and `chain_05Dec2026b` stay.
     doesn't analyse.
   - Real rolls were never affected: the new crop model won 8/8 held out, and
     production on 2410-1 + 2209-3 is clean.
+
+### Retrain chain 10Dec2026 — FULL from scratch on the re-saved GT (2026-12-10)
+
+The user re-saved all 12 GT rolls on `chain_09Dec2026` (sessions `gt_2026-12-09_2254`
+… `gt_2026-12-10_0026`, every one reviewing crop + film base + look +
+orientation; 448 frames, 37 turned) and touched many frames: "I need full
+retrain". `check_gt_rolls`: 0 notes. Chain `2026-12-10_034944_retrain_chain_12`,
+`--adopt-all`, base `chain_09Dec2026`, 199 min (vignette 42 s, film base 339 s,
+colour crop 5687 s, mono crop 4905 s, inversion 987 s). Final preset
+**`chain_10Dec2026`** (vignette_05Dec2026 · nn_base_10Dec2026 ·
+nn_crop_bw_10Dec2026 = colour `nn_crop_10Dec2026` + mono `nn_crop_bw_10Dec2026` ·
+nn_direct_10Dec2026, own fresh `prior_bw`). Verified: colour 2410-1 39/39, B&W
+2209-3 37/37, no upstream warnings. **Activated 2026-12-10** (user: yes):
+`presets/active.txt` + `default.json` + the configs' base preset
+(`inversion_nn_direct_bw_prior`'s `model`: `nn_direct_10Dec2026`).
+`chain_09Dec2026` and older stay.
+- **vignette** kept (`vignette_12`, 0 rolls rejected).
+- **film base** (`film_base_nn_09`, lost: median 0.0037 → 0.0042 D, max 0.0244
+  tie, wrong rolls 1 → 1, 2510-11-1 again): a tie — per roll identical except
+  2305-1 0.0002 → 0.0012 / 2506-1 0.0001 → 0.0004, where the base model made the
+  approved base.
+- **colour crop** (`crop_nn_21`, lost 4/8, total 2.233 → 2.212, −1%): a tie.
+  Fair (†) on 7 rolls, whose crop GT digest didn't change; deltas −0.018…+0.006.
+- **mono crop** (`crop_nn_22`, won 3/4, 3.704 → 3.534, −5%; 2209-3 1.181 → 1.039).
+- **inversion** (`inversion_nn_direct_20`, lost 0/8, mean +0.0079): every roll's
+  look GT changed, so all 8 baselines are in-sample (‡) — and the GT was re-saved
+  ON `chain_09Dec2026`, i.e. the edits started from the baseline model's own
+  pictures, so it is the most in-sample a baseline can be (only 1/302 frames is
+  reproduced exactly, so it isn't untouched frames). Held-out on today's GT vs
+  nn_direct_09Dec2026's held-out on its own (older) GT: median 0.0335 → 0.0318,
+  5/8 rolls lower (2404-06-1 0.0355 → 0.0243, 2510-11-1 0.0286 → 0.0258,
+  2305-1 0.0321 → 0.0291; 2410-1 0.0668 → 0.0690, 2506-1 0.0287 → 0.0299). B&W
+  prior won 3/4 (1905-1 0.0479 → 0.0416).
+  **Fair re-score (§, both held out on today's GT, see "Kept fold models +
+  refold"): 3/8, mean Δ +0.0003 = a TIE** (was 0/8, +0.0079 against ‡). § → NN:
+  2305-1 0.0320 → 0.0291, 2404-06-1 0.0238 → 0.0243, 2406-07-1 0.0303 → 0.0307,
+  2410-1 0.0668 → 0.0690, 2506-1 0.0282 → 0.0299, 2510-11-1 0.0265 → 0.0258,
+  2511-12-1 0.0277 → 0.0289, 2512-2601-1 0.0387 → 0.0383; B&W 3/4 (1905-1
+  0.0449 → 0.0416, 2209-3 0.0216 → 0.0227, 2306-07-1 0.0135 → 0.0131,
+  2308-10-1 0.0229 → 0.0222).
+
+### Kept fold models + refold (2026-12-10) — `tests/heldout_baseline.py`
+
+The user, on chain 10Dec2026's 0/8 inversion verdict: "if gt changed, who cares
+what old model showed on old gt. We can run old model on new gt and new model on
+new gt" — yes, provided BOTH are held out: the old model's live score is
+in-sample (it trained on these frames, and a GT re-saved on its preset starts
+from its own pictures), and the new final model would be in-sample too. So:
+- **Every cross-validated trainer session KEEPS its fold models**
+  (`folds/<roll>/` = the model trained without that roll; the fold record's
+  `fold_model`; a B&W prior fold keeps its `prior_bw` in its record). Sizes:
+  inversion ~25 KB, crop ~0.7 MB, film base small, per fold.
+- **Verdict baselines, in order** (each trainer's `_heldout_baselines`): **§** =
+  the base model's fold model for the roll scored on the roll's CURRENT ground
+  truth + upstream with the trainer's own scoring (`_fold_baseline`; crop: the
+  fold model's own quantile / wide-rebate check; film base: also where the
+  approved base moved); **†** = its recorded held-out result (GT unchanged); **‡**
+  = the live in-sample score (the record is stale and no fold model exists).
+  `heldout_baseline.fold_source` finds the fold models: in the base model's
+  training session (by weights, as `recorded`), else in a verified refold of it.
+- **Method `refold`** (all three trainer kinds; configs `<kind>_refold.json`,
+  knob `session`): rebuilds an older session's fold models — its own options +
+  base preset (`run_calibration` applies it; another one is refused), the
+  ground truth AS OF its start (`rqt.roll_as_of`: GT sessions saved before
+  `created`, by `gt_session.json`'s `saved`), cross-validation only, no final
+  model. `heldout_baseline.reproduction` checks every rebuilt fold against the
+  session's records (the GT digest; a record without one: the value within
+  1e-6) → `gt_match`; only a matching refold stands in for the session
+  (`reproductions`). Training is deterministic (the synthetic round trip in
+  `test_nn_direct` rebuilds bit-identical folds).
+- Tests: `test_heldout_baseline` (roll_as_of, fold_source, reproduction,
+  refold_setup, § in all three trainers), the trainer tests (folds kept;
+  `test_nn_direct._refold_roundtrip`).
+- **Real runs (2026-12-10):** `2026-12-10_101318_inversion_nn_direct_21` =
+  refold of `2026-12-09_111930_inversion_nn_direct_11` (nn_direct_09Dec2026's
+  session; GT as of 2026-12-09T10:59:58): all 12 rolls GT "same", max |Δ| 0.0 —
+  exact on the GPU too. `2026-12-10_102737_inversion_nn_direct_22` = refold of
+  `2026-12-10_034943_inversion_nn_direct_20` (nn_direct_10Dec2026's session),
+  also exact, so the ACTIVE inversion model has fold models for the next
+  verdict; its report re-scores chain 10Dec2026's inversion with § baselines
+  (3/8, a tie — see "Retrain chain 10Dec2026"). Not refolded yet: the 10Dec
+  film base (`film_base_nn_09`, ~6 min) and crops (`crop_nn_21` ~95 min,
+  `crop_nn_22` ~82 min) — their next verdicts fall back to † / ‡ until then.
 
 ### Orientation (2026-12-09) — `common/orientation.py` + `common/dt_flip.lua`
 

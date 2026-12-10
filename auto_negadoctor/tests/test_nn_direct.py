@@ -524,9 +524,65 @@ def test_end_to_end(tmp):
         rep = (session / "report.md").read_text(encoding="utf-8")
         check("report has the fold table with the prior-only column + verdict",
               "prior only" in rep and agg.get("verdict") in ("ADOPT", "DO NOT ADOPT"))
+        fr = res["nn_direct"]["folds"]
+        check("every fold's model is kept (folds/<roll>/, heldout_baseline)",
+              {f["roll"] for f in fr} == {"R1", "R2"}
+              and all((session / f["fold_model"] / nd.META_FILE).is_file()
+                      for f in fr), [f.get("fold_model") for f in fr])
+        _refold_roundtrip(session, rc, ds)
         _manager_adopt(session, tmp)
     finally:
         rc.CALIB_DIR, nd.CALIB_DIR = o_dir, o_calib
+
+
+def _refold_roundtrip(session, rc, ds):
+    """A session without kept fold models (as every session before 2026-12-10)
+    gets them back by method refold: the same folds — training is
+    deterministic —, verified against its records, then found by the verdicts
+    (heldout_baseline.fold_source). Temp calibrations only."""
+    import shutil
+    import heldout_baseline as hb
+    import nn_direct_dataset
+    import run_quality_tests as rqt
+    shutil.rmtree(session / hb.FOLDS_DIR)          # pretend an older session
+    rp = session / "results.json"
+    res = json.loads(rp.read_text())
+    for f in res["nn_direct"]["folds"]:
+        f.pop("fold_model")
+    rp.write_text(json.dumps(res))
+    model = nd.DirectModel.load(session / "model")
+    saved = (hb.CALIB_DIR, rqt.discover_rolls, rqt.roll_as_of,
+             nn_direct_dataset.load_roll, rc.discover_image_rolls)
+    hb.CALIB_DIR = rc.CALIB_DIR
+    rqt.discover_rolls = lambda *a, **k: [{"id": "R1"}, {"id": "R2"}]
+    rqt.roll_as_of = lambda r, when: r
+    nn_direct_dataset.load_roll = (lambda roll, preset, log=print, rebuild=False:
+                                   ds[roll["id"]])
+    rc.discover_image_rolls = lambda roll_ids=None: [{"id": "R1"}, {"id": "R2"}]
+    try:
+        check("no fold models kept -> nothing to score on today's ground truth",
+              hb.fold_source(model, "nn_direct") == (None, {}))
+        refold = rc.run_session({"kind": "inversion_nn_direct", "rolls": [],
+                                 "fit": {"method": "refold",
+                                         "session": session.name}})
+        rr = json.loads((refold / "results.json").read_text())
+        rep = rr.get("reproduction") or {}
+        check("refold rebuilds the same folds (deterministic training)",
+              rep.get("gt_match") and rep.get("max_abs_diff") is not None
+              and rep["max_abs_diff"] < 1e-9, rep)
+        check("…keeps their models and trains no final model",
+              (refold / hb.FOLDS_DIR / "R1" / nd.META_FILE).is_file()
+              and not (refold / "model").exists()
+              and not (refold / "fitted_stage.json").exists())
+        txt = (refold / "report.md").read_text(encoding="utf-8")
+        check("its report says what it rebuilt",
+              f"Rebuilt the fold models of `{session.name}`" in txt)
+        sess, rec = hb.fold_source(model, "nn_direct")
+        check("verdicts on that session's model now find the rebuilt fold models",
+              sess == refold.name and set(rec) == {"R1", "R2"}, (sess, list(rec)))
+    finally:
+        (hb.CALIB_DIR, rqt.discover_rolls, rqt.roll_as_of,
+         nn_direct_dataset.load_roll, rc.discover_image_rolls) = saved
 
 
 def _manager_adopt(session, tmp):

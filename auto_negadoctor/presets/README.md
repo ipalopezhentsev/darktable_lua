@@ -34,9 +34,9 @@ without a model. The vignette stage is analytical: it has no NN counterpart.
 Each stage of a preset is either the NAME of a stage preset or its values inline:
 
 ```jsonc
-// presets/chain_09Dec2026.json
-{ "vignette": "vignette_05Dec2026", "film_base": "nn_base_09Dec2026",
-  "crop": "nn_crop_bw_09Dec2026", "inversion": "nn_direct_09Dec2026" }
+// presets/chain_10Dec2026.json
+{ "vignette": "vignette_05Dec2026", "film_base": "nn_base_10Dec2026",
+  "crop": "nn_crop_bw_10Dec2026", "inversion": "nn_direct_10Dec2026" }
 
 // a stage inline instead (the classic layout; flat CONSTANT: value maps load too)
 { ..., "inversion": { "nn": { "INVERSION_NN_MODEL": "nn_direct_06Dec2026" } } }
@@ -96,7 +96,16 @@ to tune. They stay as plain constants in `auto_negadoctor.py`.
 **For darktable runs, edit [`active.txt`](active.txt).** It holds one line,
 written as the dropdown shows it. These presets ship:
 
-- `chain_09Dec2026`: the current entry (since 2026-12-09). A FROM-SCRATCH
+- `chain_10Dec2026`: the current entry (since 2026-12-10). The same FROM-SCRATCH
+  retrain (`--adopt-all`) on your re-saved ground truth (all 12 rolls re-saved on
+  `chain_09Dec2026` with many frames touched, 2026-12-09/10): vignette
+  `vignette_05Dec2026` · film_base `nn_base_10Dec2026` · crop
+  `nn_crop_bw_10Dec2026` (= the colour crop model `nn_crop_10Dec2026` + the mono
+  crop model `nn_crop_bw_10Dec2026`) · inversion `nn_direct_10Dec2026` (its own,
+  freshly fitted B&W prior). `chain_10Dec2026_2_film_base` / `_3_crop` /
+  `_4_crop_bw` are its step presets. See auto_negadoctor/CLAUDE.md "Retrain chain
+  10Dec2026".
+- `chain_09Dec2026`: the previous entry (2026-12-09 → 2026-12-10). A FROM-SCRATCH
   retrain on all 12 ground-truth rolls (`--adopt-all`: every model trained anew
   from your ground truth, the B&W prior fitted fresh): vignette
   `vignette_05Dec2026` · film_base `nn_base_09Dec2026` · crop
@@ -124,8 +133,8 @@ written as the dropdown shows it. These presets ship:
   inversion model carries a B&W prior fitted on 4 B&W rolls. The colour crop and
   the inversion were adopted by your decision despite a lost verdict; each stage's
   `_meta.note` says why.
-- `default`: the same stages as `chain_09Dec2026` (since 2026-12-09; before,
-  `chain_06Dec2026`'s, `chain_05Dec2026b`'s). Calibration and the tests start from it.
+- `default`: the same stages as `chain_10Dec2026` (since 2026-12-10; before,
+  `chain_09Dec2026`'s, `chain_06Dec2026`'s, `chain_05Dec2026b`'s). Calibration and the tests start from it.
 
 A retrain chain adds its own `chain_<tag>` preset (+ one per step).
 
@@ -157,7 +166,8 @@ they ran on:
 Deleted on 2026-12-05 with the analytical inversion:
 `default_nn_base_nn_crop_and_inversion`. `default` now uses the stages of
 `chain_05Dec2026` (since 2026-12-06: `chain_05Dec2026b`; since 2026-12-07:
-`chain_06Dec2026`; since 2026-12-09: `chain_09Dec2026`).
+`chain_06Dec2026`; since 2026-12-09: `chain_09Dec2026`; since 2026-12-10:
+`chain_10Dec2026`).
 
 Deleted later on 2026-12-05 as superseded (you asked to keep only what the
 newest models need; git history has them):
@@ -322,8 +332,9 @@ STOPS a darktable run. Adopting works exactly like the NN crop (Results →
 *Adopt as stage preset…* on an `inversion_nn_direct` session). Inference is
 numpy (no torch).
 
-`nn_direct_09Dec2026` (in `chain_09Dec2026` and `default`, with its own B&W
-prior) is the current model (since 2026-12-09; `nn_direct_06Dec2026`, with the
+`nn_direct_10Dec2026` (in `chain_10Dec2026` and `default`, with its own B&W
+prior) is the current model (since 2026-12-10; `nn_direct_09Dec2026` stays for
+`chain_09Dec2026`, `nn_direct_06Dec2026`, with the
 B&W prior carried over from `nn_direct_05Dec2026b`, stays for `chain_06Dec2026`,
 `nn_direct_05Dec2026b` for `chain_05Dec2026b`; `nn_direct_08Dec2026b` was
 deleted on 2026-12-09; its predecessors `nn_direct_30Nov2026` /

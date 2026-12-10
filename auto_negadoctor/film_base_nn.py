@@ -464,10 +464,12 @@ TRAIN_DEFAULTS = {
     "seed": 0,
     "device": "cpu",
     "model": "",                # evaluate: the model to score ("" = the baseline)
+    "session": "",              # refold: the session whose fold models to rebuild
 }
 METHOD_KEYS = {
-    "train": [k for k in TRAIN_DEFAULTS if k != "model"],
+    "train": [k for k in TRAIN_DEFAULTS if k not in ("model", "session")],
     "evaluate": ["base_preset", "model"],
+    "refold": ["base_preset", "session"],
 }
 TOLERANCE_DEFAULTS = {"base_tol_d": 0.02}
 
@@ -496,9 +498,22 @@ METHOD_DOCS = {
         "under presets/stages/film_base/, a model folder, or a calibration "
         "session). Main use: a NEW roll it never saw. Leave 'model' empty to "
         "score the base preset's own film base alone. Needs no torch."),
+    "refold": (
+        "REBUILD the fold models of an older cross-validated session ('session' "
+        "= its folder name), so verdicts can score that session's model HELD OUT "
+        "on your CURRENT ground truth (§). Sessions since 2026-12-10 keep their "
+        "fold models; older ones don't. It re-runs the session's "
+        "leave-one-roll-out with its own options and base preset on the ground "
+        "truth AS IT WAS when the session started (GT sessions saved later are "
+        "left out), checks it against the ground-truth digests the session "
+        "recorded, and keeps the fold models; no final model is trained. Takes "
+        "about as long as the session's cross-validation."),
 }
 
 KNOB_DOCS = {
+    "session": ("refold: the calibration session (folder name under "
+                "tests/calibrations/) whose fold models to rebuild — the session "
+                "the base preset's model was trained in."),
     "base_preset": "Preset whose vignette the frames are corrected with, and whose "
                    "own film base (its model) is the baseline the model must "
                    "beat. "

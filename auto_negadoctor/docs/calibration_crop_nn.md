@@ -46,7 +46,7 @@ scores as no crop at all. On a roll the adopted model was trained on, the
 verdict uses that model's held-out score for the roll, recorded in its training
 session, instead of its in-sample one (marked † in the fold table). A score
 recorded before the roll guard existed (2026-12-04) is re-scored with it, so
-both sides follow today's rules.
+both sides follow today's rules. Every cross-validated session keeps its fold models (one per roll, each trained without that roll; since 2026-12-10). So when you re-saved a roll, the old model's fold model for it is scored on your NEW ground truth (marked §): both sides are then held out on the same target. Only when no fold models exist does the live score stand (marked ‡); method `refold` rebuilds an older session's fold models.
 
 ## Training a model
 

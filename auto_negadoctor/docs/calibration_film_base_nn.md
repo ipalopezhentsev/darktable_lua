@@ -92,7 +92,9 @@ analytical is exact by construction and the network can at best tie. Details:
    The verdict compares with the base preset's own model. On a roll that model
    was trained on, its baseline is its own held-out error, taken from the
    session it was trained in (marked † in the report), not its in-sample score.
-   A roll whose approved base changed since then keeps its live score.
+   A roll whose approved base changed since then gets the model's fold model
+   for it (kept by its session, trained without the roll) scored on the new
+   base (§); without fold models it keeps its live score.
 3. **Retrain the NN crop and NN inversion on it.** Both read the film base; the
    preset warns about the changed upstream until you do.
 

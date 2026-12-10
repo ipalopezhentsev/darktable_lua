@@ -297,16 +297,38 @@ def _redecide(old, frames, W, use_wide):
             "guarded_edges": guarded}
 
 
+def _fold_baseline(fsess, rec, data, roll, W):
+    """The base model's KEPT fold model for `roll` (trained without it) scored on
+    the roll's CURRENT ground truth + upstream with its own decision (quantile,
+    wide-rebate check) -> fold stats (_summ), or None when it can't read these
+    profiles (mono vs colour)."""
+    te = [i for i in range(data.n) if data.rolls[i] == roll]
+    if not te:
+        return None
+    try:
+        fm = crop_nn.CropModel.load(_hb().fold_model_dir(fsess, rec))
+    except (OSError, ValueError, KeyError):
+        return None
+    if bool(fm.mono) != bool(data.mono):
+        return None
+    recs = score(data, te, predict_frames(fm, data, te), fm.quantile,
+                 bool(fm.meta.get("wide_guard", True)) and not fm.mono, W,
+                 float(fm.meta.get("wide_guard_min_p", 0.05)))
+    return _summ(recs, W)
+
+
 def _heldout_baselines(folds, base_cfg, bw_rolls, W, data=None, gt_now=None):
     """Where the base preset's crop model was TRAINED on a fold's roll, replace
-    the fold's (in-sample) baseline with that model's own held-out result for the
-    roll, recorded in its training session (heldout_baseline) — only when that
-    record covers the same number of frames at the same containment weight (the
-    objective is a sum over frames). With `data`, a record from before the roll
-    guard is re-scored under it (_redecide). A record of a roll whose ground
-    truth changed since (`gt_now`, heldout_baseline.stale_reason) is not used.
-    Returns [(roll, session, live objective)]."""
-    hb, subs, cache = _hb(), [], {}
+    the fold's (in-sample) baseline with a held-out one: with `data`, its KEPT
+    fold model for the roll scored on the roll's current ground truth (§,
+    heldout_baseline.fold_source; fold["base_refold"]), else its own held-out
+    result recorded in its training session (†) — only when that record covers
+    the same number of frames at the same containment weight (the objective is
+    a sum over frames). With `data`, a record from before the roll guard is
+    re-scored under it (_redecide). A record of a roll whose ground truth
+    changed since (`gt_now`, heldout_baseline.stale_reason) is not used.
+    Returns [(roll, session, live objective)] of the † ones."""
+    hb, subs, cache, fcache = _hb(), [], {}, {}
     for f in folds:
         try:
             m, _why = an.crop_model_for(base_cfg, f["roll"] in bw_rolls)
@@ -315,6 +337,23 @@ def _heldout_baselines(folds, base_cfg, bw_rolls, W, data=None, gt_now=None):
         if m is None:
             continue
         key = str(m.path)
+        if data is not None:
+            if key not in fcache:
+                fcache[key] = hb.fold_source(m, "crop_nn")
+            fsess, frec = fcache[key]
+            fr_ = frec.get(f["roll"])
+            got = (_fold_baseline(fsess, fr_, data, f["roll"], W)
+                   if fr_ is not None else None)
+            if got is not None:
+                live = f["base_objective"]
+                f["base_objective_insample"] = live
+                for k in ("objective", "total_overtrim_area", "total_undertrim_area",
+                          "containment_violations", "median_edge_err"):
+                    f["base_" + k] = got[k]
+                f["base_from"] = f["base_refold"] = fsess
+                f["base_refold_live"] = f"{live:.4f}"
+                f.pop("base_stale", None)
+                continue
         if key not in cache:
             cache[key] = hb.recorded(m, "crop_nn")
         sess, rec = cache[key]
@@ -388,6 +427,16 @@ def train(rolls, config, session_dir=None, log=print):
     `report_md` body); writes the model to session_dir/model when one is trained
     and asks the runner for a fitted_stage.json (`stage_model_field`)."""
     fit = config.get("fit") or {}
+    refold = None
+    if fit.get("method") == "refold":
+        # rebuild a recorded session's fold models: its own options + base preset,
+        # the ground truth as it was then (heldout_baseline "KEPT FOLD MODELS")
+        refold, fit, rolls = _hb().refold_setup(fit, "crop_nn")
+        config["rolls"] = [r["id"] for r in rolls]
+        config["gt_as_of"] = json.loads((refold / "config.json").read_text(
+            encoding="utf-8"))["created"]
+        log(f"[crop-nn] refold {refold.name}: its options + base preset "
+            f"{fit.get('base_preset')!r}, ground truth as of {config['gt_as_of']}")
     method = fit.get("method", "train")
     cv = bool(fit.get("cross_validate"))
     o = resolve_opts(fit)
@@ -498,6 +547,14 @@ def train(rolls, config, session_dir=None, log=print):
                 s = _summ(fr, W)
                 s["roll"] = held
                 s["gt_digest"] = gt_now.get(held)
+                if session_dir is not None:
+                    # kept: a later verdict scores it on the roll's ground truth
+                    # of THEN (heldout_baseline "KEPT FOLD MODELS")
+                    m.meta.update({"fold_held_out": held, "base_preset":
+                                   o["base_preset"], "trained_on_rolls":
+                                   [r for r in data.roll_ids if r != held]})
+                    m.save(_hb().fold_dir(session_dir, held))
+                    s["fold_model"] = f"{_hb().FOLDS_DIR}/{held}"
                 folds.append(s)
                 log(f"[crop-nn] fold {k}: held-out crop objective "
                     f"{s['base_objective']:.4f} (baseline) -> {s['objective']:.4f} "
@@ -507,6 +564,12 @@ def train(rolls, config, session_dir=None, log=print):
             # on rolls the base model was trained on, its baseline is its own
             # held-out result (heldout_baseline), not an in-sample score
             subs = _heldout_baselines(folds, base_cfg, bw_rolls, W, data, gt_now)
+            for f in folds:
+                if f.get("base_refold"):
+                    log(f"[crop-nn] {f['roll']}: baseline = the base model's fold "
+                        f"model from {f['base_refold']} on today's ground truth: "
+                        f"{f['base_objective']:.4f} (live in-sample "
+                        f"{f['base_refold_live']})")
             for roll, sess, live in subs:
                 f = next(f for f in folds if f["roll"] == roll)
                 red = ("" if "base_objective_recorded" not in f else
@@ -540,7 +603,7 @@ def train(rolls, config, session_dir=None, log=print):
             for f in folds:
                 md.append(
                     f"| {f['roll']} | {f['n']} | {f['base_objective']:.4f}"
-                    f"{' †' if f.get('base_from') else ''} | "
+                    f"{_hb().mark(f)} | "
                     f"{f['objective']:.4f} | {f['objective'] - f['base_objective']:+.4f}"
                     f" | {f['total_overtrim_area']:.4f} / "
                     f"{f['base_total_overtrim_area']:.4f} | "
@@ -551,6 +614,7 @@ def train(rolls, config, session_dir=None, log=print):
                     f"{_pct(f['median_edge_err'])} / {_pct(f['base_median_edge_err'])} |")
             md.append("")
             md += _hb().note_lines(subs)
+            md += _hb().refold_lines(folds)
             md += _hb().stale_lines(folds)
             red = [f for f in folds if "base_objective_recorded" in f]
             if red:
@@ -589,7 +653,16 @@ def train(rolls, config, session_dir=None, log=print):
                           "frames) — run with cross-validation for the honest "
                           "unseen-roll estimate.\n")
     else:
-        raise ValueError(f"unknown crop_nn method {method!r} (train / evaluate)")
+        raise ValueError(f"unknown crop_nn method {method!r} (train / evaluate / "
+                         "refold)")
+    reproduced = None
+    if refold is not None:
+        reproduced = _hb().reproduction(refold, "crop_nn", "objective",
+                                        extra.get("folds") or [])
+        md[:0] = _hb().reproduction_lines(reproduced, config["gt_as_of"])
+        log(f"[crop-nn] refold {refold.name}: ground truth "
+            f"{'the same' if reproduced['gt_match'] else 'NOT the same'}; max "
+            f"|recorded - rebuilt| {reproduced['max_abs_diff']}")
 
     agg = _summ(recs, W)
     if cv and method == "train" and any(f.get("base_from") for f in folds):
@@ -607,7 +680,7 @@ def train(rolls, config, session_dir=None, log=print):
               "dimension)\n")
     if cv and method == "train" and any(f.get("base_from") for f in folds):
         md.append("(The baseline row here is the base model's LIVE score — "
-                  "in-sample on the † rolls.)\n")
+                  "in-sample on the † / § rolls.)\n")
     md.append("| | median | p90 | max | edges > 0.5% |")
     md.append("|---|---|---|---|---|")
     md.append(f"| baseline | {_pct(agg['base_median_edge_err'])} | "
@@ -660,7 +733,9 @@ def train(rolls, config, session_dir=None, log=print):
         rr = [r for r in recs if r["roll"] == rid]
         s["base_cost_total"] = float(sum(r["base_cost"] for r in rr))
         s["cost_total"] = float(sum(r["cost"] for r in rr))
-    if method == "train":
+    if refold is not None:
+        desc = f"refold({refold.name}, base={o['base_preset']})"
+    elif method == "train":
         desc = (f"train{'+cv' if cv else ''}(epochs={o['epochs']}, "
                 f"ensemble={o['ensemble']}, ch={o['channels']}, q={q:.3f}, "
                 f"base={o['base_preset']})")
@@ -676,6 +751,9 @@ def train(rolls, config, session_dir=None, log=print):
         "aggregate": agg, "per_roll": per_roll, "per_frame": recs,
         "verdict": verdict, "crop_nn": extra, "report_md": "\n".join(md),
     }
+    if reproduced is not None:
+        out["reproduces"] = refold.name
+        out["reproduction"] = reproduced
     if model is not None and session_dir is not None and method == "train":
         # a mono model is adopted as the B&W rolls' crop (the colour model stays);
         # set CROP_NN_MODEL to it as well to use it on colour too
@@ -685,7 +763,8 @@ def train(rolls, config, session_dir=None, log=print):
 
 def main():
     ap = argparse.ArgumentParser(description="NN crop trainer (stand-alone)")
-    ap.add_argument("--method", default="train", choices=["train", "evaluate"])
+    ap.add_argument("--method", default="train",
+                    choices=["train", "evaluate", "refold"])
     ap.add_argument("--cv", action="store_true", help="leave-one-roll-out")
     ap.add_argument("--rolls", nargs="+")
     ap.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE",

@@ -232,14 +232,16 @@ def _hb():
     return heldout_baseline
 
 
-def _heldout_baselines(recs, base_preset, tol, gt_now=None):
+def _heldout_baselines(recs, base_preset, tol, gt_now=None, data=None):
     """Where the base preset's film-base model was TRAINED on a roll, replace the
-    roll's (in-sample) baseline error with that model's own held-out error for
-    the roll, recorded in its training session (heldout_baseline) — unless the
-    approved base changed since (another frame / source): the model then never
-    learned this target, so its live score is already a held-out one — or its
-    ground truth changed otherwise (`gt_now`, heldout_baseline.stale_reason).
-    Returns [(roll, session, live error)]."""
+    roll's (in-sample) baseline error with a held-out one: with `data` (the
+    rolls' datasets), its KEPT fold model for the roll scored on the roll's
+    current approved base (§, heldout_baseline.fold_source; rec["base_refold"]),
+    else its own held-out error recorded in its training session (†) — unless
+    the approved base changed since (another frame / source): the model then
+    never learned this target, so its live score is already a held-out one — or
+    its ground truth changed otherwise (`gt_now`, heldout_baseline.stale_reason).
+    Returns [(roll, session, live error)] of the † ones."""
     cfg = an._tuning.load(base_preset)
     if not cfg.FILM_BASE_NN_MODEL:
         return []
@@ -247,9 +249,29 @@ def _heldout_baselines(recs, base_preset, tol, gt_now=None):
         m = fbn.get_model(cfg.FILM_BASE_NN_MODEL)
     except (OSError, ValueError, KeyError):
         return []
+    fsess, frec = (_hb().fold_source(m, "film_base_nn") if data is not None
+                   else (None, {}))
+    by_roll = {d["roll"]: d for d in data or []}
     sess, rec = _hb().recorded(m, "film_base_nn")
     subs = []
     for r in recs:
+        fr_ = frec.get(r["roll"])
+        if fr_ is not None and r["roll"] in by_roll:
+            try:
+                fm = fbn.FilmBaseModel.load(_hb().fold_model_dir(fsess, fr_))
+            except (OSError, ValueError, KeyError):
+                fm = None
+            if fm is not None:
+                # the base model's fold model (trained without this roll) on the
+                # roll's CURRENT approved base
+                live = r["base_error_d"]
+                r["base_error_d_insample"] = live
+                r["base_error_d"] = score_roll(by_roll[r["roll"]], fm, tol)["error_d"]
+                r["base_right"] = r["base_error_d"] <= tol
+                r["base_from"] = r["base_refold"] = fsess
+                r["base_refold_live"] = f"{live:.4f} D"
+                r.pop("base_stale", None)
+                continue
         old = rec.get(r["roll"])
         if old is None or old.get("error_d") is None:
             continue
@@ -290,7 +312,7 @@ def _table(md, recs):
         md.append(f"| {r['roll']} | {r['gt_source']} {r['stem']} | "
                   f"{r.get('analytical_stem') or '-'} | {r['base_error_d']:.4f}"
                   f"{'' if r['base_right'] else ' ✗'}"
-                  f"{' †' if r.get('base_from') else ''} | {r['error_d']:.4f}"
+                  f"{_hb().mark(r)} | {r['error_d']:.4f}"
                   f"{'' if r['right'] else ' ✗'} | {r.get('mass', '-')} |")
     md.append("")
 
@@ -304,6 +326,16 @@ def train(rolls, config, session_dir=None, log=print):
     `report_md` body); writes the model to session_dir/model when one is trained
     and asks the runner for a fitted_stage.json (`stage_model_field`)."""
     fit = config.get("fit") or {}
+    refold = None
+    if fit.get("method") == "refold":
+        # rebuild a recorded session's fold models: its own options + base preset,
+        # the ground truth as it was then (heldout_baseline "KEPT FOLD MODELS")
+        refold, fit, rolls = _hb().refold_setup(fit, "film_base_nn")
+        config["rolls"] = [r["id"] for r in rolls]
+        config["gt_as_of"] = json.loads((refold / "config.json").read_text(
+            encoding="utf-8"))["created"]
+        log(f"[film-base-nn] refold {refold.name}: its options + base preset "
+            f"{fit.get('base_preset')!r}, ground truth as of {config['gt_as_of']}")
     method = fit.get("method", "train")
     cv = bool(fit.get("cross_validate"))
     o = resolve_opts(fit)
@@ -371,16 +403,30 @@ def train(rolls, config, session_dir=None, log=print):
                 n_nets += o["ensemble"]
                 r = score_roll(held, m, tol)
                 r["gt_digest"] = gt_now.get(held["roll"])
+                if session_dir is not None:
+                    # kept: a later verdict scores it on the roll's ground truth
+                    # of THEN (heldout_baseline "KEPT FOLD MODELS")
+                    m.meta.update({"fold_held_out": held["roll"],
+                                   "base_preset": o["base_preset"],
+                                   "trained_on_rolls": [d["roll"] for d in tr]})
+                    m.save(_hb().fold_dir(session_dir, held["roll"]))
+                    r["fold_model"] = f"{_hb().FOLDS_DIR}/{held['roll']}"
                 recs.append(r)
                 log(f"[film-base-nn] fold {k}: {held['roll']} error "
                     f"{r['base_error_d']:.4f} D (baseline) -> {r['error_d']:.4f} "
                     "D (NN)")
             # on rolls the base model was trained on, its baseline is its own
             # held-out result (heldout_baseline), not an in-sample score
-            subs = _heldout_baselines(recs, o["base_preset"], tol, gt_now)
+            subs = _heldout_baselines(recs, o["base_preset"], tol, gt_now, data)
             for roll, sess, live in subs:
                 log(f"[film-base-nn] {roll}: baseline = the base model's held-out "
                     f"result from {sess} (live in-sample {live})")
+            for r in recs:
+                if r.get("base_refold"):
+                    log(f"[film-base-nn] {r['roll']}: baseline = the base model's "
+                        f"fold model from {r['base_refold']} on today's ground "
+                        f"truth: {r['base_error_d']:.4f} D (live in-sample "
+                        f"{r['base_refold_live']})")
             extra["folds"] = recs
             agg_cv = _summ(recs, tol)
             verdict = verdict_of(agg_cv)
@@ -388,6 +434,7 @@ def train(rolls, config, session_dir=None, log=print):
                       "never saw it)\n")
             _table(md, recs)
             md += _hb().note_lines(subs)
+            md += _hb().refold_lines(recs)
             md += _hb().stale_lines(recs)
             md.append(f"**Verdict: {'ADOPT' if verdict['adopt'] else 'DO NOT ADOPT'}**"
                       f" — wrong rolls {agg_cv['base_wrong_rolls']} (baseline) -> "
@@ -415,7 +462,16 @@ def train(rolls, config, session_dir=None, log=print):
             md.append(f"Final model bias (log10 R, G, B): "
                       f"{', '.join(f'{v:+.4f}' for v in model.bias)}\n")
     else:
-        raise ValueError(f"unknown film_base_nn method {method!r} (train / evaluate)")
+        raise ValueError(f"unknown film_base_nn method {method!r} (train / evaluate"
+                         " / refold)")
+    reproduced = None
+    if refold is not None:
+        reproduced = _hb().reproduction(refold, "film_base_nn", "error_d",
+                                        extra.get("folds") or [])
+        md[:0] = _hb().reproduction_lines(reproduced, config["gt_as_of"])
+        log(f"[film-base-nn] refold {refold.name}: ground truth "
+            f"{'the same' if reproduced['gt_match'] else 'NOT the same'}; max "
+            f"|recorded - rebuilt| {reproduced['max_abs_diff']}")
 
     if method == "evaluate":
         _table(md, recs)
@@ -449,7 +505,9 @@ def train(rolls, config, session_dir=None, log=print):
                             "base_error_d": r["base_error_d"],
                             "approved": r["stem"], "approved_source": r["gt_source"]}
                 for r in recs}
-    if method == "train":
+    if refold is not None:
+        desc = f"refold({refold.name}, base={o['base_preset']})"
+    elif method == "train":
         desc = (f"train{'+cv' if cv else ''}(hidden={o['hidden']}, "
                 f"ensemble={o['ensemble']}, epochs={o['epochs']}, "
                 f"radius={o['mode_radius']:g}, bias={o['bias']}, "
@@ -466,6 +524,9 @@ def train(rolls, config, session_dir=None, log=print):
         "aggregate": agg, "per_roll": per_roll, "per_frame": recs,
         "verdict": verdict, "film_base_nn": extra, "report_md": "\n".join(md),
     }
+    if reproduced is not None:
+        out["reproduces"] = refold.name
+        out["reproduction"] = reproduced
     if model is not None and session_dir is not None and method == "train":
         out["stage_model_field"] = "FILM_BASE_NN_MODEL"
     return out
@@ -474,7 +535,8 @@ def train(rolls, config, session_dir=None, log=print):
 def main():
     import run_calibration as rc
     ap = argparse.ArgumentParser(description="NN film-base trainer (stand-alone)")
-    ap.add_argument("--method", default="train", choices=["train", "evaluate"])
+    ap.add_argument("--method", default="train",
+                    choices=["train", "evaluate", "refold"])
     ap.add_argument("--cv", action="store_true", help="leave-one-roll-out")
     ap.add_argument("--rolls", nargs="+")
     ap.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE",

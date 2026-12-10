@@ -360,13 +360,41 @@ def _hb():
     return heldout_baseline
 
 
-def _heldout_baselines(folds, base_preset, bw=False, gt_now=None):
+def _fold_baseline(base, fsess, rec, data, roll, clip_budget, bw):
+    """The base model's KEPT fold model for `roll` (trained without it; B&W: the
+    fold's B&W prior) scored on the roll's CURRENT ground truth + upstream ->
+    (median EMD, frames over the clip budget), or None when it can't be run on
+    these inputs."""
+    te = [i for i in range(data.n) if data.rolls[i] == roll]
+    if not te:
+        return None
+    if bw:
+        F = data.feats.shape[-1]
+        fm = prior_model(rec["prior_bw"], base.modes, np.zeros(F), np.ones(F), None)
+        params = predict_bw(fm, data, te)
+    else:
+        try:
+            fm = nd.DirectModel.load(_hb().fold_model_dir(fsess, rec))
+        except (OSError, ValueError, KeyError):
+            return None
+        if len(fm.mu) != data.feats.shape[-1]:
+            return None          # spatial inputs on one side only
+        params = predict(fm, data, te)
+    fr = score_frames(data, te, params, clip_budget)
+    return (runner._median([r["total"] for r in fr]),
+            sum(1 for r in fr if r["over_clip"]))
+
+
+def _heldout_baselines(folds, base_preset, bw=False, gt_now=None, data=None,
+                       clip_budget=None):
     """Where the base preset's direct model was TRAINED on a fold's roll (bw:
     its B&W prior was fitted on it), replace the fold's (in-sample) baseline with
-    that model's own held-out result for the roll, recorded in its training
-    session (heldout_baseline). Returns [(roll, session, live median)]. For B&W, a
-    model without a B&W prior has no in-sample baseline: nothing changes. A record
-    of a roll whose ground truth changed since (`gt_now`,
+    a held-out one: with `data`, its KEPT fold model for the roll scored on the
+    roll's current ground truth (§, heldout_baseline.fold_source; fold
+    ["base_refold"]), else its own held-out result recorded in its training
+    session (†). Returns [(roll, session, live median)] of the † ones. For B&W, a
+    model without a B&W prior has no in-sample baseline: nothing changes. A
+    record of a roll whose ground truth changed since (`gt_now`,
     heldout_baseline.stale_reason) is not used."""
     cfg = nn_direct_dataset._base_cfg(base_preset)
     if not cfg.INVERSION_NN_MODEL:
@@ -377,9 +405,22 @@ def _heldout_baselines(folds, base_preset, bw=False, gt_now=None):
         return []
     if bw and m.prior_bw is None:
         return []
+    fsess, frec = (_hb().fold_source(m, "nn_direct", bw=bw) if data is not None
+                   else (None, {}))
     sess, rec = _hb().recorded(m, "nn_direct", bw=bw)
     subs = []
     for f in folds:
+        fr_ = frec.get(f["roll"])
+        got = (_fold_baseline(m, fsess, fr_, data, f["roll"], clip_budget, bw)
+               if fr_ is not None else None)
+        if got is not None:
+            live = f["median_base_total"]
+            f["median_base_total_insample"] = live
+            f["median_base_total"], f["base_over_clip"] = got
+            f["base_from"] = f["base_refold"] = fsess
+            f["base_refold_live"] = f"{live:.4f}"
+            f.pop("base_stale", None)
+            continue
         r = rec.get(f["roll"])
         if r is None or r.get("median_total") is None:
             continue
@@ -465,6 +506,7 @@ def bw_section(data_bw, o, modes, clip_budget, cv, log, md, gt_now=None):
             sm["base_over_clip"] = sum(1 for r in fr if r["base_clip"] > clip_budget)
             sm["roll"] = held
             sm["gt_digest"] = (gt_now or {}).get(held)
+            sm["prior_bw"] = pb          # the fold's "model" (kept: heldout_baseline)
             folds.append(sm)
             log(f"[nn-direct] B&W hold-out {held}: median EMD "
                 f"{sm['median_base_total']:.4f} (baseline B&W) -> "
@@ -473,10 +515,17 @@ def bw_section(data_bw, o, modes, clip_budget, cv, log, md, gt_now=None):
         recs = oof
         # a base model WITH a B&W prior fitted on these rolls: its own held-out
         # result is the baseline (heldout_baseline), not an in-sample score
-        subs = _heldout_baselines(folds, o["base_preset"], bw=True, gt_now=gt_now)
+        subs = _heldout_baselines(folds, o["base_preset"], bw=True, gt_now=gt_now,
+                                  data=data_bw, clip_budget=clip_budget)
         for roll, sess, live in subs:
             log(f"[nn-direct] B&W {roll}: baseline = the base model's held-out "
                 f"result from {sess} (live in-sample {live})")
+        for f in folds:
+            if f.get("base_refold"):
+                log(f"[nn-direct] B&W {f['roll']}: baseline = the base model's fold "
+                    f"prior from {f['base_refold']} on today's ground truth: "
+                    f"{f['median_base_total']:.4f} (live in-sample "
+                    f"{f['base_refold_live']})")
         wins = sum(1 for f in folds if f["median_total"] < f["median_base_total"])
         new_clip = sum(max(0, f["over_clip"] - f["base_over_clip"]) for f in folds)
         need = math.ceil(0.75 * len(folds))
@@ -487,13 +536,14 @@ def bw_section(data_bw, o, modes, clip_budget, cv, log, md, gt_now=None):
         md.append("|---|---|---|---|---|---|---|")
         for f in folds:
             md.append(f"| {f['roll']} | {f['n']} | {f['median_base_total']:.4f}"
-                      f"{' †' if f.get('base_from') else ''} | "
+                      f"{_hb().mark(f)} | "
                       f"{f['median_total']:.4f} | "
                       f"{f['median_total'] - f['median_base_total']:+.4f} | "
                       f"{f['frames_improved']}/{f['n']} | {f['over_clip']} / "
                       f"{f['base_over_clip']} |")
         md.append("")
         md += _hb().note_lines(subs)
+        md += _hb().refold_lines(folds)
         md += _hb().stale_lines(folds)
         md.append(f"**B&W verdict: {'ADOPT' if verdict['adopt'] else 'DO NOT ADOPT'}**"
                   f" — the B&W prior beats the baseline B&W inversion on "
@@ -568,6 +618,16 @@ def train(rolls, config, session_dir=None, log=print):
     (+ `report_md`); writes the model to session_dir/model when one is trained
     and asks the runner for a fitted_stage.json (`stage_model_field`)."""
     fit = config.get("fit") or {}
+    refold = None
+    if fit.get("method") == "refold":
+        # rebuild a recorded session's fold models: its own options + base preset,
+        # the ground truth as it was then (heldout_baseline "KEPT FOLD MODELS")
+        refold, fit, rolls = _hb().refold_setup(fit, "inversion_nn_direct")
+        config["rolls"] = [r["id"] for r in rolls]
+        config["gt_as_of"] = json.loads((refold / "config.json").read_text(
+            encoding="utf-8"))["created"]
+        log(f"[nn-direct] refold {refold.name}: its options + base preset "
+            f"{fit.get('base_preset')!r}, ground truth as of {config['gt_as_of']}")
     method = fit.get("method", "train")
     cv = bool(fit.get("cross_validate"))
     o = resolve_opts(fit)
@@ -689,6 +749,13 @@ def train(rolls, config, session_dir=None, log=print):
                 s["base_over_clip"] = sum(1 for r in fr if r["base_clip"] > clip_budget)
                 s["roll"] = held
                 s["gt_digest"] = gt_now.get(held)
+                if session_dir is not None:
+                    # kept: a later verdict scores it on the roll's ground truth
+                    # of THEN (heldout_baseline "KEPT FOLD MODELS")
+                    m.meta.update({"fold_held_out": held, "trained_on_rolls":
+                                   [r for r in data.roll_ids if r != held]})
+                    m.save(_hb().fold_dir(session_dir, held))
+                    s["fold_model"] = f"{_hb().FOLDS_DIR}/{held}"
                 folds.append(s)
                 n_tr += o["ensemble"] * o["epochs"]
                 log(f"[nn-direct] fold {k}: held-out median EMD "
@@ -699,10 +766,17 @@ def train(rolls, config, session_dir=None, log=print):
             recs = oof
             # on rolls the base model was trained on, its baseline is its own
             # held-out result (heldout_baseline), not an in-sample score
-            subs = _heldout_baselines(folds, o["base_preset"], gt_now=gt_now)
+            subs = _heldout_baselines(folds, o["base_preset"], gt_now=gt_now,
+                                      data=data, clip_budget=clip_budget)
             for roll, sess, live in subs:
                 log(f"[nn-direct] {roll}: baseline = the base model's held-out "
                     f"result from {sess} (live in-sample {live})")
+            for f in folds:
+                if f.get("base_refold"):
+                    log(f"[nn-direct] {f['roll']}: baseline = the base model's fold "
+                        f"model from {f['base_refold']} on today's ground truth: "
+                        f"{f['median_base_total']:.4f} (live in-sample "
+                        f"{f['base_refold_live']})")
             wins = sum(1 for f in folds if f["median_total"] < f["median_base_total"])
             new_clip = sum(max(0, f["over_clip"] - f["base_over_clip"]) for f in folds)
             need = math.ceil(0.75 * len(folds))
@@ -719,13 +793,14 @@ def train(rolls, config, session_dir=None, log=print):
             md.append("|---|---|---|---|---|---|---|---|")
             for f in folds:
                 md.append(f"| {f['roll']} | {f['n']} | {f['median_base_total']:.4f}"
-                          f"{' †' if f.get('base_from') else ''} | "
+                          f"{_hb().mark(f)} | "
                           f"{f['median_prior_total']:.4f} | {f['median_total']:.4f} | "
                           f"{f['median_total'] - f['median_base_total']:+.4f} | "
                           f"{f['frames_improved']}/{f['n']} | {f['over_clip']} / "
                           f"{f['base_over_clip']} |")
             md.append("")
             md += _hb().note_lines(subs)
+            md += _hb().refold_lines(folds)
             md += _hb().stale_lines(folds)
             md.append(f"**Verdict: {'ADOPT' if adopt else 'DO NOT ADOPT'}** — NN "
                       f"better than the baseline inversion on {wins}/{len(folds)} "
@@ -796,7 +871,16 @@ def train(rolls, config, session_dir=None, log=print):
                 model.meta["bw_verdict"] = bverdict
     else:
         raise ValueError(f"unknown inversion_nn_direct method {method!r} "
-                         "(train / evaluate / bw_prior)")
+                         "(train / evaluate / bw_prior / refold)")
+    reproduced = None
+    if refold is not None:
+        reproduced = _hb().reproduction(refold, "nn_direct", "median_total",
+                                        extra.get("folds") or [],
+                                        extra.get("bw_folds") or [])
+        md[:0] = _hb().reproduction_lines(reproduced, config["gt_as_of"])
+        log(f"[nn-direct] refold {refold.name}: ground truth "
+            f"{'the same' if reproduced['gt_match'] else 'NOT the same'}; max "
+            f"|recorded - rebuilt| {reproduced['max_abs_diff']}")
 
     if model is not None and session_dir is not None:
         model.meta.update({
@@ -841,7 +925,9 @@ def train(rolls, config, session_dir=None, log=print):
         rr = [r for r in recs if r["roll"] == rid]
         s["median_base_total"] = runner._median([r["base_total"] for r in rr])
         s["frames_improved"] = sum(1 for r in rr if r["delta"] < 0)
-    if method == "train":
+    if refold is not None:
+        desc = f"refold({refold.name}, base={o['base_preset']})"
+    elif method == "train":
         desc = (f"train{'+cv' if cv else ''}(epochs={o['epochs']}, ensemble="
                 f"{o['ensemble']}, hidden={','.join(map(str, o['hidden']))}, tone="
                 f"{o['tone_mode']}, wb_gray={int(o['wb_gray'])}, base={o['base_preset']})")
@@ -854,6 +940,9 @@ def train(rolls, config, session_dir=None, log=print):
         "aggregate": agg, "per_roll": per_roll, "per_frame": recs, "verdict": verdict,
         "nn_direct": extra, "report_md": "\n".join(md),
     }
+    if reproduced is not None:
+        out["reproduces"] = refold.name
+        out["reproduction"] = reproduced
     if model is not None and session_dir is not None:
         out["stage_model_field"] = "INVERSION_NN_MODEL"
     return out
@@ -918,7 +1007,7 @@ def _train_bw_prior(data_bw, o, config, clip_budget, cv, session_dir, log, prep_
 def main():
     ap = argparse.ArgumentParser(description="direct NN inversion trainer")
     ap.add_argument("--method", default="train",
-                    choices=["train", "evaluate", "bw_prior"])
+                    choices=["train", "evaluate", "bw_prior", "refold"])
     ap.add_argument("--cv", action="store_true", help="leave-one-roll-out")
     ap.add_argument("--rolls", nargs="+")
     ap.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE")

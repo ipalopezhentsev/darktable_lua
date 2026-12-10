@@ -1,0 +1,41 @@
+{
+  "kind": "film_base_nn",
+  "rolls": [
+    "1905-1",
+    "2209-3",
+    "2305-1",
+    "2306-07-1",
+    "2308-10-1",
+    "2404-06-1",
+    "2406-07-1",
+    "2410-1",
+    "2506-1",
+    "2510-11-1",
+    "2511-12-1",
+    "2512-2601-1"
+  ],
+  "comment": "Full from-scratch retrain after all 12 GT rolls were re-saved on chain_09Dec2026 with orientation (2026-12-09/10) \u2014 retrain chain 10Dec2026, step 2 (film_base) on chain_09Dec2026",
+  "fit": {
+    "method": "train",
+    "cross_validate": true,
+    "cv_final_fit": true,
+    "base_preset": "chain_09Dec2026",
+    "hidden": "16",
+    "ensemble": 5,
+    "mode_radius": 0.01,
+    "bias": 1,
+    "params": {}
+  },
+  "base_preset": "chain_09Dec2026",
+  "base_stages": {
+    "vignette": "vignette_05Dec2026",
+    "film_base": "nn_base_09Dec2026",
+    "crop": "nn_crop_bw_09Dec2026",
+    "inversion": "nn_direct_09Dec2026"
+  },
+  "stage": "film_base",
+  "metric": "the film_base metric for the NN film base (the base COLOUR picked from all frames' colours): sum over rolls of the density error beyond base_tol_d vs your approved base, vs the base preset's own film base (its model); with cross-validation every roll is scored by a model that never saw it",
+  "created": "2026-12-10T00:31:02",
+  "git_commit": "5f3ead4",
+  "command_line": "C:\\Users\\ilyap\\AppData\\Local\\darktable\\lua\\ilya\\auto_negadoctor\\tests\\run_calibration.py --config C:\\Users\\ilyap\\AppData\\Local\\darktable\\lua\\ilya\\auto_negadoctor\\tests\\calibrations\\configs\\film_base_nn_cv.json --base-preset chain_09Dec2026 --comment Full from-scratch retrain after all 12 GT rolls were re-saved on chain_09Dec2026 with orientation (2026-12-09/10) \u2014 retrain chain 10Dec2026, step 2 (film_base) on chain_09Dec2026"
+}

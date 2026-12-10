@@ -1,0 +1,92 @@
+{
+  "kind": "crop_nn",
+  "feature_version": 1,
+  "arch": {
+    "channels": 32,
+    "dilations": [
+      1,
+      2,
+      4,
+      8,
+      16,
+      32,
+      1
+    ],
+    "groups": 4,
+    "inputs": 83
+  },
+  "members": 5,
+  "quantile": 0.8333333333333334,
+  "wide_guard": true,
+  "wide_guard_min_p": 0.05,
+  "mono": false,
+  "containment_weight": 5.0,
+  "base_preset": "chain_10Dec2026_2_film_base",
+  "upstream_digests": {
+    "vignette": "3eb0b45ab56fafad",
+    "film_base": "aef20e120b10d4f1"
+  },
+  "trained_on_rolls": [
+    "2305-1",
+    "2404-06-1",
+    "2406-07-1",
+    "2410-1",
+    "2506-1",
+    "2510-11-1",
+    "2511-12-1",
+    "2512-2601-1"
+  ],
+  "n_frames": 302,
+  "git_commit": "5f3ead4",
+  "created": "2026-12-10T00:36:42",
+  "verdict": {
+    "adopt": false,
+    "wins": 4,
+    "folds": 8,
+    "needed": 6,
+    "objective": 2.21160494326662,
+    "base_objective": 2.2325105794417173,
+    "judged_rolls": [
+      "2305-1",
+      "2404-06-1",
+      "2406-07-1",
+      "2410-1",
+      "2506-1",
+      "2510-11-1",
+      "2511-12-1",
+      "2512-2601-1"
+    ]
+  },
+  "train_options": {
+    "base_preset": "chain_10Dec2026_2_film_base",
+    "epochs": 200,
+    "batch_edges": 64,
+    "lr": 0.002,
+    "weight_decay": 0.001,
+    "dropout": 0.1,
+    "channels": 32,
+    "dilations": [
+      1,
+      2,
+      4,
+      8,
+      16,
+      32,
+      1
+    ],
+    "groups": 4,
+    "sigma_bins": 2.0,
+    "ensemble": 5,
+    "jitter_views": 2,
+    "wide_guard": 1,
+    "wide_guard_min_p": 0.05,
+    "mono": 0,
+    "seed": 0,
+    "device": "cuda",
+    "model": "",
+    "tolerances": {
+      "containment_weight": 5.0,
+      "quantile": null
+    }
+  }
+}

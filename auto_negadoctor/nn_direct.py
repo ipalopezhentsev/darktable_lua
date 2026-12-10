@@ -635,11 +635,13 @@ TRAIN_DEFAULTS = {
     "bw_prior_always": 0,       # 1 = write the freshly fitted B&W prior even when
                                 # its held-out verdict loses (retrain_chain adopt_all)
     "model": "",                # evaluate / bw_prior: the model ("" = the base preset's)
+    "session": "",              # refold: the session whose fold models to rebuild
 }
 METHOD_KEYS = {
-    "train": [k for k in TRAIN_DEFAULTS if k != "model"],
+    "train": [k for k in TRAIN_DEFAULTS if k not in ("model", "session")],
     "evaluate": ["base_preset", "model"],
     "bw_prior": ["base_preset", "model"],
+    "refold": ["base_preset", "session"],
 }
 # Loss / clip options (fit.tolerances) — the same terms as inversion_nn.
 TOLERANCE_DEFAULTS = {
@@ -686,9 +688,22 @@ METHOD_DOCS = {
         "Main use: a NEW roll the model never saw. Leave 'model' empty to score "
         "the base preset's own inversion alone (the baseline). Needs no "
         "torch."),
+    "refold": (
+        "REBUILD the fold models of an older cross-validated session ('session' "
+        "= its folder name), so verdicts can score that session's model HELD OUT "
+        "on your CURRENT ground truth (§). Sessions since 2026-12-10 keep their "
+        "fold models; older ones don't. It re-runs the session's "
+        "leave-one-roll-out with its own options and base preset on the ground "
+        "truth AS IT WAS when the session started (GT sessions saved later are "
+        "left out), checks it against the ground-truth digests the session "
+        "recorded, and keeps the fold models; no final model is trained. Takes "
+        "about as long as the session's cross-validation."),
 }
 
 KNOB_DOCS = {
+    "session": ("refold: the calibration session (folder name under "
+                "tests/calibrations/) whose fold models to rebuild — the session "
+                "the base preset's model was trained in."),
     "base_preset": "Preset whose vignette + film base + crop the model reads, and "
                    "whose own direct model is the baseline it must beat (it must "
                    "name one). "
