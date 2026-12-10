@@ -1,0 +1,11 @@
+{
+  "kind": "orientation_nn",
+  "rolls": [],
+  "comment": "Score a NN orientation model on the selected rolls \u2014 e.g. a new roll it never saw: `model` names one; empty = the base preset's own suggestions alone.",
+  "fit": {
+    "method": "evaluate",
+    "model": "",
+    "base_preset": "chain_10Dec2026_orient",
+    "flag_below": 0.9
+  }
+}

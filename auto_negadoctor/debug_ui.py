@@ -1408,23 +1408,24 @@ class NegadoctorDebugUI(DebugUIBase):
     def _apply_flip(self, img_dict):
         """((flip, flip_base), turn) for applying this frame to darktable:
         `flip` = the flip code it must carry to show what this window shows
-        (darktable's own `now` while you didn't turn it — no new entry — else
-        the base composed with your turn), `flip_base` = its base orientation
+        (darktable's own `now` while the window shows darktable's turn — no new
+        entry — else the base composed with the turn shown: yours, or the
+        orientation model's suggestion), `flip_base` = its base orientation
         at export (the Lua side turns + crops only while that is unchanged);
         `turn` = the frame darktable will show relative to the export (the crop
-        is mapped by it). (None, auto turn) when the frame's orientation is not
-        known (an older session) or a turn of yours can't be expressed (an
+        is mapped by it). (None, darktable's turn) when the frame's orientation
+        is not known (an older session) or the turn can't be expressed (an
         autodetect base whose EXIF can't be read) — darktable's is kept."""
         st = self._orient_states().get(img_dict["stem"])
-        auto = self._auto_turn(img_dict)
+        dt = self._dt_turn(img_dict)
         if not st or st.get("base") is None:
-            return None, auto
+            return None, dt
         turn = self._turn_of(img_dict)
-        if turn == auto:
-            return (st["now"], st["base"]), auto
+        if turn == dt:
+            return (st["now"], st["base"]), dt
         code = ori.apply_code(st, turn)
         if code is None:
-            return None, auto
+            return None, dt
         return (code, st["base"]), turn
 
     def write_apply_results(self):
@@ -1825,7 +1826,11 @@ class NegadoctorDebugUI(DebugUIBase):
         "              then re-solves exposure to hold the highlights)\n"
         "  Ctrl+] / Ctrl+[  turn the frame 90° clockwise / counter-clockwise\n"
         "              (darktable gets the turn on apply; Adjust →\n"
-        "              Orientation → back to darktable's undoes it)\n"
+        "              Orientation → back to the automatic one undoes it).\n"
+        "              Without a turn of yours a frame shows darktable's\n"
+        "              turn, else the orientation model's suggestion\n"
+        "  O           next frame whose suggested orientation the model\n"
+        "              is unsure of (⟳? in the strip)\n"
         "  Ctrl+C / Ctrl+V  copy this frame's look (print params + wb wheels),\n"
         "              paste it onto another frame (annotated values\n"
         "              are copied where present, else the auto ones).\n"
@@ -1926,7 +1931,8 @@ class NegadoctorDebugUI(DebugUIBase):
         cmd(orient, "Turn 90° clockwise", lambda: self._turn_frame(1), "Ctrl+]")
         cmd(orient, "Turn 90° counter-clockwise", lambda: self._turn_frame(-1), "Ctrl+[")
         cmd(orient, "Turn 180°", lambda: self._turn_frame(2))
-        cmd(orient, "Back to darktable's orientation", self._reset_turn)
+        cmd(orient, "Back to the automatic orientation (darktable's, else the "
+                    "model's suggestion)", self._reset_turn)
         adj.addSeparator()
         cmd(adj, "Set global film base from this frame", self._set_global_base_from_current)
         cmd(adj, "Clear global film-base override", self._clear_global_base_override)
@@ -2379,7 +2385,8 @@ class NegadoctorDebugUI(DebugUIBase):
             _cfg, inf = an._tuning.load_with_info(name)
         except Exception as e:   # noqa: BLE001
             return [f"(can't read: {e})"]
-        out = [f"  {s}: {st['ref'] or 'inline values'}" for s, st in inf["stages"].items()]
+        from common.calibration.schema import ref_label
+        out = [f"  {s}: {ref_label(st)}" for s, st in inf["stages"].items()]
         return out + [f"⚠ {w}" for w in inf["warnings"]]
 
     def _defocus_preset_combo(self):
@@ -2550,19 +2557,22 @@ class NegadoctorDebugUI(DebugUIBase):
     # edited — the film base, the crops, D_max / gamma / wb … — silently became the
     # new preset's output and the approved picture changed. Now the new preset
     # gives the AUTO values and what was approved is kept as your overrides.)
-    _GT_KINDS = frozenset(("film_base", "crop", "look"))
+    # orientation (2026-12-10): a new preset's orientation model may suggest
+    # other turns — the turns the session approved are kept as your markings
+    _GT_KINDS = frozenset(("film_base", "crop", "look", "orientation"))
 
     @classmethod
     def _gt_frozen_kinds(cls, session_dir):
         """The kinds a saved ground-truth session reviewed (gt_session.json), so
-        approved; every kind for a legacy one without the manifest (its look
-        renders from its stored settings). Empty for any other folder."""
+        approved; every kind but the orientation for a legacy one without the
+        manifest (its look renders from its stored settings; it never reviewed
+        orientations). Empty for any other folder."""
         try:
             if cls._add_gt_roll().gt_session_roll(session_dir) is None:
                 return frozenset()
             manifest = Path(session_dir) / "gt_session.json"
             if not manifest.is_file():
-                return cls._GT_KINDS
+                return cls._GT_KINDS - {"orientation"}
             reviewed = json.loads(manifest.read_text()).get("reviewed") or ()
             return cls._GT_KINDS & frozenset(reviewed)
         except (OSError, ValueError):
@@ -2769,6 +2779,8 @@ class NegadoctorDebugUI(DebugUIBase):
             st = {}
             if "crop" in frozen:
                 st["border"] = self._shown_border(img)
+            if "orientation" in frozen:
+                st["turn"] = int(self._turn_of(img))
             if look:
                 st["vignette"] = copy.deepcopy(
                     {k: img[k] for k in ("vignette", "vignette_info") if k in img})
@@ -2811,10 +2823,20 @@ class NegadoctorDebugUI(DebugUIBase):
             self.global_base_source = src
             self.global_base_override = dict(snap, source_stem=src)
             touched.add(src)
-        crops = 0
+        crops = turns = 0
         for img in self.images:
             st = frames.get(img["stem"]) or {}
             ann = self.annotations[img["stem"]]
+            if "turn" in st:
+                # the approved turn: a marking of yours only where the new
+                # automatic turn (darktable's, else the new model's suggestion)
+                # differs
+                want = int(st["turn"])
+                new = None if want == self._auto_turn(img) else want
+                turns += new is not None
+                if ann.get("orientation") != new:
+                    ann["orientation"] = new
+                    touched.add(img["stem"])
             if "vignette" in st:
                 for k in ("vignette", "vignette_info"):
                     if k in st["vignette"]:
@@ -2893,6 +2915,9 @@ class NegadoctorDebugUI(DebugUIBase):
                          f"{pin.get('source_stem')}.")
         if any("border" in (st or {}) for st in frames.values()):
             lines.append(f"Crops: {crops} frame(s) differ from the new auto crop.")
+        if any("turn" in (st or {}) for st in frames.values()):
+            lines.append(f"Orientation: {turns} frame(s) differ from the new "
+                         "automatic turn (kept as your turns).")
         if need:
             lines.append(f"Look: {n_over} of {len(need)} frame(s) carry overrides.")
         if off:
@@ -3049,7 +3074,7 @@ class NegadoctorDebugUI(DebugUIBase):
         def _where():
             used = ["vignette"] + [u for k, u in (
                 ("film_base", "film base"), ("crop", "crop"), ("look", "inversion"),
-                ("orientation", "orientation (recorded for a future model)"))
+                ("orientation", "orientation"))
                 if boxes[k].isChecked()]
             where.setText("→ tests/fixtures/rolls/<roll id>/ — used by the "
                           + ", ".join(used) + " calibrations")
@@ -3441,7 +3466,9 @@ class NegadoctorDebugUI(DebugUIBase):
 
     def _refresh_thumbnails(self):
         """Re-render the thumbnail strip from the current img_dicts (the labels
-        already exist; just re-run the background loader against self.images)."""
+        already exist; just re-run the background loader against self.images),
+        and re-caption it (the film-base ★, the orientation model's ⟳? flags)."""
+        self.refresh_thumb_captions()
         self.load_thumbnails_batched()
 
     def build_item_panel_footer(self, parent):
@@ -3820,6 +3847,9 @@ class NegadoctorDebugUI(DebugUIBase):
         # G: back to the film-base frame (B is the base class's previous image)
         self.bind_key("<g>", lambda e: self._go_to_film_base())
         self.bind_key("<G>", lambda e: self._go_to_film_base())
+        # O: the next frame whose suggested orientation the model is unsure of
+        self.bind_key("<o>", lambda e: self._next_orientation_to_check())
+        self.bind_key("<O>", lambda e: self._next_orientation_to_check())
         # P (display colour management) is bound by the base class.
         # ] brighter / [ darker: black + exposure in unison (see _brighten)
         self.bind_key("<bracketright>", lambda e: self._brighten(False))
@@ -5230,15 +5260,22 @@ class NegadoctorDebugUI(DebugUIBase):
         return 0 if i is None else i
 
     def thumb_row_text(self, img_dict):
-        return (f"★ {img_dict['stem']}  film base"
+        text = (f"★ {img_dict['stem']}  film base"
                 if img_dict["stem"] == self._film_base_stem() else img_dict["stem"])
+        if self._orientation_unsure(img_dict):
+            text += "  ⟳? turn"            # the model is unsure of its suggestion
+        return text
 
     def thumb_row_mark(self, img_dict):
-        return "#ffd700" if img_dict["stem"] == self._film_base_stem() else None
+        if img_dict["stem"] == self._film_base_stem():
+            return "#ffd700"
+        return "#ffaa44" if self._orientation_unsure(img_dict) else None
 
     def extend_navigate_menu(self, nav):
         nav.addSeparator()
         self.menu_command(nav, "Film-base frame", self._go_to_film_base, "G")
+        self.menu_command(nav, "Next orientation to check (model unsure)",
+                          self._next_orientation_to_check, "O")
 
     def _go_to_film_base(self):
         """Jump to the film-base frame and select its film-base box."""
@@ -5300,12 +5337,48 @@ class NegadoctorDebugUI(DebugUIBase):
             st = self._orient_cache = ori.load_states(path, src) if path else {}
         return st
 
-    def _auto_turn(self, img_dict):
+    def _dt_turn(self, img_dict):
         """What darktable shows relative to the export (0 = as exported)."""
         return (self._orient_states().get(img_dict["stem"]) or {}).get("auto", ori.NONE)
 
+    @staticmethod
+    def _model_suggestion(img_dict):
+        """The orientation model's suggestion for the frame (the analysis'
+        `orientation_nn`: quarters / turn / p / conf / flag / model_ref), or None
+        (no model in the preset, an older session, or its prediction failed)."""
+        o = img_dict.get("orientation_nn")
+        if not isinstance(o, dict) or o.get("error") or not isinstance(o.get("turn"), int):
+            return None
+        return o
+
+    def _auto_turn(self, img_dict):
+        """The turn the frame shows without a marking of yours: darktable's when
+        it turns the frame (a previous apply, or your own turn in darktable),
+        else the orientation model's suggestion, else as exported."""
+        dt = self._dt_turn(img_dict)
+        if dt != ori.NONE:
+            return dt
+        sug = self._model_suggestion(img_dict)
+        return int(sug["turn"]) if sug else ori.NONE
+
+    def _suggestion_shown(self, img_dict):
+        """The model's suggestion when it is what the frame shows (no marking of
+        yours, darktable doesn't turn it), else None."""
+        if (self.annotations.get(img_dict["stem"]) or {}).get("orientation") is not None:
+            return None
+        if self._dt_turn(img_dict) != ori.NONE:
+            return None
+        return self._model_suggestion(img_dict)
+
+    def _orientation_unsure(self, img_dict):
+        """True when the frame shows the model's suggestion and the model is
+        unsure of it (less sure than its flag threshold): check it."""
+        sug = self._suggestion_shown(img_dict)
+        return bool(sug and sug.get("flag"))
+
     def _turn_of(self, img_dict):
-        """The turn this window shows: yours, else darktable's."""
+        """The turn this window shows: yours, else darktable's, else the model's
+        suggestion (_auto_turn)."""
         o = (self.annotations.get(img_dict["stem"]) or {}).get("orientation")
         return self._auto_turn(img_dict) if o is None else o
 
@@ -5368,17 +5441,43 @@ class NegadoctorDebugUI(DebugUIBase):
         self._set_turn(img, ori.turned(self._turn_of(img), quarters))
 
     def _reset_turn(self):
-        """Adjust → Orientation → back to darktable's: drop your turn."""
+        """Adjust → Orientation → back to the automatic orientation (darktable's
+        turn, else the model's suggestion): drop your turn."""
         if self.images and not self._analysis_busy_for_turn():
             self._set_turn(self.images[self.current_idx], None)
+
+    def _next_orientation_to_check(self):
+        """Navigate → Next orientation to check (O): the next frame (after this
+        one, wrapping) that shows the model's suggestion while the model is
+        unsure of it."""
+        n = len(self.images)
+        for k in range(1, n + 1):
+            i = (self.current_idx + k) % n
+            if self._orientation_unsure(self.images[i]):
+                if i != self.current_idx:
+                    self._on_thumb_row_click(i)
+                self._set_info_text(self._orientation_note(self.images[i]))
+                return
+        self._set_info_text("No orientation to check: the model is sure of every "
+                            "suggestion it shows (or there is no orientation model "
+                            "in this preset).")
+
+    def _orientation_note(self, img_dict):
+        sug = self._model_suggestion(img_dict) or {}
+        p = sug.get("p") or []
+        alts = sorted(((float(v), q) for q, v in enumerate(p)), reverse=True)
+        alt = ", ".join(f"{ori.describe(ori.QUARTERS[q])} {v:.0%}" for v, q in alts if v >= 0.02)
+        return (f"{img_dict['stem']}: the orientation model suggests "
+                f"{ori.describe(int(sug.get('turn', ori.NONE)))} but is unsure "
+                f"({alt}). Ctrl+] / Ctrl+[ turns it; leave it if it is upright.")
 
     def _analysis_busy_for_turn(self):
         return bool(getattr(self, "_analyzing", False))
 
     def _set_turn(self, img_dict, code):
-        """Mark the frame's orientation (None or darktable's own turn = no
-        marking) and show it: the view re-fits, the thumbnail turns, the
-        annotation is saved."""
+        """Mark the frame's orientation (None or the automatic turn — darktable's,
+        else the model's suggestion — = no marking) and show it: the view
+        re-fits, the thumbnail turns, the annotation is saved."""
         if code is not None and code == self._auto_turn(img_dict):
             code = None
         ann = self.annotations[img_dict["stem"]]
@@ -5390,6 +5489,7 @@ class NegadoctorDebugUI(DebugUIBase):
         self._auto_save(img_dict["stem"])
         idx = self.images.index(img_dict)
         self.refresh_thumb_views([idx])
+        self.refresh_thumb_captions()          # the "turn?" flag follows the marking
         if idx == self.current_idx:
             self._fit_to_window()
             self._refresh_histogram()
@@ -5506,11 +5606,25 @@ class NegadoctorDebugUI(DebugUIBase):
                              else "Adjust → Re-analyze roll"), "#ff9944"))
 
         turn, auto = self._turn_of(img_dict), self._auto_turn(img_dict)
+        sug = self._suggestion_shown(img_dict)
+        no_info = (" — not applied to darktable: no orientation info"
+                   if turn != self._dt_turn(img_dict)
+                   and self._apply_flip(img_dict)[0] is None else "")
         if ann.get("orientation") is not None:
-            mine = f"TURNED: {ori.describe(turn)} (yours; darktable's: {ori.describe(auto)})"
-            if self._apply_flip(img_dict)[0] is None:
-                mine += " — not applied to darktable: no orientation info"
-            parts.append((mine, "#66ddff"))
+            whose = ("darktable's" if self._dt_turn(img_dict) != ori.NONE
+                     else "suggested" if self._model_suggestion(img_dict)
+                     else "darktable's")
+            parts.append((f"TURNED: {ori.describe(turn)} (yours; {whose}: "
+                          f"{ori.describe(auto)}){no_info}", "#66ddff"))
+        elif sug is not None:
+            conf = float(sug.get("conf") or 0.0)
+            if sug.get("flag"):
+                parts.append((f"CHECK ORIENTATION: model suggests "
+                              f"{ori.describe(turn)}, unsure ({conf:.0%}) — "
+                              f"Ctrl+] / Ctrl+[ to turn{no_info}", "#ffaa44"))
+            elif turn:
+                parts.append((f"{ori.describe(turn)} (model's suggestion, "
+                              f"{conf:.0%}){no_info}", "#88ccaa"))
         elif turn:
             parts.append((f"{ori.describe(turn)} (darktable's orientation)", "#88aacc"))
 

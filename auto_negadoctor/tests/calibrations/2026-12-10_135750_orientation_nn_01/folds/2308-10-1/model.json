@@ -1,0 +1,57 @@
+{
+  "kind": "orientation_nn",
+  "feature_version": 1,
+  "backbone": {
+    "file": "mobilenet_v3_large_imagenet1k_v2.onnx",
+    "sha256": "c2c82fce1048bcc414bc52bef8aaa52fb71fc436f88ed3245d18eec1d54e550d"
+  },
+  "flag_below": 0.9,
+  "prior_logp": [
+    -0.08745278066044701,
+    -6.714170529909472,
+    -6.714170529909472,
+    -2.5094779105185054
+  ],
+  "prior_weight": 0.75,
+  "prior_alpha": 0.5,
+  "prior_weight_errors": {
+    "0.0": 20,
+    "0.25": 8,
+    "0.5": 6,
+    "0.75": 4,
+    "1.0": 6,
+    "1.25": 8,
+    "1.5": 9,
+    "2.0": 15,
+    "3.0": 27
+  },
+  "turn_counts": [
+    377,
+    0,
+    0,
+    33
+  ],
+  "C": 0.1,
+  "mirrors": 1,
+  "input": {
+    "long_side": 384,
+    "short": 224,
+    "long": 320,
+    "pool_grid": 2
+  },
+  "fold_held_out": "2308-10-1",
+  "base_preset": "chain_10Dec2026",
+  "trained_on_rolls": [
+    "1905-1",
+    "2209-3",
+    "2305-1",
+    "2306-07-1",
+    "2404-06-1",
+    "2406-07-1",
+    "2410-1",
+    "2506-1",
+    "2510-11-1",
+    "2511-12-1",
+    "2512-2601-1"
+  ]
+}

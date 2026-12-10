@@ -9,19 +9,28 @@ Everything the debug UI's preset dropdown offers lives here:
 | `stages/film_base/<name>/` (folder) | — | an **NN film base model** a film_base stage preset selects ([NN film base stage](#nn-film-base-stage-stagesfilm_basename-folders)) |
 | `stages/crop/<name>/` (folder) | — | an **NN crop model** a crop stage preset selects ([NN crop stage](#nn-crop-stage-stagescropname-folders)) |
 | `stages/inversion/<name>/` (folder) | — | a **direct NN inversion model** an inversion stage preset selects ([Direct NN inversion stage](#direct-nn-inversion-stage-stagesinversionname-folders)) |
+| `stages/orientation/<name>/` (folder) | — | an **NN orientation model** an orientation stage preset selects ([NN orientation stage](#nn-orientation-stage-stagesorientationname-folders)) |
+| `backbones/<name>.onnx` | — | a frozen pretrained image network the orientation models share (named + SHA-256 in each model) |
 | `active.txt` | — | which one **darktable** runs use ([Selecting a preset](#selecting-a-preset)) |
 
 A **preset** is the values of the 12 tuning constants (all in the vignette
-stage) plus four settings. The
+stage) plus five settings. The
 settings say which NN model each of these stages uses: `FILM_BASE_NN_MODEL`
 (film_base), `CROP_NN_MODEL` / `CROP_NN_MODEL_BW` (crop; the second is a mono
-model for black & white rolls) and `INVERSION_NN_MODEL` (inversion). The preset
-is split into four pipeline **stages**. Each runs on the output of the ones
-before it, and they are calibrated in that order:
+model for black & white rolls), `INVERSION_NN_MODEL` (inversion) and
+`ORIENTATION_NN_MODEL` (orientation). The preset is split into five pipeline
+**stages**. The first four each run on the output of the ones before them, and
+they are calibrated in that order:
 
 ```
-vignette  ->  film_base  ->  crop  ->  inversion
+vignette  ->  film_base  ->  crop  ->  inversion      (+ orientation)
 ```
+
+The fifth, **orientation** (2026-12-10), runs last but is **independent**: its
+model only suggests each frame's upright turn and learns from the pictures you
+approved, whatever made them. It has no upstream (never a warning), and a preset
+may leave it out: it then shows as **"not set"** and suggests nothing (every
+preset written before it loads that way).
 
 The film_base, crop and inversion stages are NN-only. The analytical film-base
 search and content crop were deleted on 2026-12-04, the analytical inversion on
@@ -49,7 +58,7 @@ A preset holds the *values* of the tuning configuration. The *documentation*
 (every field's rationale) lives in [`../tuning.py`](../tuning.py)'s `FIELDS`
 schema, because JSON can't carry comments. The grouping (`GROUPS` in
 `tuning.py`) is only for readability. On load the tree is flattened back to
-the field set and validated: it must cover **exactly** the 16 fields, with
+the field set and validated: it must cover **exactly** the 17 fields, with
 none missing, none unknown and each once. It is then parsed into the immutable
 `Tuning` object that the analysis code reads through its `cfg` argument. A bare
 **flat** `CONSTANT: value` map is also still accepted, so older presets keep
@@ -67,6 +76,7 @@ doesn't fail, and the file is left untouched. So far:
 | `INVERSION_NN_MODEL` | `""` | no inversion model (before 2026-12-05: the analytical inversion) | 2026-11-30 |
 | `FILM_BASE_NN_MODEL` | `""` | no film base model | 2026-12-01 |
 | `CROP_NN_MODEL_BW` | `""` | no mono crop model | 2026-12-02 |
+| `ORIENTATION_NN_MODEL` | `""` | no orientation suggestion | 2026-12-10 |
 
 An unset model setting (`""`) is left out of its stage's value digest. Adding
 one therefore never makes stages calibrated earlier warn about a "different"
@@ -96,7 +106,11 @@ to tune. They stay as plain constants in `auto_negadoctor.py`.
 **For darktable runs, edit [`active.txt`](active.txt).** It holds one line,
 written as the dropdown shows it. These presets ship:
 
-- `chain_10Dec2026`: the current entry (since 2026-12-10). The same FROM-SCRATCH
+- `chain_10Dec2026_orient`: the current entry (since 2026-12-10) = `chain_10Dec2026`
+  + orientation `nn_orient_10Dec2026` (the NN orientation suggestion, see [NN
+  orientation stage](#nn-orientation-stage-stagesorientationname-folders)). To go
+  back to no suggestion, write `chain_10Dec2026` in `active.txt`.
+- `chain_10Dec2026`: the entry before it (2026-12-10). The same FROM-SCRATCH
   retrain (`--adopt-all`) on your re-saved ground truth (all 12 rolls re-saved on
   `chain_09Dec2026` with many frames touched, 2026-12-09/10): vignette
   `vignette_05Dec2026` · film_base `nn_base_10Dec2026` · crop
@@ -133,8 +147,8 @@ written as the dropdown shows it. These presets ship:
   inversion model carries a B&W prior fitted on 4 B&W rolls. The colour crop and
   the inversion were adopted by your decision despite a lost verdict; each stage's
   `_meta.note` says why.
-- `default`: the same stages as `chain_10Dec2026` (since 2026-12-10; before,
-  `chain_09Dec2026`'s, `chain_06Dec2026`'s, `chain_05Dec2026b`'s). Calibration and the tests start from it.
+- `default`: the same stages as `chain_10Dec2026_orient` (since 2026-12-10; before,
+  `chain_10Dec2026`'s, `chain_09Dec2026`'s, `chain_06Dec2026`'s, `chain_05Dec2026b`'s). Calibration and the tests start from it.
 
 A retrain chain adds its own `chain_<tag>` preset (+ one per step).
 
@@ -240,8 +254,8 @@ have been deleted since.)
 
 To redo the whole NN chain after a ground-truth change, run the `retrain_chain`
 pipeline: vignette check → film base → crop → B&W crop → direct inversion, each
-on the result of the step before (auto_negadoctor/CLAUDE.md "Adding a
-ground-truth roll"). A step that loses keeps the base preset's stage only while
+on the result of the step before, then the (independent) orientation
+(auto_negadoctor/CLAUDE.md "Adding a ground-truth roll"). A step that loses keeps the base preset's stage only while
 that stage AND the model it names still sit on the upstream they were trained
 on (each model records it as `upstream_digests`); otherwise the chain stops.
 
@@ -332,7 +346,7 @@ STOPS a darktable run. Adopting works exactly like the NN crop (Results →
 *Adopt as stage preset…* on an `inversion_nn_direct` session). Inference is
 numpy (no torch).
 
-`nn_direct_10Dec2026` (in `chain_10Dec2026` and `default`, with its own B&W
+`nn_direct_10Dec2026` (in `chain_10Dec2026`, `chain_10Dec2026_orient` and `default`, with its own B&W
 prior) is the current model (since 2026-12-10; `nn_direct_09Dec2026` stays for
 `chain_09Dec2026`, `nn_direct_06Dec2026`, with the
 B&W prior carried over from `nn_direct_05Dec2026b`, stays for `chain_06Dec2026`,
@@ -344,6 +358,30 @@ produce, so a preset combining it with another vignette / film base / crop gets
 the upstream warning. In that case retrain it on that base
 (`inversion_nn_direct_cv_nn_base`; the B&W prior alone:
 `inversion_nn_direct_bw_prior`).
+
+## NN orientation stage (`stages/orientation/<name>/` folders)
+
+The orientation stage is a trained model ([specs/11](../specs/11_nn_orientation.md),
+2026-12-10). Its `ORIENTATION_NN_MODEL` names a model folder
+`stages/orientation/<name>/` (`model.json` + `weights.npz`). Per frame it
+SUGGESTS the upright turn from the frame's small positive: a frozen ImageNet
+MobileNet-v3 (`backbones/mobilenet_v3_large_imagenet1k_v2.onnx`, run by OpenCV —
+no torch) gives image features, a logistic head scores the four turns, and a
+prior learned from your rolls (most frames need no turn) weighs them.
+
+Only a suggestion: in the debug UI your own turn wins, then a turn darktable
+already shows, then the suggestion. Left untouched it is applied (and approved
+in a ground-truth save), like every other automatic value. An unsure one is
+flagged (orange thumbnail frame, ⟳?; **O** jumps to the next). The stage is
+independent of the others, so it never gets an upstream warning and never needs
+a retrain after them. A model that can't load STOPS a darktable run; a
+preset without the stage suggests nothing.
+
+`nn_orient_10Dec2026` (in `chain_10Dec2026_orient` and `default`) is the first
+model: held out on the 12 ground-truth rolls, 5 of 448 frames wrong, against
+37 when nothing is turned. Adopting works like the other models (Results →
+*Adopt as stage preset…* on an `orientation_nn` session); the backbone file
+stays in `backbones/`, and a model refuses to load when its SHA-256 differs.
 
 ## Retired: spec-07 NN models
 

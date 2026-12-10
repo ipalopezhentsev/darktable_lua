@@ -16,6 +16,10 @@ this checks the chain's own logic in seconds:
     a B&W mono crop model trained on an older vignette / film base stops the
     chain even though the crop stage itself looks fine
   - a kept LAST step: the final preset is a copy under chain_<tag>
+  - the INDEPENDENT orientation step (tuning.INDEPENDENT): most checks run the
+    core steps only (CORE); a chain stopping after the inversion still ends in
+    chain_<tag> (only independent stages follow), and a losing orientation step
+    keeps the base's model — or "not set" when the base has none
   - an error mid-way keeps the record of the steps already adopted
   - tag collisions get a b/c suffix; existing names are never overwritten
   - a config drives it (run_config): its step configs, plan = nothing run, and
@@ -45,7 +49,13 @@ import retrain_chain as rc  # noqa: E402
 
 FAILURES = []
 MODEL_FIELD = {"film_base": "FILM_BASE_NN_MODEL", "crop": "CROP_NN_MODEL",
-               "crop_bw": "CROP_NN_MODEL_BW", "inversion": "INVERSION_NN_MODEL"}
+               "crop_bw": "CROP_NN_MODEL_BW", "inversion": "INVERSION_NN_MODEL",
+               "orientation": "ORIENTATION_NN_MODEL"}
+# the steps that learn from the ones before them (vignette -> inversion); most
+# tests run these: a chain stopping after the inversion still ends in
+# chain_<tag> (the orientation stage after it is INDEPENDENT) — the orientation
+# step has test_orientation_step
+CORE = [st for st in rc.STEPS if st.stage not in tuning.INDEPENDENT]
 # the B&W crop step runs only with B&W crop ground truth: none by default here
 rc.bw_crop_gt_rolls = lambda rolls_dir=None: []
 # model.json of the models the presets name, by name: none records an upstream
@@ -63,11 +73,14 @@ def check(name, cond, detail=""):
 
 def make_schema(tmp):
     d = Path(tmp) / "presets"
-    s = TuningSchema(tuning.FIELDS, tuning.GROUPS, str(d), pipeline=tuning.PIPELINE)
+    s = TuningSchema(tuning.FIELDS, tuning.GROUPS, str(d), pipeline=tuning.PIPELINE,
+                     independent=tuning.INDEPENDENT)
     base = tuning.load("default")
     for st in s.PIPELINE:
         s.dump_stage(base, st, s.stage_path(st, "default"), {"stage": st})
-    s.dump_composite({st: "default" for st in s.PIPELINE}, s.preset_path("default"))
+    # like the shipped presets: the orientation stage left out ("not set")
+    s.dump_composite({st: "default" for st in s.PIPELINE if not s.may_omit(st)},
+                     s.preset_path("default"))
     return s
 
 
@@ -126,14 +139,16 @@ def run(s, tmp, base, tag, outcomes, steps=None, activate=False, configs=None,
         adopt_all=False):
     runner = FakeRunner(s, Path(tmp) / "calib", outcomes)
     lines = []
-    summary = rc.run_chain(base, tag, steps or rc.STEPS, configs=configs, schema=s,
+    summary = rc.run_chain(base, tag, steps or CORE, configs=configs, schema=s,
                            runner=runner, log=lines.append, activate=activate,
                            active_file=Path(tmp) / "active.txt", adopt_all=adopt_all)
     return summary, runner, lines
 
 
 def stages_of(s, preset):
-    return {st: v["ref"] for st, v in s.load_with_info(preset)[1]["stages"].items()}
+    """{stage: its stage preset} — a stage left out ("not set") is left out."""
+    return {st: v["ref"] for st, v in s.load_with_info(preset)[1]["stages"].items()
+            if not v.get("omitted")}
 
 
 def test_all_win(s, tmp):
@@ -149,7 +164,7 @@ def test_all_win(s, tmp):
           [c[1] for c in runner.calls] == ["default", "default", "chain_T1_2_film_base",
                                             "chain_T1_3_crop"], runner.calls)
     check("each step ran its default config (crop_bw skipped: no B&W GT)",
-          [c[3] for c in runner.calls] == [st.config for st in rc.STEPS
+          [c[3] for c in runner.calls] == [st.config for st in CORE
                                            if st.key != "crop_bw"])
     check("crop_bw skipped without B&W crop ground truth",
           any(r["step"] == "crop_bw" and str(r.get("action", "")).startswith("skipped")
@@ -231,7 +246,7 @@ def test_keep_unchanged_upstream(s, tmp):
 
 def test_kept_last_step(s, tmp):
     print("the last step kept (its stage + model record no upstream):")
-    steps = [st for st in rc.STEPS if st.key != "vignette"]
+    steps = [st for st in CORE if st.key != "vignette"]
     summary, _r, _l = run(s, tmp, "default", "T4",
                           {"film_base": True, "crop": True, "inversion": False},
                           steps=steps)
@@ -318,7 +333,12 @@ def test_names(s, tmp):
     check("taken tag gets a suffix", rc.free_tag(s, "T1", rc.STEPS) == "T1b",
           rc.free_tag(s, "T1", rc.STEPS))
     check("step names", rc.step_names("X", rc.STEPS[1]) == ("nn_base_X", "chain_X_2_film_base")
-          and rc.step_names("X", rc.STEPS[-1]) == ("nn_direct_X", "chain_X"))
+          and rc.step_names("X", CORE[-1]) == ("nn_direct_X", "chain_X_5_inversion")
+          and rc.step_names("X", rc.STEPS[-1]) == ("nn_orient_X", "chain_X"))
+    check("a chain ends in chain_<tag> after the inversion (only the independent "
+          "orientation comes after it), not after the crop",
+          rc.reaches_end("inversion", s) and rc.reaches_end("orientation", s)
+          and not rc.reaches_end("crop_bw", s))
     before = Path(s.stage_path("crop", "nn_crop_T1")).read_text()
     summary, _r, _l = run(s, tmp, "chain_T1", "T1", {"crop": True}, steps=[rc.STEPS[2]])
     check("existing stage preset never overwritten",
@@ -414,7 +434,7 @@ def test_manager():
               set(combos) == {"start_at", "stop_after", "activate", "adopt_all",
                               "vignette_config",
                               "film_base_config", "crop_config", "crop_bw_config",
-                              "inversion_config"}
+                              "inversion_config", "orientation_config"}
               and isinstance(ui.hyper_edits["tag"], QtWidgets.QLineEdit),
               sorted(ui.hyper_edits))
         offered = [combos["crop_config"].itemData(i)
@@ -570,6 +590,51 @@ def test_kept_model_upstream(s, tmp):
         FAKE_MODEL_META.pop(bw_model, None)
 
 
+def test_orientation_step(s, tmp):
+    print("the orientation step (INDEPENDENT of the steps before it):")
+    summary, runner, _l = run(s, tmp, "default", "TO",
+                              {"vignette_check": 0, "film_base": True, "crop": True,
+                               "inversion": True, "orientation": True},
+                              steps=rc.STEPS)
+    check("the whole chain: the orientation trains last, on the inversion's preset",
+          summary["status"] == "done"
+          and [c[:2] for c in runner.calls][-1] == ("orientation", "chain_TO_5_inversion"),
+          runner.calls)
+    cfg = s.load("chain_TO")
+    check("final chain_<tag> = every stage + the new orientation model, no warnings",
+          stages_of(s, "chain_TO")["orientation"] == "nn_orient_TO"
+          and cfg.ORIENTATION_NN_MODEL == "nn_orient_TO"
+          and stages_of(s, "chain_TO_5_inversion")["inversion"] == "nn_direct_TO"
+          and summary["warnings"] == [], stages_of(s, "chain_TO"))
+    # retrain the learning steps on chain_TO and stop after the inversion: the
+    # orientation model it carries stays, with no upstream warning
+    summary, runner, _l = run(s, tmp, "chain_TO", "TO2",
+                              {"vignette_check": 0, "film_base": True, "crop": True,
+                               "inversion": True})
+    check("a chain stopping after the inversion keeps the base's orientation "
+          "model, no warnings (it learned from the approved pictures, not from "
+          "these stages)",
+          summary["final"] == "chain_TO2"
+          and stages_of(s, "chain_TO2")["orientation"] == "nn_orient_TO"
+          and stages_of(s, "chain_TO2")["inversion"] == "nn_direct_TO2"
+          and summary["warnings"] == [], (stages_of(s, "chain_TO2"), summary["warnings"]))
+    summary, runner, _l = run(s, tmp, "chain_TO2", "TO3", {"orientation": False},
+                              steps=[rc.STEPS[-1]])
+    rec = summary["steps"][0]
+    check("a losing orientation retrain keeps the base's model (no upstream to "
+          "outgrow): nothing changed",
+          summary["status"] == "unchanged"
+          and rec["action"].startswith("NOT adopted — kept orientation 'nn_orient_TO'"),
+          (summary["status"], rec.get("action")))
+    summary, runner, _l = run(s, tmp, "default", "TO4", {"orientation": False},
+                              steps=[rc.STEPS[-1]])
+    check("... and on a preset without one it stays 'not set'",
+          summary["status"] == "unchanged"
+          and summary["steps"][0]["action"].startswith(
+              "NOT adopted — kept orientation 'not set'"),
+          summary["steps"][0].get("action"))
+
+
 def main():
     sys.stdout.reconfigure(errors="replace")
     with tempfile.TemporaryDirectory() as tmp:
@@ -584,6 +649,7 @@ def main():
         test_error_midway(s, tmp)
         test_names(s, tmp)
         test_config(s, tmp)
+        test_orientation_step(s, tmp)
         test_active_file(tmp)
     test_manager()
     print()

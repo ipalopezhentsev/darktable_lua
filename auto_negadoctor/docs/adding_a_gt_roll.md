@@ -8,7 +8,8 @@ Three things, and only the first is manual:
    where the calibrations read them.
 3. **Calibration manager → Configs → `retrain_chain` → Enqueue ▶**: vignette (only if needed) → NN
    film base → NN crop → direct NN inversion, each step trained on the previous
-   step's result, adopted when it wins. About an hour, unattended.
+   step's result, then the NN orientation (independent of the others), each
+   adopted when it wins. A few hours, unattended.
 
 Then switch darktable to the new preset: set the config's `activate` to yes, or
 edit `presets/active.txt`.
@@ -102,11 +103,12 @@ dialog asks for:
   didn't look at, e.g. the look on a crops-only evening.
 - **orientation (every frame upright)**: NOT ticked by default. Tick it only
   when every frame is shown upright: an untouched frame then counts as upright
-  as shown (darktable's orientation, or the export's).
+  as shown (darktable's orientation, or the model's suggestion, or the
+  export's).
 
   The ticks also decide which calibrations use the roll: film base → the film
-  base ones, crops → the crop ones, look → the inversion ones. Orientation is
-  recorded only (`check_gt_rolls.py` lists it). The vignette check uses every
+  base ones, crops → the crop ones, look → the inversion ones, orientation →
+  the orientation one (`orientation_nn`). The vignette check uses every
   roll. Every roll goes to `tests/fixtures/rolls/<roll>/`.
 
 It then:
@@ -180,7 +182,7 @@ a variant with **Save As…** like any config.
   darktable's active preset.
 - **tag**: empty means today's date, e.g. `02Dec2026`, with `b`, `c`, … when
   taken.
-- **start_at / stop_after**: the first and last step; all four by default.
+- **start_at / stop_after**: the first and last step; all of them by default.
 - **activate**: yes switches `presets/active.txt` to the final preset, when it
   is consistent.
 - **adopt_all**: yes adopts every retrained step even when its held-out verdict
@@ -188,7 +190,8 @@ a variant with **Save As…** like any config.
   lost, ADOPTED anyway"), and the inversion's B&W prior is the one fitted now,
   never the old model's. Use it to retrain from scratch. No (the default) adopts
   only the winners.
-- **vignette_config / film_base_config / crop_config / inversion_config**: which
+- **vignette_config / film_base_config / crop_config / crop_bw_config /
+  inversion_config / orientation_config**: which
   config each step runs. Each dropdown offers that kind's configs; **Open ▸**
   beside it loads the chosen config into the editor, asking first if you have
   unsaved edits. The chain sets each step's base preset itself.
@@ -210,6 +213,7 @@ uv run python auto_negadoctor/tests/run_calibration.py --config auto_negadoctor/
 | 3. crop | `crop_nn_cv_nn_base` | lower held-out total than the baseline **and** better on ¾ of the rolls | `nn_crop_<tag>` |
 | 4. B&W crop | `crop_nn_cv_nn_base_mono` — skipped when no roll is black & white with reviewed crops | judged on the B&W rolls: lower total than the baseline and better on ¾ of them | `nn_crop_bw_<tag>` (the B&W rolls' `CROP_NN_MODEL_BW`) |
 | 5. inversion | `inversion_nn_direct_cv_nn_base` (also fits the B&W look on the B&W rolls) | better than the baseline on ¾ of the rolls and no new clipping frames (the B&W look has its own ¾ verdict on the B&W rolls: when it loses, the new model gets the base model's B&W look, so B&W rolls keep theirs) | `nn_direct_<tag>` |
+| 6. orientation | `orientation_nn_cv` (every roll whose orientation was reviewed) — independent of the steps before: it learns from the approved pictures | fewer frames wrong held out than the baseline (a tie keeps the base model) | `nn_orient_<tag>` |
 
 The **baseline** of every step is what the base preset does now: its model where
 it names one, so a retrain must beat the adopted model. On a roll that model was
@@ -228,9 +232,10 @@ Every step:
 - when it wins, is adopted exactly like **Results → Adopt as stage preset…**: the
   stage preset plus its model folder, and a preset with that stage swapped in —
   `chain_<tag>_1_vignette`, `chain_<tag>_2_film_base`, `chain_<tag>_3_crop`,
-  `chain_<tag>_4_crop_bw`.
+  `chain_<tag>_4_crop_bw`, `chain_<tag>_5_inversion`.
 
-The result of step 5 is **`chain_<tag>`**.
+The result of step 6 is **`chain_<tag>`**. A chain you stop after the inversion
+still ends in `chain_<tag>`, with the base preset's orientation model.
 
 **When a step doesn't win**, the chain keeps the stage the base preset already
 has, but only if nothing upstream of it changed in this run. If something
@@ -289,6 +294,7 @@ truth): **about 4.5 hours** in all.
 | NN crop (colour: 7 folds × ~8.5 min) | ~75 min |
 | NN crop for B&W rolls (the mono model holds out every crop roll: 11 folds × ~13.5 min) | ~2 h 50 min |
 | direct NN inversion | ~15 min |
+| NN orientation (CPU) | ~1.5 min (+ ~10 min the first time a roll's frames go through the backbone) |
 
 Each new crop roll adds a fold to both crop steps, and every fold trains on more
 frames.

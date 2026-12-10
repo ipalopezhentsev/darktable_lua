@@ -880,17 +880,30 @@ def _load_gt_film_base(fixtures):
 # analysis export (orientation.py: a darktable flip code 0..7; the export is
 # always at the frame's base orientation). Ground truth only from a saved session
 # that declares "orientation" reviewed — the save dialog leaves it unticked, so a
-# roll counts only once you have checked every frame. No model uses it yet: it is
-# recorded so one can be trained later (with the 4 quarter turns of every upright
-# frame as samples).
+# roll counts only once you have checked every frame. The NN orientation model
+# (orientation_nn, specs/11) trains on it: the 4 quarter turns of every upright
+# frame are its samples.
+def _suggested_turn(session_dir, stem):
+    """The orientation model's suggestion stored with a session's frame
+    ({stem}_debug_nega.json `orientation_nn.turn`), or None."""
+    p = Path(session_dir) / f"{stem}_debug_nega.json"
+    try:
+        o = json.loads(p.read_text()).get("orientation_nn") or {}
+    except Exception:
+        return None
+    t = o.get("turn")
+    return int(t) if isinstance(t, int) and not o.get("error") else None
+
+
 def _load_gt_orientation(fixtures):
     """{stem: {"turn": code, "marked": bool, "session": name}} — the approved
     orientation of each frame, from the LAST saved session that reviewed it
     (untouched = approved). Per frame: the `shown` record's "orientation" (what
-    the screen showed), else the marking's `orientation.corrected`, else
-    darktable's own turn at that session (its orientation_state.txt), else 0 (as
-    exported — also what the window showed then). {} when no session reviewed
-    it."""
+    the screen showed), else what the window showed by the debug UI's rule —
+    the marking's `orientation.corrected`, else darktable's own turn at that
+    session (its orientation_state.txt) when it turns, else the orientation
+    model's suggestion stored with the frame, else 0 (as exported). {} when no
+    session reviewed it."""
     from common import orientation as ori
     found = {}
     for d, files in _by_session(fixtures):
@@ -912,12 +925,16 @@ def _load_gt_orientation(fixtures):
                 data = {}
             rec = shown_record(data) or {}
             corrected = (data.get("orientation") or {}).get("corrected")
+            dt_turn = (states.get(stem) or {}).get("auto", ori.NONE)
             if isinstance(rec.get("orientation"), int):
                 turn = rec["orientation"]
             elif isinstance(corrected, int):
                 turn = corrected
+            elif dt_turn != ori.NONE:
+                turn = dt_turn
             else:
-                turn = (states.get(stem) or {}).get("auto", ori.NONE)
+                sug = _suggested_turn(d, stem)
+                turn = ori.NONE if sug is None else sug
             out[stem] = {"turn": int(turn), "marked": isinstance(corrected, int),
                          "session": d.name}
         found = out          # the last reviewing session's verdict, every frame

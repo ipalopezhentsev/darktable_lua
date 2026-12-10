@@ -78,6 +78,16 @@ FIELDS = collections.OrderedDict([
         "2026-11-30.",
         kind="str", default="")),
 
+    # --- NN orientation (specs/11_nn_orientation.md) --------------------------
+    ("ORIENTATION_NN_MODEL", _F(
+        "NN orientation: the trained model that SUGGESTS each frame's upright "
+        "turn — a model folder name under presets/stages/orientation/ (or a model "
+        "/ calibration-session path). It looks at the inverted picture inside "
+        "the crop (calibration kind orientation_nn); the debug UI shows its "
+        "suggestion, under your marking and under a turn darktable already "
+        "shows. Not fittable. \"\" = no model: no suggestion (frames stay as "
+        "exported). Added 2026-12-10.", kind="str", default="")),
+
     # --- roll-wide vignette estimation ---------------------------------------
     # Lens + backlight vignetting darkens negative corners -> after inversion
     # corners come out brighter and skew level analysis. Physics: nothing ON
@@ -107,10 +117,10 @@ FIELDS = collections.OrderedDict([
 # the GROUPS layout above. The module-level names below are kept for back-compat.
 PRESETS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "presets")
 
-# Nested layout a preset JSON is written in: top level = the four calibration
-# KINDS in PIPELINE order (vignette -> film_base -> crop -> inversion: each
-# stage runs on the previous one's output, and is calibrated in that order),
-# each split into sub-stages. Purely cosmetic grouping — load() flattens it back
+# Nested layout a preset JSON is written in: top level = the five STAGES in
+# PIPELINE order (vignette -> film_base -> crop -> inversion: each stage runs on
+# the previous one's output, and is calibrated in that order; then orientation,
+# which runs last but is INDEPENDENT of them), each split into sub-stages. Purely cosmetic grouping — load() flattens it back
 # to the flat field set (and still accepts an old flat preset, or an older nested
 # one with film_base under inversion). BORDER_* live under vignette
 # (detect_dark_border's holder mask — their only use since the analytical crop
@@ -134,14 +144,22 @@ GROUPS = collections.OrderedDict([
     ("inversion", collections.OrderedDict([
         ("nn", ["INVERSION_NN_MODEL"]),
     ])),
+    # the upright turn of the inverted picture (2026-12-10). INDEPENDENT: it
+    # runs last, but learns from the pictures you APPROVED, whatever stages made
+    # them — a retrained film base / crop / inversion never makes it stale.
+    ("orientation", collections.OrderedDict([
+        ("nn", ["ORIENTATION_NN_MODEL"]),
+    ])),
 ])
 
 # Build the shared schema from this feature's FIELDS + GROUPS (validates that
 # GROUPS partitions FIELDS exactly) and expose its API at module level so existing
 # callers (`tuning.load`, `tuning.Tuning`, `tuning.dump`, …) are unchanged.
 # PIPELINE: each stage runs on the output of the ones before it, so a staged
-# preset warns when a stage sits on another upstream than it was calibrated on.
+# preset warns when a stage sits on another upstream than it was calibrated on
+# (except an INDEPENDENT stage, which has no upstream).
 PIPELINE = list(GROUPS)
+INDEPENDENT = ("orientation",)
 
 # The analytical film-base search + content crop were REMOVED on 2026-12-04, the
 # analytical inversion on 2026-12-05 (the NN stages replaced them): their
@@ -173,7 +191,7 @@ RETIRED = (
 )
 MOVED = {"BORDER_MAX_FRAC": "crop"}
 _schema = TuningSchema(FIELDS, GROUPS, PRESETS_DIR, pipeline=PIPELINE,
-                       retired=RETIRED, moved=MOVED)
+                       retired=RETIRED, moved=MOVED, independent=INDEPENDENT)
 Tuning = _schema.Tuning
 INT_FIELDS = _schema.INT_FIELDS
 TUPLE_FIELDS = _schema.TUPLE_FIELDS

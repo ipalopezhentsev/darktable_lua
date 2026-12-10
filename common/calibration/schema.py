@@ -28,6 +28,12 @@ _Field = collections.namedtuple("_Field", "kind doc default")
 _NO_DEFAULT = object()
 
 
+def ref_label(st):
+    """How to show a stage of a load_with_info / resolve info: its stage-preset
+    name, "not set" (left out of the preset: its defaults) or "inline"."""
+    return st.get("ref") or ("not set" if st.get("omitted") else "inline")
+
+
 def _F(doc, kind="float", default=_NO_DEFAULT):
     """A schema entry. `kind` drives load-time coercion so a JSON `2` stays an int
     and a JSON `[5, 30]` becomes the `(5.0, 30.0)` tuple the code expects.
@@ -76,12 +82,21 @@ class TuningSchema:
     in} for a constant that moved to another stage: an old stage preset of its
     former stage still holding it has it dropped (the value then comes from the
     new stage's preset).
+
+    INDEPENDENT STAGES. `independent` names pipeline stages that RUN after the
+    ones before them but don't LEARN from their output (e.g. a model trained on
+    pictures the user approved, whatever stages made them): `upstream_of` gives
+    them no upstream, so changing an earlier stage never flags them.
+
+    An independent stage whose fields ALL have defaults may be left out of a
+    preset (presets written before the stage existed, and ones that don't use
+    it): it loads with the defaults, marked `omitted` ("not set").
     """
 
     STAGES_SUBDIR = "stages"
 
     def __init__(self, fields, groups, presets_dir, type_name="Tuning", pipeline=None,
-                 retired=(), moved=None):
+                 retired=(), moved=None, independent=()):
         self.FIELDS = fields
         self.RETIRED = frozenset(retired)
         self.MOVED = dict(moved or {})
@@ -91,6 +106,9 @@ class TuningSchema:
         self.PRESETS_DIR = presets_dir
         self.PIPELINE = list(pipeline) if pipeline else []
         assert all(s in groups for s in self.PIPELINE), "pipeline names unknown stages"
+        self.INDEPENDENT = frozenset(independent)
+        assert all(s in groups for s in self.INDEPENDENT), \
+            "independent names unknown stages"
         self.STAGE_OF = {n: stage for stage, subs in groups.items()
                          for names in subs.values() for n in names}
         self.INT_FIELDS = frozenset(n for n, f in fields.items() if f.kind == "int")
@@ -179,7 +197,8 @@ class TuningSchema:
 
     def load_with_info(self, preset="default"):
         """(Tuning, info). info = {"path", "stages": {stage: {"ref": stage-preset
-        name or None (inline), "meta": the stage file's _meta or {}, "digest"}},
+        name or None (inline), "meta": the stage file's _meta or {}, "digest",
+        "omitted": True when the preset leaves the stage out (its defaults)}},
         "warnings": [str]} — a warning per stage calibrated on a DIFFERENT upstream
         (stage values) than this preset gives it."""
         path = self.preset_path(preset)
@@ -203,9 +222,14 @@ class TuningSchema:
             else:
                 self._flatten({k: v}, source, flat)
         cfg = self.from_mapping(flat, source=source)
+        # a stage the preset leaves out (no reference, none of its fields) = its
+        # defaults
         stages = {s: {"ref": (refs.get(s) or {}).get("ref"),
                       "meta": (refs.get(s) or {}).get("meta") or {},
-                      "digest": self.stage_digest(cfg, s)} for s in self.GROUPS}
+                      "digest": self.stage_digest(cfg, s),
+                      "omitted": s not in refs
+                      and not any(n in flat for n in self.stage_fields(s))}
+                  for s in self.GROUPS}
         return cfg, {"path": source, "stages": stages,
                      "warnings": self.upstream_warnings(stages)}
 
@@ -214,7 +238,10 @@ class TuningSchema:
         return [n for names in self.GROUPS[stage].values() for n in names]
 
     def upstream_of(self, stage):
-        """The stages a stage runs on (earlier in the pipeline); [] without one."""
+        """The stages a stage runs on (earlier in the pipeline) and learned from;
+        [] without one, and for an INDEPENDENT stage."""
+        if stage in self.INDEPENDENT:
+            return []
         return (self.PIPELINE[:self.PIPELINE.index(stage)]
                 if stage in self.PIPELINE else [])
 
@@ -276,8 +303,9 @@ class TuningSchema:
             for up, rec in ((st["meta"] or {}).get("upstream") or {}).items():
                 if up in stages and rec.get("digest") and \
                         rec["digest"] != stages[up]["digest"]:
-                    now = stages[up]["ref"] or "inline values"
-                    out.append(f"{s} '{st['ref'] or 'inline'}' was calibrated on "
+                    now = stages[up]["ref"] or (
+                        "not set" if stages[up].get("omitted") else "inline values")
+                    out.append(f"{s} '{ref_label(st)}' was calibrated on "
                                f"{up} '{rec.get('name') or '?'}', but here {up} is "
                                f"'{now}' (different values)")
         return out
@@ -285,7 +313,7 @@ class TuningSchema:
     def describe(self, preset):
         """One line per preset for tooltips: 'vignette: default · crop: x · …'."""
         _cfg, info = self.load_with_info(preset)
-        return " · ".join(f"{s}: {st['ref'] or 'inline'}"
+        return " · ".join(f"{s}: {ref_label(st)}"
                           for s, st in info["stages"].items())
 
     def dump_stage(self, cfg, stage, path, meta=None):
@@ -300,18 +328,29 @@ class TuningSchema:
             json.dump(body, fh, indent=2)
             fh.write("\n")
 
+    def _all_defaults(self, stage):
+        return all(self.FIELDS[n].default is not _NO_DEFAULT
+                   for n in self.stage_fields(stage))
+
+    def may_omit(self, stage):
+        """Whether a preset may leave `stage` out: an INDEPENDENT stage whose
+        fields all have defaults (nothing before it depends on it)."""
+        return stage in self.INDEPENDENT and self._all_defaults(stage)
+
     def dump_composite(self, stages, path, meta=None):
         """Write a preset whose stages are given as {stage: stage-preset NAME or
-        an inline {sub: {field: value}} / flat dict}. Every stage is required; the
+        an inline {sub: {field: value}} / flat dict}. Every stage is required,
+        except one `may_omit` allows (left out: it loads with its defaults); the
         result is validated by loading it back."""
-        missing = [s for s in self.GROUPS if s not in stages]
+        missing = [s for s in self.GROUPS if s not in stages and not self.may_omit(s)]
         if missing:
             raise ValueError(f"composite preset needs every stage; missing {missing}")
         body = collections.OrderedDict()
         if meta:
             body["_meta"] = meta
         for s in self.GROUPS:
-            body[s] = stages[s]
+            if s in stages:
+                body[s] = stages[s]
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(body, fh, indent=2)
             fh.write("\n")

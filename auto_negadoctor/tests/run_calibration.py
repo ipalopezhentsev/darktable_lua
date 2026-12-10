@@ -7,8 +7,8 @@ per-kind cosmetics, and the `--review` debug-UI hook — wired through a
 `runner.CalibrationAdapter`.
 
 One optimizer KIND + the NN trainers (film_base_nn, crop_nn,
-inversion_nn_direct) + the retrain_chain pipeline, each with its own metric and
-history index (INDEX_<kind>.md), listed in PIPELINE order:
+inversion_nn_direct, orientation_nn) + the retrain_chain pipeline, each with its
+own metric and history index (INDEX_<kind>.md), listed in PIPELINE order:
 
   vignette   per roll: did fit_vignette_profile produce a valid fit? + its residual.
 
@@ -87,6 +87,7 @@ import calibration_registry as reg    # noqa: E402
 import crop_nn                        # noqa: E402  (torch-free: the NN crop stage)
 import nn_direct                      # noqa: E402  (torch-free: the direct NN inversion)
 import film_base_nn                   # noqa: E402  (torch-free: the NN film base)
+import orientation_nn                 # noqa: E402  (torch-free: the NN orientation)
 import retrain_chain                  # noqa: E402  (the retrain_chain pipeline kind)
 from common.calibration import runner  # noqa: E402
 
@@ -128,6 +129,10 @@ METRIC_NAME = {
                            "render, picture vs picture over your crop; with "
                            "cross-validation every frame is scored by a model that "
                            "never saw its roll",
+    "orientation_nn": "frames whose suggested upright turn differs from your "
+                      "approved one, vs the base preset's own suggestions (its "
+                      "model; none = as exported); with cross-validation every "
+                      "frame is scored by a model that never saw its roll",
 }
 
 
@@ -149,7 +154,7 @@ def discover_image_rolls(roll_ids=None):
 # reviewed). None = no ground truth: the vignette needs only the TIFFs, so it
 # checks every roll.
 KIND_GT = {"vignette": None, "film_base_nn": "film_base", "crop_nn": "crop",
-           "inversion_nn_direct": "look"}
+           "inversion_nn_direct": "look", "orientation_nn": "orientation"}
 
 
 def kind_gt(kind):
@@ -282,7 +287,8 @@ def _worst_key(kind):
     return {"inversion_nn_direct": ("total", True),
             "crop_nn": ("cost", True),
             "vignette": ("residual", True),
-            "film_base_nn": ("error_d", True)}[kind]
+            "film_base_nn": ("error_d", True),
+            "orientation_nn": ("cost", True)}[kind]
 
 
 def _headline(kind, agg):
@@ -313,6 +319,12 @@ def _headline(kind, agg):
                 f"{runner._fmt(agg['median_error_d'])} D, max "
                 f"{runner._fmt(agg['base_max_error_d'])}->"
                 f"{runner._fmt(agg['max_error_d'])} D{v}")
+    if kind == "orientation_nn":
+        v = f" {agg['verdict']}" if agg.get("verdict") else ""
+        return (f"wrong {agg['base_errors']}->{agg['errors']}/{agg['n_frames']} "
+                f"frames ({agg['scored']}), misses flagged "
+                f"{agg['misses_flagged']}/{agg['errors']}, flagged "
+                f"{agg['flagged']}{v}")
     return (f"rejected {agg['rejected_rolls']} "
             f"resid {runner._fmt(agg['median_residual'])}")
 
@@ -390,6 +402,9 @@ def build_roll_review(session_dir, roll_id, review_dir, progress=None):
     if kind in NegaAdapter.retired_kinds:
         raise ValueError(f"a {kind} session can't be reviewed: the kind was "
                          f"retired — {NegaAdapter.retired_kinds[kind]}")
+    if kind in NOT_REVIEWABLE:
+        raise ValueError(f"a {kind} session can't be reviewed in the debug UI: "
+                         f"{NOT_REVIEWABLE[kind]}")
     fitted = results.get("fitted") or {}
     rolls = discover_kind_rolls(kind, [roll_id] if roll_id else config["rolls"])
     if not rolls:
@@ -477,6 +492,14 @@ def build_roll_review(session_dir, roll_id, review_dir, progress=None):
     return roll["id"]
 
 
+# kinds whose sessions --review can't show (it swaps the params / crop /
+# vignette the R key cycles; an orientation is none of those)
+NOT_REVIEWABLE = {
+    "orientation_nn": "its report lists every held-out miss; to see a model's "
+                      "suggestions, pick a preset whose orientation stage uses it "
+                      "in the debug UI (the auto turn)"}
+
+
 def review_session(session_dir, roll_id=None):
     """Open the debug UI on a finished session showing its FITTED result, with the R
     toggle flipping to the LIVE (current source-code) result. N toggles vignette.
@@ -491,6 +514,10 @@ def review_session(session_dir, roll_id=None):
         print(f"This {config['kind']} session can't be reviewed: the kind was "
               f"retired — {NegaAdapter.retired_kinds[config['kind']]}. Its "
               "report.md / results.json stay as history.")
+        return None
+    if config.get("kind") in NOT_REVIEWABLE:
+        print(f"This {config['kind']} session can't be reviewed in the debug UI: "
+              f"{NOT_REVIEWABLE[config['kind']]}")
         return None
     rolls = config.get("rolls") or []
     if not rolls:
@@ -567,19 +594,26 @@ class NegaAdapter(runner.CalibrationAdapter):
                 _train_nn_direct(rolls, config, session_dir, log),
                 # the NN film base (specs/10_nn_film_base.md)
                 "film_base_nn": lambda rolls, config, session_dir, log:
-                _train_film_base_nn(rolls, config, session_dir, log)}
+                _train_film_base_nn(rolls, config, session_dir, log),
+                # the NN orientation (specs/11_nn_orientation.md)
+                "orientation_nn": lambda rolls, config, session_dir, log:
+                _train_orientation_nn(rolls, config, session_dir, log)}
     trainer_methods = {"crop_nn": crop_nn.method_params(),
                        "inversion_nn_direct": nn_direct.method_params(),
-                       "film_base_nn": film_base_nn.method_params()}
+                       "film_base_nn": film_base_nn.method_params(),
+                       "orientation_nn": orientation_nn.method_params()}
     tolerance_fields = {"crop_nn": crop_nn.tolerance_fields(),
                         "inversion_nn_direct": nn_direct.tolerance_fields(),
-                        "film_base_nn": film_base_nn.tolerance_fields()}
+                        "film_base_nn": film_base_nn.tolerance_fields(),
+                        "orientation_nn": orientation_nn.tolerance_fields()}
     # crop_nn trains a model the CROP stage selects (CROP_NN_MODEL): its sessions
     # record base preset + upstream and write fitted_stage.json like a stage kind
     # (inversion_nn_direct likewise for the INVERSION stage: INVERSION_NN_MODEL)
     # (film_base_nn likewise for the FILM_BASE stage: FILM_BASE_NN_MODEL)
+    # (orientation_nn likewise for the ORIENTATION stage: ORIENTATION_NN_MODEL —
+    # an independent stage: no upstream recorded)
     trainer_stage = {"crop_nn": "crop", "inversion_nn_direct": "inversion",
-                     "film_base_nn": "film_base"}
+                     "film_base_nn": "film_base", "orientation_nn": "orientation"}
     # the analytical film-base search + content crop were deleted 2026-12-04, the
     # analytical inversion (and spec 07's NN that corrected it) 2026-12-05; their
     # old configs / sessions stay listed as history in the manager
@@ -600,7 +634,8 @@ class NegaAdapter(runner.CalibrationAdapter):
     docs = {retrain_chain.KIND: retrain_chain.calibration_docs(),
             "crop_nn": crop_nn.calibration_docs(),
             "inversion_nn_direct": nn_direct.calibration_docs(),
-            "film_base_nn": film_base_nn.calibration_docs()}
+            "film_base_nn": film_base_nn.calibration_docs(),
+            "orientation_nn": orientation_nn.calibration_docs()}
     # the manager's pipeline-stage headers (kinds() order = processing order)
     stage_notes = {
         retrain_chain.KIND: "the whole NN pipeline in order — vignette check → NN "
@@ -617,11 +652,16 @@ class NegaAdapter(runner.CalibrationAdapter):
                                "the negative + film base + crop, by a network "
                                "learned from your edits (an inversion stage preset "
                                "selects the model)",
+        "orientation_nn": "the upright turn the debug UI suggests for each frame, "
+                          "by a network learned from your approved orientations "
+                          "(an orientation stage preset selects the model; it "
+                          "doesn't depend on the stages before it)",
     }
 
     def kinds(self):
         # pipeline order, each trainer right after the stage it belongs to
-        order = ["vignette", "film_base_nn", "crop_nn", "inversion_nn_direct"]
+        order = ["vignette", "film_base_nn", "crop_nn", "inversion_nn_direct",
+                 "orientation_nn"]
         ks = super().kinds()
         return [k for k in order if k in ks] + [k for k in ks if k not in order]
 
@@ -681,7 +721,7 @@ class NegaAdapter(runner.CalibrationAdapter):
 
     def fittable(self, kind):
         if kind in ("crop_nn", "inversion_nn_direct", "film_base_nn",
-                    retrain_chain.KIND):
+                    "orientation_nn", retrain_chain.KIND):
             return {}            # a trained model / a pipeline: no constants to fit
         return reg.fittable(kind)
 
@@ -704,9 +744,16 @@ def _train_nn_direct(rolls, config, session_dir, log):
     return nn_direct_train.train(rolls, config, session_dir, log)
 
 
+def _train_orientation_nn(rolls, config, session_dir, log):
+    """The orientation_nn trainer (no torch: OpenCV's dnn + sklearn)."""
+    import orientation_nn_train
+    return orientation_nn_train.train(rolls, config, session_dir, log)
+
+
 _GT_MODEL_FIELDS = (("film base", "FILM_BASE_NN_MODEL"), ("crop", "CROP_NN_MODEL"),
                     ("crop B&W", "CROP_NN_MODEL_BW"),
-                    ("inversion", "INVERSION_NN_MODEL"))
+                    ("inversion", "INVERSION_NN_MODEL"),
+                    ("orientation", "ORIENTATION_NN_MODEL"))
 
 
 def _counted(counter):

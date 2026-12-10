@@ -1,0 +1,15 @@
+{
+  "kind": "orientation_nn",
+  "rolls": [],
+  "comment": "NN orientation (frozen MobileNet-v3-large features + logistic regression, C 0.1, prior weight from an inner leave-one-roll-out): leave-one-roll-out verdict vs the base preset's own suggestions (its orientation model; none = as exported) + the final model trained on all rolls whose orientation you reviewed.",
+  "fit": {
+    "method": "train",
+    "cross_validate": true,
+    "cv_final_fit": true,
+    "base_preset": "chain_10Dec2026_orient",
+    "C": 0.1,
+    "mirrors": 1,
+    "prior_alpha": 0.5,
+    "flag_below": 0.9
+  }
+}

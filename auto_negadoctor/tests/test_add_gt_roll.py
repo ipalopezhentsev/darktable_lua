@@ -440,9 +440,10 @@ def test_orientation_files(tmp):
                                               for i in (1, 2, 3)],
                                    "exif": {f"DSC_000{i}": {} for i in (1, 2, 3)}})
     text = buf.getvalue()
-    check("check_gt_rolls lists it: 3/3 frames, 3 turned, 1 marked by you; no model",
+    check("check_gt_rolls lists it: 3/3 frames, 3 turned, 1 marked by you; used "
+          "by orientation_nn",
           "orientation      : 3/3 frames, 3 turned (1 marked by you)" in text
-          and "orientation: no model yet" in text, text)
+          and "orientation_nn" in text and "no model yet" not in text, text)
     work = agr.open_working_copy(roll / "gt_b")
     try:
         check("the working copy carries the state file",
@@ -1486,6 +1487,80 @@ def test_debug_ui_orientation(tmp):
     shutil.rmtree(sess)
 
 
+def test_debug_ui_orientation_suggestion(tmp):
+    """The orientation model's suggestion (specs/11) is the frame's automatic
+    turn when darktable shows none: shown, overridable, flagged when unsure,
+    and — untouched — the approved turn of a saved session."""
+    print("debug UI: the orientation model's suggestion:")
+    from PySide6 import QtWidgets
+    import debug_ui
+    from common import orientation as ori
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])  # noqa: F841
+    rolls = Path(tmp) / "UR"
+    roll = rolls / "2604-05-2"
+    sess = roll / "gt_sugg"
+    shutil.copytree(roll / "gt_ui", sess)
+    stems = sorted(p.name[:-len("_debug_nega.json")] for p in sess.glob("*_debug_nega.json"))
+    # darktable turns only the third frame (clockwise)
+    _write_orientation_state(sess, [(stems[0], 1, 1), (stems[1], 1, 1),
+                                    (stems[2], 1, 4)])
+    sugg = {stems[0]: {"quarters": 3, "turn": ori.CCW, "p": [0.02, 0.0, 0.0, 0.98],
+                       "conf": 0.98, "flag": False, "model_ref": "m"},
+            stems[1]: {"quarters": 3, "turn": ori.CCW, "p": [0.45, 0.0, 0.0, 0.55],
+                       "conf": 0.55, "flag": True, "model_ref": "m"},
+            stems[2]: {"quarters": 3, "turn": ori.CCW, "p": [0.0, 0.0, 0.0, 1.0],
+                       "conf": 1.0, "flag": False, "model_ref": "m"}}
+    for s, o in sugg.items():
+        p = sess / f"{s}_debug_nega.json"
+        p.write_text(json.dumps(dict(json.loads(p.read_text()), orientation_nn=o)))
+    saved = (agr.ROLLS_DIR, rqt.ROLLS_DIR)
+    agr.ROLLS_DIR, rqt.ROLLS_DIR = rolls, rolls
+    o_i, o_c = QtWidgets.QMessageBox.information, QtWidgets.QMessageBox.critical
+    errors = []
+    QtWidgets.QMessageBox.information = staticmethod(lambda *a, **k: None)
+    QtWidgets.QMessageBox.critical = staticmethod(lambda *a, **k: errors.append(a[2]))
+    ui = debug_ui.NegadoctorDebugUI(str(sess))
+    new = roll / "gt_sugg_new"
+    try:
+        by = {im["stem"]: im for im in ui.images}
+        i0, i1, i2 = (by[s] for s in stems)
+        check("the suggestion is the automatic turn where darktable shows none; "
+              "darktable's own turn wins over it",
+              (ui._turn_of(i0), ui._turn_of(i1), ui._turn_of(i2))
+              == (ori.CCW, ori.CCW, ori.CW),
+              (ui._turn_of(i0), ui._turn_of(i1), ui._turn_of(i2)))
+        check("only the unsure suggestion is flagged (strip caption + mark)",
+              [ui._orientation_unsure(i) for i in (i0, i1, i2)] == [False, True, False]
+              and "⟳?" in ui.thumb_row_text(i1) and "⟳?" not in ui.thumb_row_text(i0)
+              and ui.thumb_row_mark(i1) == "#ffaa44")
+        ui.current_idx = ui.images.index(i0)
+        ui._next_orientation_to_check()
+        check("O jumps to it", ui.images[ui.current_idx] is i1, ui.current_idx)
+        ui._set_turn(i0, ori.CCW)
+        check("turning a frame to the suggestion is no marking",
+              ui.annotations[stems[0]].get("orientation") is None and not ui._gt_changed())
+        ui._set_turn(i1, ori.NONE)
+        check("rejecting it is your marking (as exported), and the flag goes",
+              ui.annotations[stems[1]].get("orientation") == ori.NONE
+              and not ui._orientation_unsure(i1) and ui._turn_of(i1) == ori.NONE)
+        ui._gt_new_session_dialog = lambda r, o, rev: (
+            new.name, ["crop", "film_base", "look", "orientation"])
+        ok = ui._save_as_new_gt_session()
+        got = rqt._load_gt_orientation(sorted(roll.rglob("*_annotations.json")))
+        check("Save as new: the untouched suggestion is approved, your rejection "
+              "kept, darktable's turn kept",
+              ok and not errors
+              and {s: (g["turn"], g["marked"]) for s, g in got.items()}
+              == {stems[0]: (ori.CCW, False), stems[1]: (ori.NONE, True),
+                  stems[2]: (ori.CW, False)}, (got, errors))
+    finally:
+        agr.ROLLS_DIR, rqt.ROLLS_DIR = saved
+        QtWidgets.QMessageBox.information, QtWidgets.QMessageBox.critical = o_i, o_c
+        ui.root.close()
+    shutil.rmtree(new, ignore_errors=True)
+    shutil.rmtree(sess)
+
+
 def main():
     sys.stdout.reconfigure(errors="replace")
     import debug_ui
@@ -1509,6 +1584,7 @@ def main():
         test_debug_ui_gone_model(tmp)       # …and again
         test_debug_ui_read_only(tmp)        # …and again
         test_debug_ui_orientation(tmp)      # …and again
+        test_debug_ui_orientation_suggestion(tmp)   # …and again
     print()
     if FAILURES:
         print(f"FAILED ({len(FAILURES)}): {', '.join(FAILURES)}")

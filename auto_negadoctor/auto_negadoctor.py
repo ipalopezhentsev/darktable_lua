@@ -212,6 +212,10 @@ _PROG_W_A = 1.0      # stage A: the NN film base's frame pixels on the cached de
 _PROG_W_CROP = 2.4   # stage B1a: the NN crop's edge profiles (+ the film base before)
 _PROG_W_B1 = 0.02    # stage B1b: Dmin + the B&W neutral fit
 _PROG_W_B2 = 0.06    # stage B2: the direct NN inversion
+# + B2's orientation suggestion when the preset names a model (measured
+# 2026-12-10, nn_orient_10Dec2026, 37 frames, 8 workers: +0.01 s/frame on B&W
+# roll 1905-1, +0.04 on colour roll 2406-07-1 — the MobileNet pass per frame)
+_PROG_W_ORIENT = 0.25
 _PROG_W_TOTAL = _PROG_W_VIG + _PROG_W_A + _PROG_W_CROP + _PROG_W_B1 + _PROG_W_B2
 _PROG_W_PREFIX = _PROG_W_VIG + _PROG_W_A   # standalone process_roll_prefix
 
@@ -1469,6 +1473,17 @@ def inversion_model_for(cfg, bw):
     return model, None
 
 
+def orientation_model_for(cfg):
+    """The NN orientation model the preset names (ORIENTATION_NN_MODEL), or None
+    when it names none (then no frame gets a suggestion). Raises when the named
+    model — or the backbone it was trained on — can't load."""
+    name = getattr(cfg, "ORIENTATION_NN_MODEL", "")
+    if not name:
+        return None
+    import orientation_nn as _on
+    return _on.get_model(name)
+
+
 def process_roll(image_paths, exif_by_stem, progress=None,
                  cfg=DEFAULT_TUNING, prep=None,
                  on_frame_done=None, bw_mode="auto",
@@ -1503,7 +1518,9 @@ def process_roll(image_paths, exif_by_stem, progress=None,
     progressive UI. `roll` is complete by then.
 
     cfg: the Tuning object (the preset: vignette constants + the NN models of the
-    film_base / crop / inversion stages). The calibration runner passes a
+    film_base / crop / inversion / orientation stages; with an orientation
+    model each frame also gets `orientation_nn`, the model's upright-turn
+    suggestion, in B2). The calibration runner passes a
     per-trial cfg so independent trials can run in parallel threads.
 
     prep: a precomputed `process_roll_prefix(...)` result. When given, stage 0
@@ -1521,7 +1538,9 @@ def process_roll(image_paths, exif_by_stem, progress=None,
     reuse = prep is not None
     # progress total = the weighted phases actually run (cost-weighted so the bar
     # is ~uniform in time); on reuse only the crop + B1 + B2 run.
-    total_w = (_PROG_W_CROP + _PROG_W_B1 + _PROG_W_B2) if reuse else _PROG_W_TOTAL
+    w_b2 = _PROG_W_B2 + (_PROG_W_ORIENT if cfg.ORIENTATION_NN_MODEL else 0.0)
+    total_w = ((_PROG_W_CROP + _PROG_W_B1) if reuse else
+               (_PROG_W_TOTAL - _PROG_W_B2)) + w_b2
     prog = _Progress(progress, total_w * n)
     if not reuse:
         prep = process_roll_prefix(image_paths, exif_by_stem, cfg=cfg, _prog=prog,
@@ -1563,7 +1582,7 @@ def process_roll(image_paths, exif_by_stem, progress=None,
                 if bn.get("error") else
                 "the preset's film_base stage names no film-base model "
                 "(FILM_BASE_NN_MODEL) and no film base was set by hand")
-    crop_model = direct = None
+    crop_model = direct = orient = None
     if fail is None:
         try:
             crop_model, why = crop_model_for(cfg, bw)
@@ -1573,6 +1592,8 @@ def process_roll(image_paths, exif_by_stem, progress=None,
                 direct, why = inversion_model_for(cfg, bw)
                 if direct is None:
                     fail = why
+                else:
+                    orient = orientation_model_for(cfg)
         except Exception as e:
             fail = f"NN model can't load: {e}"
     if fail is not None:
@@ -1722,6 +1743,16 @@ def process_roll(image_paths, exif_by_stem, progress=None,
             fr["error"] = f"direct NN inversion: {e}"
             return fr
         fr["params_hex"] = nm.encode_negadoctor_params(fr["params"])
+        if orient is not None:
+            # the model's upright-turn SUGGESTION for the frame (relative to the
+            # export); only a suggestion, so a failure here doesn't fail the frame
+            try:
+                o = orient.predict_frame(_get_loaded(fr)[1], fr["params"],
+                                         fr["border"])
+                o["model_ref"] = cfg.ORIENTATION_NN_MODEL
+            except Exception as e:
+                o = {"model_ref": cfg.ORIENTATION_NN_MODEL, "error": str(e)}
+            fr["orientation_nn"] = o
         return fr
 
     # roll is complete before B2 (it carries no B2 output) — stream each finalized
@@ -1729,7 +1760,7 @@ def process_roll(image_paths, exif_by_stem, progress=None,
     # too (so the bar tracks the frames that finalize + stream out here).
     stream = ((lambda fr: on_frame_done(fr, roll)) if on_frame_done else None)
     frames = _map_frames(stage_b2, frames, workers,
-                         on_done=lambda: prog.tick(_PROG_W_B2),
+                         on_done=lambda: prog.tick(w_b2),
                          on_result=stream)
 
     # release the per-frame decode cache (large float buffers, not serializable)
@@ -1861,6 +1892,10 @@ def frame_session_dict(fr, roll, wall_time_s=None):
     # sources (border above = the applied crop)
     if fr.get("crop_nn") is not None:
         data["crop_nn"] = fr["crop_nn"]
+    # NN orientation (specs/11): the model's upright-turn SUGGESTION, relative
+    # to the export — {quarters, turn, p, conf, flag, model_ref} or {error}
+    if fr.get("orientation_nn") is not None:
+        data["orientation_nn"] = fr["orientation_nn"]
     # calibration review payloads (live vs fitted), if the caller attached
     # them — the debug UI's R toggle swaps between them.
     if fr.get("review") is not None:
@@ -2150,6 +2185,16 @@ def main():
         except (OSError, ValueError, KeyError) as e:
             print(f"Error: the preset's inversion stage uses direct NN model "
                   f"{DEFAULT_TUNING.INVERSION_NN_MODEL!r}, which can't be loaded: {e}")
+            sys.exit(1)
+    if DEFAULT_TUNING.ORIENTATION_NN_MODEL:
+        # the orientation stage (specs/11) only suggests turns, but a preset
+        # naming a model that is gone / stale is still a broken preset
+        try:
+            om = orientation_model_for(DEFAULT_TUNING)
+            print(f"Orientation: NN model {om.name} ({om.path})")
+        except (OSError, ValueError, KeyError) as e:
+            print(f"Error: the preset's orientation stage uses NN orientation model "
+                  f"{DEFAULT_TUNING.ORIENTATION_NN_MODEL!r}, which can't be loaded: {e}")
             sys.exit(1)
     image_paths = [a for a in args if not a.startswith("--")]
     for p in image_paths:

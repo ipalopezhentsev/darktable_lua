@@ -524,14 +524,18 @@ def test_tuning_presets():
     nested = tuning.to_nested(dflt)
     leaves = [n for kind in nested.values() for sub in kind.values() for n in sub]
     check("to_nested partitions FIELDS exactly", sorted(leaves) == sorted(tuning.FIELDS))
-    pipeline = ["vignette", "film_base", "crop", "inversion"]
-    check("top level is the calibration kinds, in pipeline order",
+    # (+ the INDEPENDENT orientation stage last, 2026-12-10)
+    pipeline = ["vignette", "film_base", "crop", "inversion", "orientation"]
+    check("top level is the calibration stages, in pipeline order",
           list(nested) == pipeline, list(nested))
     check("every top-level group is a calibration kind or a trainer's stage",
           set(nested) <= set(rc.ADAPTER.kinds())
           | set(rc.ADAPTER.trainer_stage.values()), sorted(rc.ADAPTER.kinds()))
-    check("dump writes nested (kinds at top level)", list(json.load(
-        open(tuning.preset_path("default")))) == pipeline)
+    keys = list(json.load(open(tuning.preset_path("default"))))
+    check("dump writes nested (stages at top level, in order; an independent "
+          "stage may be left out)",
+          keys == [s for s in pipeline if s in keys]
+          and all(tuning._schema.may_omit(s) for s in pipeline if s not in keys), keys)
     # an OLD flat preset still loads (back-compat)
     with tempfile.TemporaryDirectory() as d:
         fp = os.path.join(d, "flat.json")

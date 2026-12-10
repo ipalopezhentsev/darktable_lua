@@ -39,7 +39,9 @@ The direct inversion's digest hashes the PICTURE it trains on (2026-12-09,
 stored settings they combine with, which change when a session moves onto
 another preset with the picture unchanged (the approved values become overrides).
 A record made with the older formula (no "2:") is compared with the same
-ground truth's digest by that formula (`.legacy` of the digest).
+ground truth's digest by that formula (`.legacy` of the digest). The
+orientation trainer's digest (2026-12-10) hashes each frame's approved turn +
+the approved picture it turns.
 
 Since 2026-12-10 a stale (or any) recorded number gives way to the base model's
 KEPT FOLD MODEL scored on today's ground truth (§) — see "KEPT FOLD MODELS"
@@ -127,9 +129,30 @@ def _picture_part(fixtures):
     return {"crops": rqt._load_gt_crops(fixtures), "picture": pic}
 
 
+def _orientation_part(fixtures):
+    """What the orientation trainer reads (orientation_nn_dataset): per frame
+    the approved turn + the approved picture it turns (the `shown` record's
+    params, crop and vignette)."""
+    import run_quality_tests as rqt
+    files = {(Path(f).parent.name, Path(f).name): Path(f) for f in fixtures}
+    out = {}
+    for stem, g in rqt._load_gt_orientation(fixtures).items():
+        f = files.get((g["session"], f"{stem}_annotations.json"))
+        try:
+            rec = rqt.shown_record(json.loads(f.read_text())) if f else None
+        except (OSError, ValueError):
+            rec = None
+        rec = rec or {}
+        out[stem] = {"turn": g["turn"],
+                     "picture": {k: rec.get(k) for k in ("params", "crop", "vignette")}}
+    return out
+
+
 def gt_digest(fixtures, key):
     """Digest of what trainer `key` reads from one roll's ground truth (its
     annotation files `fixtures`)."""
+    if key == "orientation_nn":
+        return _sha(_orientation_part(fixtures))
     import convert_legacy_gt as clg
     fp = clg.fingerprint(fixtures)
     v1 = _sha({k: fp.get(k) for k in GT_PARTS[key]})

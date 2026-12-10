@@ -40,6 +40,7 @@ from PySide6.QtCore import Qt
 
 from common.calibration import adopt
 from common.calibration.runner import Choice
+from common.calibration.schema import ref_label
 
 # The fit methods the runner understands + which per-method hyperparameters (stored
 # flat under `fit`) each exposes: (name, type, runner-default-for-the-tooltip). Grid's
@@ -1007,7 +1008,7 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         try:
             _cfg, info = self.schema.load_with_info(name)
             stages = info["stages"]
-            text = " · ".join(f"{s}: {st['ref'] or 'inline'}" for s, st in stages.items())
+            text = " · ".join(f"{s}: {ref_label(st)}" for s, st in stages.items())
             # the stage this run (re)fits: its own, or the one a trainer's model
             # belongs to (crop_nn -> crop)
             stage = kind if kind in stages else \
@@ -1019,8 +1020,12 @@ class CalibManagerUI(QtWidgets.QMainWindow):
             elif ups:
                 text += (f"\nThis run {'trains' if self._is_trainer(kind) else 're-fits'} "
                          f"{stage}; it sees "
-                         + ", ".join(f"{u} '{stages[u]['ref'] or 'inline'}'" for u in ups)
+                         + ", ".join(f"{u} '{ref_label(stages[u])}'" for u in ups)
                          + " from this preset.")
+            elif stage in getattr(self.schema, "INDEPENDENT", ()):
+                text += (f"\nThis run {'trains' if self._is_trainer(kind) else 're-fits'} "
+                         f"{stage}, which is independent of the stages before it: "
+                         "it learns from the approved pictures, whatever made them.")
             for w in info["warnings"]:
                 text += f"\n⚠ {w}"
         except Exception as ex:   # noqa: BLE001
@@ -2373,7 +2378,7 @@ class CalibManagerUI(QtWidgets.QMainWindow):
             if "error" in inf:
                 rows.append((f"preset|{n}", n, ["?"] * len(stages) + ["error"]))
                 continue
-            refs = [inf["stages"][s]["ref"] or "inline" for s in stages]
+            refs = [ref_label(inf["stages"][s]) for s in stages]
             rows.append((f"preset|{n}", n,
                          refs + [str(len(inf["warnings"])) if inf["warnings"] else ""]))
         self.preset_tree.set_rows(rows)
@@ -2390,8 +2395,11 @@ class CalibManagerUI(QtWidgets.QMainWindow):
                     "split from " + ", ".join(Path(p).stem for p in meta["migrated_from"])
                     if meta.get("migrated_from") else "")
                 ups = meta.get("upstream") or {}
+                indep = s in getattr(schema, "INDEPENDENT", ())
                 calibrated = (", ".join(f"{t}: {r.get('name')}" for t, r in ups.items())
-                              if ups else ("— (first stage)" if not schema.upstream_of(s)
+                              if ups else ("— (independent of the stages before)"
+                                           if indep and meta.get("session") else
+                                           "— (first stage)" if not schema.upstream_of(s)
                                            and meta.get("session") else "not recorded"))
                 srows.append((f"stage|{s}|{name}", name,
                               ((meta.get("adopted") or meta.get("created") or "")[:10],
@@ -2414,7 +2422,7 @@ class CalibManagerUI(QtWidgets.QMainWindow):
                 _cfg, info = schema.load_with_info(name)
                 lines = [f"preset {name}  ({info['path']})", ""]
                 for s, st in info["stages"].items():
-                    lines.append(f"  {s:12s} {st['ref'] or 'inline':28s} "
+                    lines.append(f"  {s:12s} {ref_label(st):28s} "
                                  f"values {st['digest']}")
                 lines.append("")
                 lines += ([f"⚠ {w}" for w in info["warnings"]]
@@ -2446,8 +2454,13 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         name_edit = QtWidgets.QLineEdit()
         form.addRow("name", name_edit)
         combos = {}
+        not_set = "(not set)"
+        may_omit = getattr(schema, "may_omit", lambda s: False)
         for s in stages:
             cb = QtWidgets.QComboBox()
+            if may_omit(s):
+                # an independent stage may be left out of the preset (no model)
+                cb.addItem(not_set)
             cb.addItems(schema.list_stage_presets(s))
             if start.get(s):
                 cb.setCurrentText(start[s])
@@ -2458,10 +2471,12 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         form.addRow(warn)
 
         def refs():
-            return {s: cb.currentText() for s, cb in combos.items()}
+            return {s: cb.currentText() for s, cb in combos.items()
+                    if cb.currentText() != not_set}
 
         def check(*_a):
-            if any(not v for v in refs().values()):
+            if any(not v for v in refs().values()) or \
+                    any(s not in refs() and not may_omit(s) for s in stages):
                 warn.setText("every stage needs a stage preset")
                 return
             try:

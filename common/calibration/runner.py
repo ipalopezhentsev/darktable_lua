@@ -1400,7 +1400,8 @@ def _base_and_upstream(adapter, config):
     except Exception as ex:   # noqa: BLE001 — provenance is best-effort
         print(f"note: could not describe base preset {have!r}: {ex}")
         return None
-    config["base_stages"] = {s: st["ref"] or "inline" for s, st in info["stages"].items()}
+    from common.calibration.schema import ref_label
+    config["base_stages"] = {s: ref_label(st) for s, st in info["stages"].items()}
     stage = _stage_of(adapter, kind)
     if stage is None:
         return None

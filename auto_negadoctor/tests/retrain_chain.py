@@ -18,6 +18,10 @@ The steps (docs/adding_a_gt_roll.md), each on the preset the step before produce
                  when no ground-truth roll is B&W with a reviewed crop)
   5. inversion — default config `inversion_nn_direct_cv_nn_base`  (direct NN
                  inversion; it also fits the B&W prior on the B&W rolls)
+  6. orientation — default config `orientation_nn_cv`             (NN orientation:
+                 the turn the debug UI suggests; an INDEPENDENT stage — it learns
+                 from the approved pictures, not from the steps before, so it is
+                 never stale and a chain may stop before it)
 Every step is an ordinary recorded session (tests/calibrations/<date>_<kind>_NN/)
 run in its own process — the base preset is applied when run_calibration.py
 starts. A step whose verdict wins (ADOPT; for the vignette: no roll rejected) is
@@ -31,7 +35,8 @@ must never run on a different upstream than it learned. With adopt_all
 (`--adopt-all`) every retrained step is adopted whatever its verdict (the
 verdict is still computed, reported and marked).
 
-When the last step is reached the result is written as preset `chain_<tag>`; with
+When the last step is reached (or one after which only independent stages come)
+the result is written as preset `chain_<tag>`; with
 activate it becomes darktable's (presets/active.txt) — only when it has no
 upstream warnings. The chain records its own session `<date>_retrain_chain_NN/`
 (config / results / report.md / chain.log) + a row in INDEX_retrain_chain.md.
@@ -64,6 +69,7 @@ for p in (str(ROOT), str(FEATURE)):
 import tuning  # noqa: E402
 from common.calibration import adopt  # noqa: E402
 from common.calibration import runner as calib_runner  # noqa: E402
+from common.calibration.schema import ref_label  # noqa: E402
 
 KIND = "retrain_chain"
 RUNNER = TESTS / "run_calibration.py"
@@ -83,12 +89,23 @@ STEPS = [
          "NN crop for B&W rolls (mono)"),
     Step("inversion", "inversion_nn_direct", "inversion_nn_direct_cv_nn_base",
          "inversion", "nn_direct", "direct NN inversion"),
+    Step("orientation", "orientation_nn", "orientation_nn_cv", "orientation",
+         "nn_orient", "NN orientation (independent of the steps before)"),
 ]
 # the model field each step trains: a step that loses keeps the base's model in
 # that field, which must have been trained on the upstream the base gives it
 STEP_MODEL_FIELD = {"film_base": "FILM_BASE_NN_MODEL", "crop": "CROP_NN_MODEL",
-                    "crop_bw": "CROP_NN_MODEL_BW", "inversion": "INVERSION_NN_MODEL"}
+                    "crop_bw": "CROP_NN_MODEL_BW", "inversion": "INVERSION_NN_MODEL",
+                    "orientation": "ORIENTATION_NN_MODEL"}
 STEP_KEYS = [s.key for s in STEPS]
+
+
+def reaches_end(last_key, schema=None):
+    """Does a chain whose last step is `last_key` produce the final chain_<tag>?
+    Yes when only INDEPENDENT stages (tuning.INDEPENDENT: they don't learn from
+    the stages before them) come after it — the base preset's ones stay valid."""
+    indep = getattr(schema or tuning._schema, "INDEPENDENT", frozenset())
+    return all(s.stage in indep for s in STEPS[STEP_KEYS.index(last_key) + 1:])
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
            "Nov", "Dec")
 
@@ -139,8 +156,8 @@ METHOD_DOCS = {
     "run": "Retrain the pipeline in pipeline order: vignette check (re-fit only "
            "when a roll is rejected) → NN film base → NN crop → the B&W rolls' "
            "mono crop (skipped without B&W crop ground truth) → direct NN "
-           "inversion (+ its B&W prior), each step on the preset the step before "
-           "produced. A step "
+           "inversion (+ its B&W prior) → NN orientation (independent of the "
+           "others), each step on the preset the step before produced. A step "
            "whose held-out verdict wins is adopted (stage preset + a preset with "
            "it swapped in); a losing step keeps its stage only while nothing "
            "upstream changed, else the chain stops. About an hour on 5 rolls.",
@@ -149,15 +166,17 @@ METHOD_DOCS = {
 }
 KNOB_DOCS = {
     "tag": "Name tag of everything the chain writes: stage presets nn_base_<tag> / "
-           "nn_crop_<tag> / nn_crop_bw_<tag> / nn_direct_<tag> (+ vignette_<tag> if "
-           "re-fitted), "
+           "nn_crop_<tag> / nn_crop_bw_<tag> / nn_direct_<tag> / nn_orient_<tag> (+ "
+           "vignette_<tag> if re-fitted), "
            "presets chain_<tag>_<n>_<step> and the final chain_<tag>. Empty = "
            "today's date (02Dec2026), with b / c / … when those names exist. "
            "Existing names are never overwritten.",
     "start_at": "First step. To resume a stopped chain: the stopped step, base "
                 "preset = the last preset it made, the same tag.",
     "stop_after": "Last step. Before 'inversion' no final chain_<tag> preset is "
-                  "written (the later stages would sit on a changed upstream).",
+                  "written (the later stages would sit on a changed upstream); "
+                  "stopping after 'inversion' still writes it, with the base "
+                  "preset's orientation (an independent stage).",
     "activate": "yes = write the final preset into presets/active.txt (darktable "
                 "uses it from its next run) — only when it has no upstream "
                 "warnings, i.e. every stage sits on what it was trained on.",
@@ -379,8 +398,10 @@ def _model_meta(field, ref):
     import crop_nn
     import film_base_nn
     import nn_direct
+    import orientation_nn
     mod = {"FILM_BASE_NN_MODEL": film_base_nn, "CROP_NN_MODEL": crop_nn,
-           "CROP_NN_MODEL_BW": crop_nn, "INVERSION_NN_MODEL": nn_direct}[field]
+           "CROP_NN_MODEL_BW": crop_nn, "INVERSION_NN_MODEL": nn_direct,
+           "ORIENTATION_NN_MODEL": orientation_nn}[field]
     try:
         return mod.model_meta(ref)
     except (OSError, ValueError, KeyError):
@@ -396,8 +417,8 @@ def model_upstream_ok(schema, base, step):
     records no `upstream_digests` (older direct models) is judged by its stage.
     No model in the field (e.g. no separate B&W crop model): nothing to check."""
     field = STEP_MODEL_FIELD.get(step.key)
-    if field is None:
-        return True, ""
+    if field is None or step.stage in getattr(schema, "INDEPENDENT", ()):
+        return True, ""          # an independent stage has no upstream
     cfg, info = schema.load_with_info(base)
     ref = getattr(cfg, field, "")
     if not ref:
@@ -447,7 +468,7 @@ def run_chain(base, tag, steps, configs=None, schema=None, runner=run_session,
     summary["last_preset"] = base
     if summary["status"] != "done":
         return summary
-    reached_end = steps[-1].key == STEPS[-1].key
+    reached_end = reaches_end(steps[-1].key, schema)
     if not changed:
         summary["status"] = "unchanged"
         return summary
@@ -533,11 +554,13 @@ def _run_steps(summary, state, tag, steps, configs, schema, runner, log, comment
             state["base"], state["changed"] = preset, True
             continue
         _cfg, info = schema.load_with_info(base)
-        ref = info["stages"][st.stage]["ref"] or "inline"
+        ref = ref_label(info["stages"][st.stage])
         m_ok, m_why = model_upstream_ok(schema, base, st)
         if adopt.stage_upstream_ok(info, st.stage) and m_ok:
-            rec["action"] = (f"NOT adopted — kept {st.stage} '{ref}' (it still sits on "
-                             f"the upstream it was trained on)"
+            why = ("independent of the steps before it"
+                   if st.stage in getattr(schema, "INDEPENDENT", ()) else
+                   "it still sits on the upstream it was trained on")
+            rec["action"] = (f"NOT adopted — kept {st.stage} '{ref}' ({why})"
                              + (f"; {m_why}" if m_why else ""))
             log(f"[chain] {rec['action']}")
             continue
@@ -687,7 +710,7 @@ def run_config(config, schema=None, step_runner=run_session, calib_dir=CALIB_DIR
     else:
         tag = free_tag(schema, date_tag(), steps)
 
-    stages = " · ".join(f"{s}: {st['ref'] or 'inline'}" for s, st in info["stages"].items())
+    stages = " · ".join(f"{s}: {ref_label(st)}" for s, st in info["stages"].items())
     print(f"Retrain chain {tag}: base preset {base!r} ({stages})")
     for w in info["warnings"]:
         print(f"  note: base preset warning: {w}")
@@ -695,7 +718,7 @@ def run_config(config, schema=None, step_runner=run_session, calib_dir=CALIB_DIR
         stage_name, preset = step_names(tag, st)
         print(f"  {STEP_KEYS.index(st.key) + 1}. {st.title:<45} config "
               f"{opts['configs'][st.key]}  -> stage {stage_name}, preset {preset}")
-    if steps[-1].key == STEP_KEYS[-1]:
+    if reaches_end(steps[-1].key, schema):
         print(f"  final preset: chain_{tag}"
               + ("  (then presets/active.txt, if no upstream warnings)"
                  if opts["activate"] else ""))

@@ -115,7 +115,10 @@ def composite_stages(schema, base, swaps):
     `swaps` {stage: stage-preset name} applied — the content of a new preset."""
     base_cfg, info = schema.load_with_info(base)
     nested = schema.to_nested(base_cfg)
-    stages = {s: st["ref"] or nested[s] for s, st in info["stages"].items()}
+    may_omit = getattr(schema, "may_omit", lambda s: False)
+    # a stage the base leaves out ("not set") stays out
+    stages = {s: st["ref"] or nested[s] for s, st in info["stages"].items()
+              if not (st.get("omitted") and may_omit(s))}
     stages.update(swaps)
     return stages
 

@@ -213,6 +213,12 @@
      measure (`CLIP_BUDGET` 0.3% still constrains the direct trainer and the
      debug UI's Brighter/Darker); per-frame gamma / black / exposure is largely
      taste the pixels can't predict.
+   - per frame **orientation suggestion = the NN orientation**
+     (`ORIENTATION_NN_MODEL`, 2026-12-10, see "NN orientation (spec 11)"): in
+     B2, after the params, the model suggests the frame's upright turn from its
+     small positive (`orientation_nn` in the session). Only a suggestion: the
+     debug UI shows it unless you or darktable turned the frame. No model
+     named = no suggestion.
    - emits `negadoctor_results.txt` with a ready 152-char hex params blob
      per frame (`OK|stem|params=<hex>`; `DETAIL|…` lines are for humans)
 5. Lua writes per frame: a **lens-module entry** (modversion 10) carrying
@@ -1114,7 +1120,8 @@ behavior (and self-test non-trivial checkers).
   orientation stamp (`xmp_flip`: a darktable turn drops only the marking, a
   changed base makes the sidecar stale and the reconstructed crop is mapped
   back into the export frame).
-- `tests/test_orientation.py` + `tests/test_lua_plugin.py` — see "Orientation".
+- `tests/test_orientation.py` + `tests/test_lua_plugin.py` — see "Orientation";
+  `tests/test_orientation_nn.py` — see "NN orientation (spec 11)".
 - `tests/test_nega_torch.py` — the differentiable render + loss of the NN mode
   (spec 07): torch == numpy render/colorout (f64 ~1e-15, f32 <2e-5), batched
   params, sorted-W1 == binned histogram EMD, NaN-free gradients at every kink,
@@ -1197,8 +1204,10 @@ Reworks tuning from lost stdout into **recorded, reproducible sessions** under
   sessions, each on the previous step's preset:
   1. a vignette check (`--method none`; re-fit only if a roll is rejected);
   2. `film_base_nn_cv`;
-  3. `crop_nn_cv_nn_base`;
-  4. `inversion_nn_direct_cv_nn_base`.
+  3. `crop_nn_cv_nn_base` (+ `crop_nn_cv_nn_base_mono` with B&W crop GT);
+  4. `inversion_nn_direct_cv_nn_base`;
+  5. `orientation_nn_cv` (since 2026-12-10; INDEPENDENT of the steps before —
+     a chain stopping after the inversion still ends in `chain_<tag>`).
 - **Adopting.** A winning step is adopted through the shared
   `common/calibration/adopt.py` (= the manager's Adopt) as `<prefix>_<tag>` +
   preset `chain_<tag>_<n>_<step>`; the final one is `chain_<tag>`.
@@ -1462,7 +1471,10 @@ film base is measured on vignette-corrected frames; the crop reads its edge
 profiles against the base (Dmin); inversion's pickers/wb/print tune run INSIDE
 the content crop on vignette-corrected data. Tune each stage only once the
 earlier ones are settled, and re-run the later ones whenever an earlier one is
-re-tuned. (Presets are written in this order too: `tuning.GROUPS`.)
+re-tuned. (Presets are written in this order too: `tuning.GROUPS`.) The 5th
+stage, **orientation** (2026-12-10), runs last but is INDEPENDENT: it learns
+from the approved pictures, so it never needs a re-run after the others (see
+"NN orientation (spec 11)").
 
 **Staged presets (2026-11-30, `common/calibration/schema.py`; user-facing doc
 `presets/README.md`).** Each top-level GROUPS entry is a STAGE (`tuning.PIPELINE`
@@ -1471,6 +1483,9 @@ re-tuned. (Presets are written in this order too: `tuning.GROUPS`.)
 to inline values; `tuning.load_with_info` resolves it and returns per-stage
 `ref` / value `digest` / `meta` + **upstream warnings** (a stage whose
 `_meta.upstream` digests differ from the upstream values it now sits on).
+An INDEPENDENT stage (`TuningSchema(independent=)`: orientation) has no
+upstream, and a preset may leave it out when its settings all have defaults
+(`may_omit`; shown as "not set", `schema.ref_label`).
 The 4 shipped presets were split into stage presets (values verified identical);
 (Spec 07's NN models kept an inline frozen copy, digested by VALUE so a layout
 change didn't flag the parent; deleted 2026-12-05.)
@@ -1513,8 +1528,10 @@ was deleted. **Since 2026-12-05 only `default` + `chain_05Dec2026` ship** (see
 "Slimmed to the newest models"); since 2026-12-06 `default` + `chain_05Dec2026b` (see "Retrain chain 05Dec2026b");
 since 2026-12-07 also `chain_06Dec2026` (active until 2026-12-09) + its step preset
 `chain_06Dec2026_4_crop_bw` (see "Retrain chain 06Dec2026"); since 2026-12-09
-also `chain_09Dec2026` (active) + its step presets `_2_film_base` / `_3_crop` /
-`_4_crop_bw` (see "Retrain chain 09Dec2026").
+also `chain_09Dec2026` (active until 2026-12-10) + its step presets `_2_film_base` / `_3_crop` /
+`_4_crop_bw` (see "Retrain chain 09Dec2026"); since 2026-12-10 also `chain_10Dec2026`
++ its step presets (see "Retrain chain 10Dec2026") and `chain_10Dec2026_orient`
+(active: + the orientation stage, see "NN orientation (spec 11)").
 
 One optimizer KIND — `vignette` — (+ the TRAINER kinds `film_base_nn` — see "NN
 film base (spec 10)" —, `crop_nn` — see "NN crop stage (spec 08)" — and
@@ -2002,7 +2019,8 @@ The user's goal: delete the analytical film base / crop / inversion. Done:
    value-less stubs, deleted later that day). `process_roll(inversion=False)` returns crop + Dmin
    (+ B&W neutral wb / stock) without params — the direct trainer's dataset
    path. `presets/default.json` = `chain_05Dec2026`'s stages (since 2026-12-06 `chain_05Dec2026b`'s,
-   since 2026-12-07 `chain_06Dec2026`'s, since 2026-12-09 `chain_09Dec2026`'s). A roll without a
+   since 2026-12-07 `chain_06Dec2026`'s, since 2026-12-09 `chain_09Dec2026`'s, since 2026-12-10
+   `chain_10Dec2026_orient`'s). A roll without a
    direct model (B&W: one with a `prior_bw`) FAILS. Production re-verified
    byte-identical vs the dataset caches the old code built that morning
    (colour 2511-12-1 + B&W 2209-3, 37/37 frames each: crop, Dmin, model inputs,
@@ -2089,7 +2107,7 @@ that was deleted (git history has it):
 - **Held-out baselines still resolve:** `heldout_baseline.training_sessions` finds
   each current model's session by weights (the mono model's by scanning:
   `2026-12-04_011649_crop_nn_08`).
-- **Retraining after GT edits** = `retrain_chain` with base `chain_10Dec2026` since 2026-12-10 (2026-12-09 `chain_09Dec2026`, 2026-12-07 `chain_06Dec2026`, 2026-12-06 `chain_05Dec2026b`, before `chain_05Dec2026`)
+- **Retraining after GT edits** = `retrain_chain` with base `chain_10Dec2026_orient` since 2026-12-10 (before it `chain_10Dec2026`, 2026-12-09 `chain_09Dec2026`, 2026-12-07 `chain_06Dec2026`, 2026-12-06 `chain_05Dec2026b`, before `chain_05Dec2026`)
   (plan verified: tag `05Dec2026b` today, next free date tag later). Trainers
   train from scratch on all GT rolls and must beat the current model's recorded
   held-out scores (‡ / live where the roll's GT changed). **Known stop:** the
@@ -2354,7 +2372,8 @@ nn_direct_10Dec2026, own fresh `prior_bw`). Verified: colour 2410-1 39/39, B&W
 2209-3 37/37, no upstream warnings. **Activated 2026-12-10** (user: yes):
 `presets/active.txt` + `default.json` + the configs' base preset
 (`inversion_nn_direct_bw_prior`'s `model`: `nn_direct_10Dec2026`).
-`chain_09Dec2026` and older stay.
+`chain_09Dec2026` and older stay. (Later that day `chain_10Dec2026_orient` = this +
+the orientation model took its place, see "NN orientation (spec 11)".)
 - **vignette** kept (`vignette_12`, 0 rolls rejected).
 - **film base** (`film_base_nn_09`, lost: median 0.0037 → 0.0042 D, max 0.0244
   tie, wrong rolls 1 → 1, 2510-11-1 again): a tie — per roll identical except
@@ -2427,10 +2446,10 @@ from its own pictures), and the new final model would be in-sample too. So:
 
 The user: "Would it help in future if during GT editing I would also mark
 correct orientation? Then in future we can teach a model for it" — yes; both the
-marking and applying it to darktable were built. No model yet: the ground truth
-is recorded so one can be trained later. Each upright frame is then FOUR samples
-(turned 0 / 90 / 180 / 270° it has four known answers), and any upright photo
-(finished rolls) can teach it too.
+marking and applying it to darktable were built. Each upright frame is FOUR
+samples (turned 0 / 90 / 180 / 270° it has four known answers). The model came
+on 2026-12-10: see "NN orientation (spec 11)". Its suggestion is the frame's
+automatic turn when darktable shows none.
 - **darktable's flip module:** one int32 code, bits FLIP_Y 1 / FLIP_X 2 /
   SWAP_XY 4; -1 = autodetect (the raw's EXIF). 5 = 90° clockwise, 6 = counter-
   clockwise, 3 = 180°. The user's scans carry the preset's FLIP_Y (code 1).
@@ -2447,13 +2466,16 @@ is recorded so one can be trained later. Each upright frame is then FOUR samples
   export (fresh or reused) Lua writes `orientation_state.txt`
   (`stem|base=<code>|now=<code>`).
 - **A turn is relative to the export.** darktable's own = `relative(base, now)`
-  (the "auto" turn); yours is `ann["orientation"]` (None = darktable's; a turn
-  equal to it is normalized to None), saved as `"orientation": {"auto",
+  (the "auto" turn); yours is `ann["orientation"]` (None = the automatic turn —
+  darktable's, else the model's suggestion; a turn equal to it is normalized
+  to None), saved as `"orientation": {"auto",
   "corrected"}`; the `shown` record carries the effective turn.
 - **Debug UI:** Adjust → Orientation (Turn 90° clockwise Ctrl+], counter-
-  clockwise Ctrl+[, 180°, Back to darktable's); the status strip says "TURNED: …
-  (yours; darktable's: …)" (+ "not applied to darktable: no orientation info"
-  when the base is unknown); thumbnails turn; header "turned✓". The turn is
+  clockwise Ctrl+[, 180°, Back to the automatic orientation); the status strip
+  says "TURNED: … (yours; darktable's / suggested: …)" (+ "not applied to
+  darktable: no orientation info" when the base is unknown); thumbnails turn;
+  header "turned✓". The automatic turn (`_auto_turn`) = darktable's when it
+  turns, else the orientation model's suggestion, else none. The turn is
   DRAW-TIME only: arrays, rects and annotations stay in the export frame. The
   base UI's view hooks (`view_size` / `view_image` / `present_thumb` /
   `refresh_thumb_views`, identity by default — retouch is unaffected) turn the
@@ -2479,8 +2501,9 @@ is recorded so one can be trained later. Each upright frame is then FOUR samples
   folders keep `orientation_state.txt` (save, working copy, Save as new).
   `rqt._load_gt_orientation` → {stem: turn, marked, session} from the last
   session that reviewed it: the `shown` record > the marking > darktable's turn
-  at that session > 0. `check_gt_rolls` lists it ("no model yet"); no
-  calibration kind reads it yet.
+  at that session > the orientation model's suggestion stored with the frame
+  (since 2026-12-10) > 0. `check_gt_rolls` lists it; the calibration kind
+  `orientation_nn` reads it (see "NN orientation (spec 11)").
 - **Limits:** an autodetect base with unreadable EXIF can't express a turn (the
   UI says so); a darkroom turn without our entries changes the base, which makes
   the sidecar stale (handled); a GT roll's TIFFs re-exported in another
@@ -2498,11 +2521,92 @@ is recorded so one can be trained later. Each upright frame is then FOUR samples
   `orientation`, `test_add_gt_roll` (`test_orientation_files`,
   `test_debug_ui_orientation`).
 
+### NN orientation (spec 11, 2026-12-10) — `orientation_nn.py`
+
+The user: "Let's try building NN model via pytorch for predicting the correct
+orientation?" Then, after the experiment: an ImageNet backbone is fine under
+"from scratch"; its file lives in the repo; "model suggests on opening the ui,
+then I have ability to override. applied are what I see on screen"; flag unsure
+frames; the rolls were pre-rotated / mirrored at scanning, so only subject
+matter decides (a prior against 180° is fine). Full record:
+`specs/11_nn_orientation.md`; manager guide `docs/calibration_orientation_nn.md`.
+- **Model:** frozen MobileNet-v3-large (ImageNet), run by **cv2.dnn** from
+  `presets/backbones/mobilenet_v3_large_imagenet1k_v2.onnx` (11.9 MB, made once
+  by `tests/export_orientation_backbone.py`, which never overwrites; every model
+  records the file's SHA-256 and refuses another), 2×2-pooled features (3840) →
+  StandardScaler + logistic regression (sklearn to train, numpy to run). The
+  export's four turns vote, then a prior over the turns (training counts, weight
+  by an inner leave-one-roll-out). conf < `flag_below` 0.9 → flagged. No torch at
+  run time; torch only for the experiment scripts + the backbone export.
+- **Picture:** the frame's positive inside its crop, rendered small
+  (`render_small`, long side 384, in linear light → resolution-independent);
+  training uses the APPROVED picture (`shown` record: params, crop, vignette —
+  `tests/orientation_nn_dataset.py`, cache `tests/nn_cache/orientation/`).
+- **Stage `orientation`** (5th, last; `ORIENTATION_NN_MODEL`, "" = none) is
+  **INDEPENDENT** (`tuning.INDEPENDENT` → `TuningSchema(independent=)`): no
+  upstream, so retraining film base / crop / inversion never flags it. A preset
+  may leave it out (`schema.may_omit`: an independent stage whose settings all
+  have defaults): every preset before it loads with no model, `resolve` marks the
+  stage `omitted`, `schema.ref_label` shows "not set" (manager, debug-UI
+  tooltips, reports), `adopt.composite_stages` keeps it out, the manager's New
+  preset offers "(not set)".
+- **process_roll:** with a model, stage B2 adds `orientation_nn` = {quarters,
+  turn, p, conf, flag, model_ref} per frame (into the session JSON); a failed
+  suggestion is {error} (the frame still succeeds); a named model that can't
+  load fails the roll, and `main()` stops on it first.
+- **Debug UI:** your marking > darktable's turn > the suggestion > none
+  (`_auto_turn`); apply writes the screen. Unsure: orange thumbnail frame +
+  "⟳? turn", status "CHECK ORIENTATION: model suggests X, unsure (NN%)", **O** =
+  next one (Navigate menu). A GT session's approved turns survive a preset
+  switch (`_gt_materialize` keeps them as your marking where the new suggestion
+  differs).
+- **Calibration kind `orientation_nn`** (trainer of the stage, manager number 5;
+  `tests/orientation_nn_train.py`; configs `orientation_nn_cv`,
+  `orientation_nn_evaluate`): train (+ cross-validate, fold models kept; + cv
+  final fit), evaluate, refold (CLI). Verdict: ADOPT when strictly FEWER frames
+  are wrong than the base preset's own model (none: every frame as exported;
+  § / † / ‡ held-out baselines as the other trainers — the orientation GT digest
+  hashes each frame's approved turn + picture). ~75 s on CPU for 12 rolls.
+- **Retrain chain:** 6th step `orientation` (`orientation_config`, prefix
+  `nn_orient`). The final name `chain_<tag>` moved to it (the inversion's step
+  preset is `chain_<tag>_5_inversion`); a chain whose last step is the inversion
+  still writes `chain_<tag>` (`reaches_end`: only independent stages follow),
+  keeping the base's orientation model. A losing orientation step keeps the
+  base's model.
+- **Result** (session `2026-12-10_135750_orientation_nn_01`, base
+  chain_10Dec2026, leave-one-roll-out on 12 rolls / 448 frames / 37 turned):
+  **5 wrong** (never turning: 37), 1 newly wrong (2511-12-1 DSC_0028), 4 of 5
+  misses flagged, 24 frames flagged. Misses: 1905-1 Dslr0099 / 0108 / 0109,
+  2306-07-1 DSC_0018 (portraits), 2511-12-1 DSC_0028. Adopted as
+  `presets/stages/orientation/nn_orient_10Dec2026` → preset
+  **`chain_10Dec2026_orient`** (= chain_10Dec2026 + that stage). **Activated
+  2026-12-10**: `presets/active.txt`, `default.json` and the 12 configs' base
+  preset (revert: `chain_10Dec2026` in `active.txt`). Production check (rolls
+  2406-07-1 + 1905-1, in-sample): every suggestion = the approved turn, params
+  byte-identical with and without the model, +0.01–0.04 s a frame
+  (`_PROG_W_ORIENT` 0.25 joins B2's progress weight when a model is named).
+- **Experiment** (`tests/orientation_nn_experiment.py`,
+  `orientation_nn_finetune.py`, both torch): never turn 37; small CNN from
+  scratch 27; EfficientNet-B0 / RegNet / ResNet18 frozen 7–15; ConvNeXt-tiny or
+  MobileNet-v3-large frozen 5; ConvNeXt fine-tuned 6. Pretrained features are
+  necessary; the misses are the same portraits everywhere (the limit is the 37
+  portrait examples). MobileNet over ConvNeXt: 11.9 vs 111 MB, 16 vs ~200 ms per
+  view.
+- **Limits:** a roll scanned upside down gets no 180° suggestion until such
+  rolls are in the GT (the prior); portraits are the weak spot.
+- **Tests:** `tests/test_orientation_nn.py`, `test_retrain_chain`
+  (`test_orientation_step`), `test_staged_presets` / `test_calibration_runner`
+  (a preset may leave the independent stage out),
+  `test_add_gt_roll.test_debug_ui_orientation_suggestion` (the suggestion as
+  the auto turn, darktable's turn winning, the unsure flag + O, turning to it
+  = no marking, rejecting it = a marking, Save as new approving it).
+
 ## Known Bugs / TODOs
 
-- [ ] Orientation model: learn the upright turn from the `orientation` ground
-      truth (4 samples per upright frame; see "Orientation") once enough rolls
-      are marked.
+- [x] Orientation model — DONE 2026-12-10: see "NN orientation (spec 11)"
+      (frozen MobileNet-v3-large via cv2.dnn + a logistic head; held out 5 wrong
+      of 448 vs 37 never turning; `nn_orient_10Dec2026`). The experiment's record
+      is in `specs/11_nn_orientation.md`.
 
 - [x] TIFF fixtures repo weight — RESOLVED by decommitting:
       `fixtures/rolls/**/*.tif` is `.gitignore`d (was ~284MB at 1000px, ~1.2GB

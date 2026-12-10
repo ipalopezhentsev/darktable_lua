@@ -4,7 +4,7 @@
   "comment": "Score an adopted NN crop model (set 'model') on the selected rolls - e.g. a NEW roll it never saw. Empty model = the base preset's own crop alone.",
   "fit": {
     "method": "evaluate",
-    "base_preset": "chain_10Dec2026",
+    "base_preset": "chain_10Dec2026_orient",
     "model": "",
     "tolerances": {
       "containment_weight": 5.0

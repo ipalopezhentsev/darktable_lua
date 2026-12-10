@@ -119,8 +119,12 @@ def test_real_presets_are_staged():
     print("the shipped presets resolve through stage files:")
     for p in sorted(Path(tuning.PRESETS_DIR).glob("*.json")):
         cfg, info = tuning.load_with_info(p.stem)
-        check(f"{p.stem}: every stage is a reference",
-              all(st["ref"] for st in info["stages"].values()),
+        # an INDEPENDENT stage whose settings all have defaults may be left out
+        # ("not set": the orientation stage before its first model, 2026-12-10)
+        check(f"{p.stem}: every stage is a reference (or an independent one "
+              "left out)",
+              all(st["ref"] or (st.get("omitted") and tuning._schema.may_omit(s))
+                  for s, st in info["stages"].items()),
               tuning.describe(p.stem))
         check(f"{p.stem}: every NN stage names a model (nothing analytical is "
               "left to fall back on)",

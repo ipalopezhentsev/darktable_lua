@@ -13,9 +13,9 @@ roll_gt_kinds) and so which calibrations use it, and per kind:
             annotations — the settings the edits were made on / shown);
   * film base — your override, else the base the look session was tuned on (or
             a saved session approving the base shown): film_base / film_base_nn;
-  * orientation — the turn that shows each frame upright (your marking, else
-            darktable's at that session): recorded for a future model, no
-            calibration reads it yet.
+  * orientation — the turn that shows each frame upright (what the screen
+            showed: your marking, else darktable's turn at that session, else
+            the orientation model's suggestion): orientation_nn.
 The vignette check uses every roll (it needs no ground truth).
 "Approved as shown" = an untouched frame in a session saved with
 gt_session.json (Ground truth -> "Save as ground-truth roll…") that declares
@@ -35,7 +35,7 @@ import run_quality_tests as rqt  # noqa: E402
 # the calibration kinds that read each kind of ground truth (the analytical
 # film_base / crop / inversion kinds and spec 07's inversion_nn are retired)
 USED_BY = {"film_base": "film_base_nn", "crop": "crop_nn",
-           "look": "inversion_nn_direct", "orientation": None}
+           "look": "inversion_nn_direct", "orientation": "orientation_nn"}
 # the order the summary lists the kinds in
 GT_ORDER = ("film_base", "crop", "look", "orientation")
 
@@ -115,8 +115,7 @@ def check_roll(roll):
     print(f"  sessions         : {', '.join(sessions) or '(none)'}")
     print(f"  ground truth for : {', '.join(order) or 'nothing (vignette check only)'}")
     print(f"  used by          : vignette"
-          + "".join(f", {USED_BY[k]}" for k in order if USED_BY[k])
-          + (" (orientation: no model yet)" if "orientation" in order else ""))
+          + "".join(f", {USED_BY[k]}" for k in order if USED_BY[k]))
     if "crop" in kinds:
         n_ok = len(stems & {s for s, v in crop_detail.items() if v["source"] == "approved"})
         print(f"  crop ground truth: {len(stems & set(crops))}/{len(stems)} frames"
