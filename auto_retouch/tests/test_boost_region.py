@@ -210,6 +210,11 @@ def test_reject_param_mapping():
         src = _f.read()
     reasons = set(re.findall(r'log_reject\([^,]+,[^,]+,[^,]+,[^,]+,\s*"([^"]+)"', src))
     reasons |= {"too_small", "too_large", "isolation"}   # counter-only rejects
+    # ... and by the NN dust model (dust_nn.decide's reject dicts)
+    with open(os.path.join(FEATURE, "dust_nn.py"), encoding="utf-8") as _f:
+        nn_reasons = set(re.findall(r'"reason":\s*"([^"]+)"', _f.read()))
+    _ok(nn_reasons == {"nn"}, f"dust_nn's reject reasons found ({sorted(nn_reasons)})")
+    reasons |= nn_reasons
     for reason in sorted(reasons):
         _ok(ui._reject_params_for(reason, "x") != "" or reason == "",
             f"reason {reason!r} from detect_dust has a param mapping")
@@ -246,6 +251,74 @@ def test_boost_tool_toggle():
         "⊕ switches auto->manual while staying armed")
 
 
+def test_remove_boosted():
+    """Del removes detections a boost added (2026-12-11, user: "I cannot delete
+    things found by auto boosting"), re-indexing every marking that indexes the
+    detections; a plain detection is not removed (marked FP instead)."""
+    import types
+    ui = _bare_ui()
+    plain0 = {"cx": 10.0, "cy": 10.0, "brush_radius_px": 5.0}
+    plain2 = {"cx": 30.0, "cy": 30.0, "brush_radius_px": 5.0}
+    ui.images = [{"stem": "x", "width": 1000, "height": 1000, "detected": [
+        plain0, {"cx": 20.0, "cy": 20.0, "brush_radius_px": 5.0, "boosted": True},
+        plain2, {"kind": "stroke", "path": [[40, 40], [60, 60]], "cx": 40.0,
+                 "cy": 40.0, "brush_radius_px": 4.0, "boosted": True}]}]
+    ui.current_idx = 0
+    ann = ui.new_annotation_state(ui.images[0])
+    ann.update({"false_positives": {0, 2}, "radius_overrides": {2: 9.0, 3: 7.0},
+                "source_overrides": {2: (1.0, 2.0)},
+                "path_overrides": {3: [[40, 40], [61, 61]]},
+                "spot_notes": {1: "n1", 2: "n2"},
+                "source_mismatches": [{"spot_idx": 2}],
+                "radius_mismatches": [{"spot_idx": 3}],
+                "missed_dust": [{"cx": 500.0, "cy": 500.0}]})
+    ui.annotations = {"x": ann}
+    ui._auto_source = {"x": {2, 3}}
+    written, info = [], []
+    ui._frame_spots_changed = lambda img: written.append(len(img["detected"]))
+    ui._auto_save = lambda stem: None
+    ui._redraw_markers = lambda: None
+    ui._update_count_label = lambda: None
+    ui._populate_items_list = lambda: None
+    ui._set_info_text = lambda t: info.append(t)
+    enabled = []
+    ui.remove_missed_btn = types.SimpleNamespace(setEnabled=enabled.append)
+    ui.selected_missed, ui.selected_missed_stroke = set(), None
+    ui.selected_keypoint, ui.selected_source = None, None
+
+    ui.selected_detected = {0}
+    _ok(not ui._removable_selected(), "a plain detection: nothing removable")
+    ui._remove_missed()
+    _ok(len(ui.images[0]["detected"]) == 4 and "false positive (M)" in info[-1],
+        "Del on a plain detection removes nothing, says to mark it FP")
+
+    ui.selected_detected = {1, 3}
+    ui.selected_keypoint = (3, 0)
+    _ok(ui._removable_selected(), "boosted detections: removable")
+    ui._remove_missed()
+    a = ui.annotations["x"]
+    _ok(ui.images[0]["detected"] == [plain0, plain2], "both boosted spots removed")
+    _ok(a["false_positives"] == {0, 1} and a["radius_overrides"] == {1: 9.0}
+        and a["source_overrides"] == {1: (1.0, 2.0)} and a["path_overrides"] == {}
+        and a["spot_notes"] == {1: "n2"},
+        "the marking follows the shifted indices (FP / overrides / notes)")
+    _ok(a["source_mismatches"] == [{"spot_idx": 1}] and a["radius_mismatches"] == []
+        and ui._auto_source["x"] == {1}, "… and the mismatch lists + auto sources")
+    _ok(written == [2], "the detections are written (the marking indexes them)")
+    _ok(ui.selected_detected == set() and ui.selected_keypoint is None
+        and "2 boosted spot(s)" in info[-1], "selection cleared, said")
+    _ok(len(a["missed_dust"]) == 1, "hand-added dust untouched")
+
+    # a mixed selection: a missed dust + a boosted spot, in one Del
+    ui.images[0]["detected"].append({"cx": 70.0, "cy": 70.0, "brush_radius_px": 5.0,
+                                     "boosted": True})
+    ui.selected_detected, ui.selected_missed = {2}, {0}
+    ui._remove_missed()
+    _ok(ui.images[0]["detected"] == [plain0, plain2] and not a["missed_dust"]
+        and "1 missed dust marker(s) and 1 boosted spot(s)" in info[-1],
+        "a missed dust and a boosted spot removed together")
+
+
 if __name__ == "__main__":
     test_boosted_cfg()
     test_merge_boost_spots()
@@ -254,4 +327,5 @@ if __name__ == "__main__":
     test_boost_note_for()
     test_reject_param_mapping()
     test_boost_tool_toggle()
+    test_remove_boosted()
     print("\nALL BOOST-REGION TESTS PASSED")

@@ -127,9 +127,95 @@ BLENDOP_TEMPLATE_ENCODED = "gz08eJxjYGBgYAFiCQYYOOEEIjd6dmXCRFgZMAEjFjEGhgZ7CB6p
 # Dust detection
 # ===================================================================
 
+def stage1(img, cfg=None, frac_min_dim=None, global_stats=None, verbose=True):
+    """STAGE 1 of dust detection, shared by the gate cascade, the NN dust model
+    (dust_nn) and its trainer's dataset (so training sees exactly what
+    production sees): the background-subtracted frame, its noise, the detection
+    threshold and the connected components above it. `img` = BGR uint8.
+
+    Region detect (detect_region): `frac_min_dim` = the FULL frame's
+    min(width, height) — every *_FRAC resolves against it — and `global_stats`
+    = (noise_std, bright_ref) measured on the full frame.
+
+    Returns a SimpleNamespace: gray, saturation (HSV S), local_bg, diff (gray −
+    local_bg, float32), bg_gradient, local_std, noise_std, threshold,
+    bright_ref, num_labels, labels, stats, centroids, min_dim."""
+    from types import SimpleNamespace
+    cfg = DEFAULT_TUNING if cfg is None else cfg
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    saturation = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)[:, :, 1]  # rejects colored features
+    height, width = gray.shape
+    # Lengths / radii scale with min_dim, areas with min_dim**2; kernels odd-ified.
+    # In a REGION detect the anchor is the FULL frame's min_dim, not the crop's.
+    min_dim = int(frac_min_dim) if frac_min_dim else min(width, height)
+    bg_k = int(round(min_dim * cfg.LOCAL_BG_KERNEL_FRAC)) | 1
+    tex_k = int(round(min_dim * cfg.TEXTURE_KERNEL_FRAC)) | 1
+
+    # Local background: large Gaussian blur smooths out dust but preserves
+    # gradual brightness variations (vignetting, subject brightness)
+    local_bg = cv2.GaussianBlur(gray, (bg_k, bg_k), 0)
+    # Difference: positive values = brighter than background (dust on inverted negatives)
+    diff = gray.astype(np.float32) - local_bg.astype(np.float32)
+
+    # Background gradient: where the blurred background has a strong gradient,
+    # diff values are unreliable (edge halo artifacts from Gaussian smoothing)
+    bg_f = local_bg.astype(np.float32)
+    bg_gradient = np.sqrt(cv2.Sobel(bg_f, cv2.CV_32F, 1, 0, ksize=3) ** 2
+                          + cv2.Sobel(bg_f, cv2.CV_32F, 0, 1, ksize=3) ** 2)
+
+    # Local texture map: measures how "busy" each region is.
+    # Dust sits on smooth areas (low std); image features are in textured areas (high std).
+    gray_f = gray.astype(np.float32)
+    local_mean = cv2.blur(gray_f, (tex_k, tex_k))
+    local_sq_mean = cv2.blur(gray_f ** 2, (tex_k, tex_k))
+    local_std = np.sqrt(np.maximum(local_sq_mean - local_mean ** 2, 0))
+
+    # Threshold based on image noise level (MAD = robust estimator, ignores dust
+    # outliers). In a region detect this comes from the FULL frame (global_stats)
+    # so a locally-quiet crop doesn't lower the bar and flood the rectangle.
+    if global_stats is not None:
+        noise_std = float(global_stats[0])
+    else:
+        noise_std = float(np.median(np.abs(diff)) * 1.4826)
+    threshold = max(cfg.MIN_ABSOLUTE_THRESHOLD, noise_std * cfg.NOISE_THRESHOLD_MULTIPLIER)
+    # Brightness reference (95th pct). Full-frame in a region detect (global_stats)
+    # so the floor tracks the film base across the whole scan, not the crop.
+    if global_stats is not None:
+        bright_ref = float(global_stats[1])
+    else:
+        bright_ref = float(np.percentile(gray, 95))
+
+    num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(
+        (diff > threshold).astype(np.uint8), connectivity=8)
+    if verbose:
+        print(f"  Noise std: {noise_std:.1f}, threshold: {threshold:.1f} "
+              f"(min_abs={cfg.MIN_ABSOLUTE_THRESHOLD}, mult={cfg.NOISE_THRESHOLD_MULTIPLIER})")
+        print(f"  Local texture range: {local_std.min():.1f} - {local_std.max():.1f}, "
+              f"median={np.median(local_std):.1f}")
+        print(f"  Connected components above threshold: {num_labels - 1}")
+    return SimpleNamespace(
+        gray=gray, saturation=saturation, local_bg=local_bg, diff=diff,
+        bg_gradient=bg_gradient, local_std=local_std, noise_std=noise_std,
+        threshold=threshold, bright_ref=bright_ref, num_labels=num_labels,
+        labels=labels, stats=stats, centroids=centroids, min_dim=min_dim)
+
+
 def detect_dust_spots(image_path, collect_rejects=False, cfg=None,
-                      image=None, frac_min_dim=None, global_stats=None):
+                      image=None, frac_min_dim=None, global_stats=None, dot_model=None,
+                      rf=None, stack_probe=None):
     """Detect bright dust spots in an image.
+
+    The dust DOTS come from the gate cascade below. With an NN dust model
+    (cfg.DOT_NN_MODEL names one, or `dot_model` — a dust_nn.DustModel, the
+    trainer's injection — is given; spec 07) the cascade still runs and records
+    each candidate's VERDICT (accepted, or the gate / pass that dropped it; `rf`
+    = the RF post-filter's (model, scaler), applied to the cascade's dots here,
+    at the place detect_dust_spots_ml applies it), and the model, seeing that
+    verdict next to its own features, decides the dots after the stroke stage
+    (dust_nn.decide). Threads, the brush and the healing source are the same
+    either way. `stack_probe` (the trainer's dataset) is called with
+    (stage-1 result, candidate ids, features, measurements) instead, and the
+    detection stops there (returns empty).
 
     Returns (spots, rejected_candidates, error_msg).
     spots: list of dicts with keys: cx, cy (pixel coords), radius_px, area, contrast, texture, excess_sat, spot_sat.
@@ -212,18 +298,18 @@ def detect_dust_spots(image_path, collect_rejects=False, cfg=None,
     if img is None:
         return None, [], f"Failed to load image: {image_path}", None
 
-    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
-    saturation = hsv[:, :, 1]  # 0-255, used to reject colored features
+    s1 = stage1(img, cfg, frac_min_dim=frac_min_dim, global_stats=global_stats)
+    gray, saturation, diff = s1.gray, s1.saturation, s1.diff
+    local_bg, bg_gradient, local_std = s1.local_bg, s1.bg_gradient, s1.local_std
+    noise_std, threshold, bright_ref = s1.noise_std, s1.threshold, s1.bright_ref
+    num_labels, labels = s1.num_labels, s1.labels
+    stats, centroids = s1.stats, s1.centroids
     height, width = gray.shape
+    min_dim = s1.min_dim
 
-    # Resolve resolution-independent fractions to pixels. Lengths/radii scale with
-    # min_dim; areas with min_dim**2. Kernels are odd-ified. In a REGION detect the
-    # anchor is the FULL frame's min_dim (frac_min_dim), NOT the crop's — so every
-    # size threshold matches a full-frame detect. Downstream uses the plain px names.
-    min_dim = int(frac_min_dim) if frac_min_dim else min(width, height)
+    # Resolve resolution-independent fractions to pixels (see stage1: min_dim is
+    # the FULL frame's in a region detect).
     _area = float(min_dim) * float(min_dim)
-    LOCAL_BG_KERNEL = int(round(min_dim * LOCAL_BG_KERNEL_FRAC)) | 1
     TEXTURE_KERNEL = int(round(min_dim * TEXTURE_KERNEL_FRAC)) | 1
     MIN_SPOT_AREA = MIN_SPOT_AREA_FRAC * _area
     MAX_SPOT_AREA = MAX_SPOT_AREA_FRAC * _area
@@ -237,63 +323,14 @@ def detect_dust_spots(image_path, collect_rejects=False, cfg=None,
     STROKE_FIELD_CAND_MIN_AREA = STROKE_FIELD_CAND_MIN_AREA_FRAC * _area
     STROKE_FIELD_CAND_MIN_DIM = STROKE_FIELD_CAND_MIN_DIM_FRAC * min_dim
 
-    # Local background: large Gaussian blur smooths out dust but preserves
-    # gradual brightness variations (vignetting, subject brightness)
-    local_bg = cv2.GaussianBlur(gray, (LOCAL_BG_KERNEL, LOCAL_BG_KERNEL), 0)
-
-    # Difference: positive values = brighter than background (dust on inverted negatives)
-    diff = gray.astype(np.float32) - local_bg.astype(np.float32)
-
-    # Background gradient: where the blurred background has a strong gradient,
-    # diff values are unreliable (edge halo artifacts from Gaussian smoothing)
-    bg_f = local_bg.astype(np.float32)
-    bg_grad_x = cv2.Sobel(bg_f, cv2.CV_32F, 1, 0, ksize=3)
-    bg_grad_y = cv2.Sobel(bg_f, cv2.CV_32F, 0, 1, ksize=3)
-    bg_gradient = np.sqrt(bg_grad_x ** 2 + bg_grad_y ** 2)
-
-    # Local texture map: measures how "busy" each region is.
-    # Dust sits on smooth areas (low std); image features are in textured areas (high std).
-    gray_f = gray.astype(np.float32)
-    k = TEXTURE_KERNEL
-    local_mean = cv2.blur(gray_f, (k, k))
-    local_sq_mean = cv2.blur(gray_f ** 2, (k, k))
-    local_std = np.sqrt(np.maximum(local_sq_mean - local_mean ** 2, 0))
-
-    # Threshold based on image noise level (MAD = robust estimator, ignores dust
-    # outliers). In a region detect this comes from the FULL frame (global_stats)
-    # so a locally-quiet crop doesn't lower the bar and flood the rectangle.
-    if global_stats is not None:
-        noise_std = float(global_stats[0])
-    else:
-        noise_std = float(np.median(np.abs(diff)) * 1.4826)
-    threshold = max(MIN_ABSOLUTE_THRESHOLD, noise_std * NOISE_THRESHOLD_MULTIPLIER)
-    print(f"  Noise std: {noise_std:.1f}, threshold: {threshold:.1f} "
-          f"(min_abs={MIN_ABSOLUTE_THRESHOLD}, mult={NOISE_THRESHOLD_MULTIPLIER})")
-    print(f"  Local texture range: {local_std.min():.1f} - {local_std.max():.1f}, "
-          f"median={np.median(local_std):.1f}")
-
     # Minimum brightness: dust is near film-base brightness (very bright on inverted negatives).
     # Larger dust must be whiter — small spots can appear gray due to subpixel mixing,
     # but any sizable dust particle is always near film-base brightness.
-    # Brightness reference (95th pct). Full-frame in a region detect (global_stats)
-    # so the floor tracks the film base across the whole scan, not the crop.
-    if global_stats is not None:
-        bright_ref = float(global_stats[1])
-    else:
-        bright_ref = float(np.percentile(gray, 95))
     min_local_bg = bright_ref * MIN_LOCAL_BG_FRACTION
     print(f"  Brightness ref (95th pct): {bright_ref:.0f}, "
           f"min brightness: {bright_ref * MIN_BRIGHTNESS_FRAC_SMALL:.0f} (small) / "
           f"{bright_ref * MIN_BRIGHTNESS_FRAC_LARGE:.0f} (large), "
           f"min local bg: {min_local_bg:.0f}")
-
-    binary = (diff > threshold).astype(np.uint8)
-
-    # Find connected components
-    num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(
-        binary, connectivity=8
-    )
-    print(f"  Connected components above threshold: {num_labels - 1}")
 
     spots = []
     rejected_candidates = []  # structured rejects, only populated when collect_rejects=True
@@ -311,6 +348,21 @@ def detect_dust_spots(image_path, collect_rejects=False, cfg=None,
                 "area": int(area), "contrast": float(contrast),
                 "reason": reason, "detail": detail,
             })
+            if verdict is not None:     # the model may still accept it
+                rejected_candidates[-1]["_label_id"] = int(label_id)
+
+    # NN dust dots (spec 07): a trained model judges every candidate in place
+    # of the dot gate cascade below (and its isolation pass). `dot_model`
+    # (a dust_nn.DustModel) is the trainer's injection; else cfg.DOT_NN_MODEL.
+    nn_model = dot_model or (cfg.DOT_NN_MODEL or None)
+    verdict = {} if (nn_model is not None or stack_probe is not None) else None
+
+    def reject_as(reason):
+        """Count the current candidate's reject; with a model, record it."""
+        rejected[reason] += 1
+        if verdict is not None:
+            verdict[int(label_id)] = reason
+
     for label_id in range(1, num_labels):  # skip background (0)
         area = stats[label_id, cv2.CC_STAT_AREA]
         w = stats[label_id, cv2.CC_STAT_WIDTH]
@@ -318,16 +370,16 @@ def detect_dust_spots(image_path, collect_rejects=False, cfg=None,
 
         # Size filter
         if area < MIN_SPOT_AREA:
-            rejected["too_small"] += 1
+            reject_as("too_small")
             continue
         if area > MAX_SPOT_AREA:
-            rejected["too_large"] += 1
+            reject_as("too_large")
             continue
 
         # Circularity: bounding box aspect ratio
         aspect = min(w, h) / max(w, h) if max(w, h) > 0 else 0
         if aspect < MIN_ASPECT_RATIO:
-            rejected["shape"] += 1
+            reject_as("shape")
             # Log high-contrast rejects for diagnostics
             cx_tmp, cy_tmp = centroids[label_id]
             bx_tmp = stats[label_id, cv2.CC_STAT_LEFT]
@@ -345,7 +397,7 @@ def detect_dust_spots(image_path, collect_rejects=False, cfg=None,
         bbox_area = w * h
         compactness = area / bbox_area if bbox_area > 0 else 0
         if area < SHAPE_CHECK_MIN_AREA and compactness < MIN_COMPACTNESS:
-            rejected["shape"] += 1
+            reject_as("shape")
             cx_tmp, cy_tmp = centroids[label_id]
             bx_tmp = stats[label_id, cv2.CC_STAT_LEFT]
             by_tmp = stats[label_id, cv2.CC_STAT_TOP]
@@ -376,7 +428,7 @@ def detect_dust_spots(image_path, collect_rejects=False, cfg=None,
                 hull_area = cv2.contourArea(hull)
                 solidity = area / hull_area if hull_area > 0 else 1.0
                 if solidity < MIN_SOLIDITY:
-                    rejected["shape"] += 1
+                    reject_as("shape")
                     if contrast >= 40:
                         debug_rejects.append(f"    REJECTED({cx:.0f},{cy:.0f}) area={area} contrast={contrast:.0f} by=solidity({solidity:.2f}<{MIN_SOLIDITY})")
                     log_reject(cx, cy, area, contrast, "shape", f"solidity={solidity:.2f}<{MIN_SOLIDITY}")
@@ -385,7 +437,7 @@ def detect_dust_spots(image_path, collect_rejects=False, cfg=None,
                 if perimeter > 0:
                     circularity = 4 * math.pi * area / (perimeter * perimeter)
                     if circularity < MIN_CIRCULARITY:
-                        rejected["shape"] += 1
+                        reject_as("shape")
                         if contrast >= 40:
                             debug_rejects.append(f"    REJECTED({cx:.0f},{cy:.0f}) area={area} contrast={contrast:.0f} by=circularity({circularity:.2f}<{MIN_CIRCULARITY})")
                         log_reject(cx, cy, area, contrast, "shape", f"circularity={circularity:.2f}<{MIN_CIRCULARITY}")
@@ -411,14 +463,14 @@ def detect_dust_spots(image_path, collect_rejects=False, cfg=None,
         circle_fill = area / (math.pi * enc_r * enc_r) if enc_r > 0 else 1.0
         if (enc_r > DOT_IRREGULAR_RADIUS_FRAC * min(height, width)
                 and circle_fill < DOT_MIN_CIRCLE_FILL):
-            rejected["shape"] += 1
+            reject_as("shape")
             if contrast >= 40:
                 debug_rejects.append(f"    REJECTED({cx:.0f},{cy:.0f}) area={area} contrast={contrast:.0f} by=irregular(circle_fill={circle_fill:.2f} enc_r={enc_r:.0f})")
             log_reject(cx, cy, area, contrast, "shape", f"circle_fill={circle_fill:.2f}<{DOT_MIN_CIRCLE_FILL} enc_r={enc_r:.0f}")
             continue
 
         if contrast < threshold * 0.8:
-            rejected["contrast"] += 1
+            reject_as("contrast")
             log_reject(cx, cy, area, contrast, "contrast", f"contrast={contrast:.1f}<{threshold*0.8:.1f}")
             continue
 
@@ -426,7 +478,7 @@ def detect_dust_spots(image_path, collect_rejects=False, cfg=None,
         # Large spots (area > threshold) that aren't sharply brighter than surroundings
         # are almost certainly image features or film artifacts, not dust particles.
         if area > LARGE_SPOT_AREA_THRESHOLD and contrast < LARGE_SPOT_MIN_CONTRAST:
-            rejected["large_dim"] += 1
+            reject_as("large_dim")
             if contrast >= REJECT_LOG_CONTRAST_MIN:
                 debug_rejects.append(f"    REJECTED({cx:.0f},{cy:.0f}) area={area} contrast={contrast:.0f} by=large_dim(area>{LARGE_SPOT_AREA_THRESHOLD} contrast<{LARGE_SPOT_MIN_CONTRAST})")
             log_reject(cx, cy, area, contrast, "large_dim", f"area={area}>{LARGE_SPOT_AREA_THRESHOLD} contrast={contrast:.1f}<{LARGE_SPOT_MIN_CONTRAST}")
@@ -457,7 +509,7 @@ def detect_dust_spots(image_path, collect_rejects=False, cfg=None,
             tex_ring = (tdist_sq >= spot_r**2) & (tdist_sq <= ring_r**2)
             dark_bg_texture = float(np.median(patch_tex[tex_ring])) if tex_ring.any() else 0.0
             if dark_bg_texture > MAX_DARK_BG_TEXTURE:
-                rejected["dark_bg"] += 1
+                reject_as("dark_bg")
                 if contrast >= 40:
                     debug_rejects.append(f"    REJECTED({cx:.0f},{cy:.0f}) area={area} contrast={contrast:.0f} by=dark_bg(bg={local_bg_brightness:.0f}<{min_local_bg:.0f} tex={dark_bg_texture:.1f})")
                 log_reject(cx, cy, area, contrast, "dark_bg", f"bg={local_bg_brightness:.0f} tex={dark_bg_texture:.1f}>{MAX_DARK_BG_TEXTURE}")
@@ -466,7 +518,7 @@ def detect_dust_spots(image_path, collect_rejects=False, cfg=None,
             # to separate real dust from grain (2.5x normal threshold = 7.5x noise std).
             dark_bg_min_contrast = threshold * 2.5
             if contrast < dark_bg_min_contrast:
-                rejected["dark_bg"] += 1
+                reject_as("dark_bg")
                 log_reject(cx, cy, area, contrast, "dark_bg", f"contrast={contrast:.1f}<dark_min={dark_bg_min_contrast:.1f}")
                 continue
 
@@ -482,7 +534,7 @@ def detect_dust_spots(image_path, collect_rejects=False, cfg=None,
                 MIN_BRIGHTNESS_FRAC_SMALL + (MIN_BRIGHTNESS_FRAC_LARGE - MIN_BRIGHTNESS_FRAC_SMALL) * area_factor
             )
             if spot_brightness < required_brightness:
-                rejected["dim"] += 1
+                reject_as("dim")
                 if contrast >= 40:
                     debug_rejects.append(f"    REJECTED({cx:.0f},{cy:.0f}) area={area} contrast={contrast:.0f} by=dim(brightness={spot_brightness:.0f}<{required_brightness:.0f})")
                 log_reject(cx, cy, area, contrast, "dim", f"brightness={spot_brightness:.0f}<{required_brightness:.0f}")
@@ -494,7 +546,7 @@ def detect_dust_spots(image_path, collect_rejects=False, cfg=None,
         local_bg_grad = float(bg_gradient[icy, icx])
         grad_ratio = local_bg_grad / contrast if contrast > 0 else 999
         if grad_ratio > MAX_BG_GRADIENT_RATIO:
-            rejected["edge"] += 1
+            reject_as("edge")
             if contrast >= 40:
                 debug_rejects.append(f"    REJECTED({cx:.0f},{cy:.0f}) area={area} contrast={contrast:.0f} by=edge(grad={local_bg_grad:.1f} ratio={grad_ratio:.2f}>{MAX_BG_GRADIENT_RATIO})")
             log_reject(cx, cy, area, contrast, "edge", f"grad={local_bg_grad:.1f} ratio={grad_ratio:.2f}>{MAX_BG_GRADIENT_RATIO}")
@@ -516,7 +568,7 @@ def detect_dust_spots(image_path, collect_rejects=False, cfg=None,
             local_low = float(np.percentile(neighborhood, 5))
             surround_ratio = local_low / local_bg_brightness if local_bg_brightness > 0 else 1.0
             if surround_ratio < MIN_SURROUND_BG_RATIO:
-                rejected["embedded"] += 1
+                reject_as("embedded")
                 if contrast >= 40:
                     debug_rejects.append(f"    REJECTED({cx:.0f},{cy:.0f}) area={area} contrast={contrast:.0f} by=embedded(low5={local_low:.0f} bg={local_bg_brightness:.0f} ratio={surround_ratio:.2f}<{MIN_SURROUND_BG_RATIO})")
                 log_reject(cx, cy, area, contrast, "embedded", f"surround={surround_ratio:.2f}<{MIN_SURROUND_BG_RATIO}")
@@ -548,7 +600,7 @@ def detect_dust_spots(image_path, collect_rejects=False, cfg=None,
         area_tex_factor = min((area - MIN_SPOT_AREA) / (TEXTURE_TIER_AREA - MIN_SPOT_AREA), 1.0)
         max_texture = MAX_LOCAL_TEXTURE_SMALL - (MAX_LOCAL_TEXTURE_SMALL - MAX_LOCAL_TEXTURE_LARGE) * area_tex_factor
         if local_texture > max_texture:
-            rejected["texture"] += 1
+            reject_as("texture")
             if contrast >= 40 and area >= 8:
                 debug_rejects.append(f"    REJECTED({cx:.0f},{cy:.0f}) area={area} contrast={contrast:.0f} by=texture({local_texture:.1f}>{max_texture:.1f})")
             log_reject(cx, cy, area, contrast, "texture", f"texture={local_texture:.1f}>{max_texture:.1f}")
@@ -556,7 +608,7 @@ def detect_dust_spots(image_path, collect_rejects=False, cfg=None,
 
         # Reject spots hidden in grain — must stand out above local noise
         if local_texture > 0 and contrast / local_texture < MIN_CONTRAST_TEXTURE_RATIO:
-            rejected["ratio"] += 1
+            reject_as("ratio")
             if contrast >= 40:
                 debug_rejects.append(f"    REJECTED({cx:.0f},{cy:.0f}) area={area} contrast={contrast:.0f} by=ratio({contrast/local_texture:.1f}<{MIN_CONTRAST_TEXTURE_RATIO})")
             log_reject(cx, cy, area, contrast, "ratio", f"ratio={contrast/local_texture:.1f}<{MIN_CONTRAST_TEXTURE_RATIO}")
@@ -583,7 +635,7 @@ def detect_dust_spots(image_path, collect_rejects=False, cfg=None,
         else:
             context_texture = float(np.median(ctx_patch))
         if context_texture > MAX_CONTEXT_TEXTURE:
-            rejected["context"] += 1
+            reject_as("context")
             if contrast >= 40:
                 debug_rejects.append(f"    REJECTED({cx:.0f},{cy:.0f}) area={area} contrast={contrast:.0f} by=context(ctx={context_texture:.1f}>{MAX_CONTEXT_TEXTURE})")
             log_reject(cx, cy, area, contrast, "context", f"ctx={context_texture:.1f}>{MAX_CONTEXT_TEXTURE}")
@@ -601,7 +653,7 @@ def detect_dust_spots(image_path, collect_rejects=False, cfg=None,
         if local_texture > 0 and contrast / local_texture > SOFT_RATIO_VOTE_THRESHOLD:
             dust_votes += 1   # spot clearly stands out above local noise
         if dust_votes < MIN_DUST_VOTES:
-            rejected["votes"] += 1
+            reject_as("votes")
             ratio_str = f"{contrast/local_texture:.1f}" if local_texture > 0 else "inf"
             if contrast >= 40:
                 debug_rejects.append(f"    REJECTED({cx:.0f},{cy:.0f}) area={area} contrast={contrast:.0f} by=votes({dust_votes}/{MIN_DUST_VOTES} ctx={context_texture:.1f} tex={local_texture:.1f} ratio={ratio_str})")
@@ -620,7 +672,7 @@ def detect_dust_spots(image_path, collect_rejects=False, cfg=None,
             surround_sat = spot_sat
         excess_sat = spot_sat - surround_sat
         if excess_sat > MAX_EXCESS_SATURATION:
-            rejected["color"] += 1
+            reject_as("color")
             if contrast >= 40:
                 debug_rejects.append(f"    REJECTED({cx:.0f},{cy:.0f}) area={area} contrast={contrast:.0f} by=color(exSat={excess_sat:.1f}>{MAX_EXCESS_SATURATION})")
             log_reject(cx, cy, area, contrast, "color", f"exSat={excess_sat:.1f}>{MAX_EXCESS_SATURATION}")
@@ -631,7 +683,7 @@ def detect_dust_spots(image_path, collect_rejects=False, cfg=None,
         # (spot_sat > 230) AND more saturated than its immediate surroundings (excess_sat > 9)
         # is a film emulsion feature, not dust — even on highly saturated color film.
         if spot_sat > MAX_SPOT_SATURATION and excess_sat > EMULSION_EXCESS_SAT_THRESHOLD:
-            rejected["sat_high"] += 1
+            reject_as("sat_high")
             if contrast >= 40:
                 debug_rejects.append(f"    REJECTED({cx:.0f},{cy:.0f}) area={area} contrast={contrast:.0f} by=sat_high(spotSat={spot_sat:.0f}>{MAX_SPOT_SATURATION} exSat={excess_sat:.1f}>{EMULSION_EXCESS_SAT_THRESHOLD})")
             log_reject(cx, cy, area, contrast, "sat_high", f"spot_sat={spot_sat:.1f}>{MAX_SPOT_SATURATION} excess_sat={excess_sat:.1f}>{EMULSION_EXCESS_SAT_THRESHOLD}")
@@ -670,6 +722,8 @@ def detect_dust_spots(image_path, collect_rejects=False, cfg=None,
             )
             if neighbors <= MAX_NEARBY_ACCEPTED:
                 to_keep.append(si)
+            elif verdict is not None:
+                verdict[si["_label_id"]] = "isolation"
         isolation_removed = len(spots) - len(to_keep)
         if isolation_removed > 0:
             rejected["isolation"] = isolation_removed
@@ -689,6 +743,7 @@ def detect_dust_spots(image_path, collect_rejects=False, cfg=None,
     # accepted dots. Strokes are healed with a multi-node brush following the
     # detected centerline. See the Stroke detection section for the helpers.
     # -----------------------------------------------------------------
+    converted = set()           # dot labels the stroke stage turned into strokes
     if DETECT_STROKES:
         min_dim = min(width, height)
         stroke_spots = []
@@ -896,6 +951,7 @@ def detect_dust_spots(image_path, collect_rejects=False, cfg=None,
         labels_to_drop = {s.pop("_conv_label") for s in stroke_spots if "_conv_label" in s}
         if labels_to_drop:
             spots = [s for s in spots if s.get("_label_id") not in labels_to_drop]
+        converted = labels_to_drop
 
         # Heal-split: skip busy crossings so the brush only heals the smooth runs. Only for
         # SCRATCHES (long lines that genuinely cross smooth sky and busy structure). Short
@@ -914,6 +970,39 @@ def detect_dust_spots(image_path, collect_rejects=False, cfg=None,
             print(f"  Strokes detected: {len(stroke_spots)} "
                   f"({len(labels_to_drop)} converted from dots)")
         spots = spots + stroke_spots
+
+    if verdict is not None:
+        # NN dust model, stacked on the cascade (spec 07): the RF post-filter's
+        # verdict on the cascade's dots (where detect_dust_spots_ml applies it),
+        # then the model judges every candidate seeing the cascade's verdict.
+        import dust_nn
+        for lid in converted:
+            verdict[int(lid)] = "stroke"
+        dots = [s for s in spots if s.get("kind") != "stroke"]
+        strokes = [s for s in spots if s.get("kind") == "stroke"]
+        if rf is not None and rf[0] is not None and dots:
+            X_rf = rf[1].transform(np.array([_spot_to_features(s) for s in dots],
+                                            dtype=np.float32))
+            for s, p in zip(dots, rf[0].predict_proba(X_rf)[:, 1]):
+                if p < cfg.ML_POSTFILTER_THRESHOLD:
+                    verdict[s["_label_id"]] = "rf"
+        for s in dots:
+            verdict.setdefault(s["_label_id"], "accepted")
+        ids, X, meas = dust_nn.stacked_features(s1, verdict)
+        if stack_probe is not None:
+            stack_probe(s1, ids, X, meas)
+            return [], [], None, None
+        dots, nn_rejects = dust_nn.decide(
+            nn_model, s1, ids, X, meas, dots, verdict,
+            brush_floor_px=MIN_BRUSH_FRAC * s1.min_dim, enc_radius_scale=ENC_RADIUS_SCALE,
+            min_p=cfg.DOT_NN_MIN_P, collect_rejects=collect_rejects)
+        taken = {s["_label_id"] for s in dots}
+        rejected_candidates = [r for r in rejected_candidates
+                               if r.pop("_label_id", None) not in taken] + nn_rejects
+        print(f"  NN dust model: {len(dots)} dots "
+              f"({sum(1 for s in dots if verdict.get(s['_label_id']) != 'accepted')} "
+              f"the cascade had dropped), {len(nn_rejects)} of the cascade's dropped")
+        spots = dots + strokes
 
     # Strip internal-only fields not meant for serialization/consumers.
     for spot in spots:
@@ -1143,16 +1232,23 @@ def missed_stroke_to_spot(ms, min_dim, cfg=None):
     """Turn a hand-drawn `missed_stroke` annotation ({path, stroke_width_px},
     optionally with a user-set / recommended `src_cx`/`src_cy`) into a healable
     stroke spot dict for `generate_xmp_data_for_spots`. No acceptance gating (the
-    user drew it deliberately). When no source is stored the heal source falls
-    back to the XMP writer's fixed diagonal offset. Returns None for an empty path."""
+    user drew it deliberately). A stored `brush_radius_px` wins over the one
+    derived from the width (it is what the UI drew). When no source is stored the
+    heal source falls back to the XMP writer's fixed diagonal offset. Returns None
+    for an empty path."""
     cfg = DEFAULT_TUNING if cfg is None else cfg
     path = ms.get("path") or []
     if len(path) < 2:
         return None
     min_border_px = cfg.STROKE_MIN_BORDER_FRAC * min_dim
     width_px = float(ms.get("stroke_width_px") or min_border_px)
-    brush_radius_px = max(min_border_px, width_px * cfg.STROKE_BORDER_SCALE)
-    brush_radius_px = min(brush_radius_px, cfg.STROKE_MAX_BORDER_FRAC * min_dim)
+    if ms.get("brush_radius_px") is not None:
+        # the radius the debug UI drew it with (_seed_missed_stroke stores it), or
+        # an approved brush a ground-truth preset switch keeps exactly
+        brush_radius_px = float(ms["brush_radius_px"])
+    else:
+        brush_radius_px = max(min_border_px, width_px * cfg.STROKE_BORDER_SCALE)
+        brush_radius_px = min(brush_radius_px, cfg.STROKE_MAX_BORDER_FRAC * min_dim)
     spot = {"kind": "stroke",
             "path": [[float(p[0]), float(p[1])] for p in path],
             "stroke_width_px": width_px,
@@ -2479,8 +2575,13 @@ def load_ml_model(path=None):
 
 
 def detect(image_path, collect_rejects=False, ml_model_path=None, cfg=None,
-           image=None, frac_min_dim=None, global_stats=None):
+           image=None, frac_min_dim=None, global_stats=None, dot_model=None):
     """Unified detection entry point — uses ML post-filter by default.
+
+    With an NN dust model (cfg.DOT_NN_MODEL, or `dot_model`) the dots are the
+    model's: it sees the cascade's verdict on every candidate (the RF
+    post-filter's included, applied inside detect_dust_spots) next to its own
+    features, and decides (spec 07).
 
     If ml_model_path is given, loads that model.  Otherwise loads the default
     dust_ml_model.pkl next to this script.  Falls back to pure rule-based
@@ -2492,7 +2593,13 @@ def detect(image_path, collect_rejects=False, ml_model_path=None, cfg=None,
 
     Returns (spots, rejected_candidates, error_msg, local_std).
     """
+    cfg_ = DEFAULT_TUNING if cfg is None else cfg
     model, scaler = load_ml_model(ml_model_path)
+    if dot_model is not None or cfg_.DOT_NN_MODEL:
+        return detect_dust_spots(
+            image_path, collect_rejects=collect_rejects, cfg=cfg_, image=image,
+            frac_min_dim=frac_min_dim, global_stats=global_stats, dot_model=dot_model,
+            rf=(model, scaler))
     if model is not None:
         return detect_dust_spots_ml(
             image_path, model, scaler, collect_rejects=collect_rejects, cfg=cfg,
@@ -2561,10 +2668,21 @@ def detect_region(image_path, roi, collect_rejects=False, ml_model_path=None, cf
     isolation_radius = int(round(min_dim * cfg.ISOLATION_RADIUS_FRAC))
     texture_kernel = int(round(min_dim * cfg.TEXTURE_KERNEL_FRAC))
     margin = max(local_bg_kernel, context_radius, isolation_radius, texture_kernel)
+    nn = bool(cfg.DOT_NN_MODEL)
+    if nn:
+        # the NN dust model's features read up to dust_nn.CONTEXT_FRAC around a
+        # candidate (incl. its distance to the frame edge)
+        import dust_nn
+        margin = max(margin, int(math.ceil(dust_nn.CONTEXT_FRAC * min_dim)))
     # The blur kernel needs a crop at least its own size; the margin guarantees it
     # away from the image edges, but clamp-expand near an edge so it always holds.
     need = local_bg_kernel + 1
     cx0 = max(0, x0 - margin); cy0 = max(0, y0 - margin)
+    if nn:
+        # ... and its downsampled grain windows a crop on the frame's own grid
+        grid = dust_nn.grid_for(min_dim)
+        cx0 -= cx0 % grid
+        cy0 -= cy0 % grid
     cx1 = min(W, x1 + margin); cy1 = min(H, y1 + margin)
     if (cx1 - cx0) < need:
         cx0 = max(0, min(cx0, W - need)); cx1 = min(W, max(cx1, cx0 + need))

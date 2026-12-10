@@ -37,8 +37,22 @@ from PySide6 import QtWidgets
 from PySide6.QtCore import Qt
 
 
-# Default full width (px) assigned to a hand-drawn missed thread.
-DEFAULT_MISSED_STROKE_WIDTH = 8.0
+# Default full width of a hand-drawn missed thread, as a fraction of the
+# frame's short side (was a fixed 8 px until 2026-12-11 — converted at the
+# fixtures' ~3780 short side, so today's look is unchanged; a fixed pixel
+# width drew relatively thinner threads on bigger exports). Scroll over a
+# selected thread resizes it (_adjust_missed_stroke_width).
+DEFAULT_MISSED_STROKE_WIDTH_FRAC = 0.0021
+
+
+def _source_copy(path, src):
+    """A thread's healing-source copy: its path moved by (source anchor −
+    path[0]). darktable clones the whole stroke from one anchor, path[0]'s
+    source, so this is the band the heal copies from — drawn dashed, and a
+    click anywhere on it picks the source (as a dot's source circle does)."""
+    dx = float(src[0]) - float(path[0][0])
+    dy = float(src[1]) - float(path[0][1])
+    return [[float(px) + dx, float(py) + dy] for px, py in path]
 
 
 # Region "sensitivity boost" (Boost-region tool): the detection constants relaxed
@@ -91,14 +105,50 @@ BOOST_FLOOR = {"STROKE_MIN_ELONGATION": 1.8}
 # drew the rectangle because they can SEE dust there, so "find *something*" is the
 # right contract. Geometric so a handful of ~1s region detects spans a wide range
 # (up to ×256 for very faint dust — the sweep stops as soon as anything appears).
+# 'Detect with:' entry of a session opened with saved detections: shows them
+# again (no detection) — what the window showed when it opened
+SAVED_PRESET = "(as saved)"
+
+# A re-detect matched to a saved ground-truth frame's approved picture brush
+# by brush (_gt_keep_approved: the whole frame in the Brushes mode — Ground
+# truth → Re-detect keeps the approved result by —, in the default Healed
+# picture mode the regions whose healed picture differs, retouch_gt.
+# same_picture): two brushes of one kind whose radii differ by at most
+# this fraction of the larger one, and whose centre / thread path / healing
+# source lie within this fraction of that radius, are the SAME brush — the new
+# detection stays as detected, no override. Why (2026-12-10):
+# roll 2512-2601-1's June baseline floored brushes at a fixed size (before
+# the resolution-free conversion), today's floor is MIN_BRUSH_FRAC (0.132%) of
+# the short side — on its frames −2.0%..+0.3% of the radius (≤ 0.003% of the
+# short side: nothing a heal shows), so every re-detect turned up to 308
+# floor dots blue "RADIUS CORRECTED: 5.0px (detected: 5.0px)". A mouse-wheel
+# resize step is 10%, so a real edit is never this small. (DSC_0024 /
+# DSC_0036, much smaller crops, differ by −29%: a real change, still shown.)
+# The positions: its threads' sources were saved rounded (≤ 0.001% of the
+# short side off today's); a real source drag moves it far more.
+GT_SAME_BRUSH_REL = 0.03
+
+
+def _two_sizes(a, b):
+    """Two sizes as text with the fewest decimals (1..3) that tell them apart —
+    a correction must never read '5.0 (detected: 5.0)'."""
+    for d in (1, 2, 3):
+        sa, sb = f"{a:.{d}f}", f"{b:.{d}f}"
+        if sa != sb:
+            break
+    return sa, sb
+
 BOOST_AUTO_LEVELS = (2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 32.0,
                      48.0, 64.0, 96.0, 128.0, 192.0, 256.0)
 
 
 def _coerce_param(name, value):
     """Coerce a param-override value to its tuning type (mirrors schema._coerce):
-    bool / int / tuple-of-floats / float, keyed by the tuning field-type sets."""
+    bool / int / tuple-of-floats / str / float, keyed by the tuning field-type
+    sets."""
     import tuning
+    if name in tuning.STR_FIELDS:       # e.g. DOT_NN_MODEL ("" = none)
+        return str(value).strip()
     if name in tuning.BOOL_FIELDS:
         if isinstance(value, str):
             return value.strip().lower() in ("1", "true", "yes", "on")
@@ -205,28 +255,61 @@ class DustDebugUI(DebugUIBase):
         # live in the session dir or one level up at the roll root). Keeps display,
         # re-detect and missed-dust source recommendation working from a folder.
         sd = Path(session_dir)
+        # a working copy of a saved session (temp folder): the JPEGs are in the
+        # saved session's roll folder
+        src = getattr(self, "_gt_source", None)
+        dirs = [sd, sd.parent] + ([src, src.parent] if src is not None else [])
         for img in images:
             p = img.get("image_path")
             if p and os.path.isfile(p):
                 continue
             stem = img.get("stem")
-            for cand in (sd / f"{stem}.jpg", sd / f"{stem}.jpeg",
-                         sd.parent / f"{stem}.jpg", sd.parent / f"{stem}.jpeg"):
+            for cand in (dd / f"{stem}{ext}" for dd in dirs for ext in (".jpg", ".jpeg")):
                 if cand.is_file():
                     img["image_path"] = str(cand)
                     break
         # Sensor-dust sessions reuse this UI wholesale (sensor spots are dot
         # spots in the same dict format); only title and report wording differ.
         self.sensor_mode = bool(images and images[0].get("mode") == "sensor")
+        # the detections the session was saved with: 'Detect with: (as saved)'
+        # shows them again without detecting
+        if not self._run_mode:
+            for img in images:
+                img["_detected_with"] = SAVED_PRESET
+                img["_saved_detection"] = copy.deepcopy(
+                    (img.get("detected") or [], img.get("rejected") or []))
         return images, constants
 
     def _window_base_title(self):
         # Sensor-dust sessions reuse this UI wholesale; only the title + report
         # wording differ. The mode prefix (Calib. review / Correction) is added
-        # on top by the base.
+        # on top by the base. A saved ground-truth session names its roll.
         if getattr(self, "sensor_mode", False):
             return "Sensor Dust Debug UI"
+        src = getattr(self, "_gt_source", None)
+        if src is not None:
+            return (f"{src.parent.name} · {src.name} (read-only: Save as new to keep "
+                    f"edits) — {self.WINDOW_TITLE}")
         return self.WINDOW_TITLE
+
+    def _folder_file(self, name):
+        """A roll-level file (transform_params.txt, source_paths.txt) of this
+        window's folder: the session folder's own, else — for a saved
+        ground-truth session, whose working copy holds only the frames' files —
+        the saved session's, then its roll folder's. None when there is none."""
+        dirs = [Path(getattr(self, "_session_dir", None) or self.session_dir)]
+        src = getattr(self, "_gt_source", None)
+        if src is not None:
+            dirs += [src, src.parent]
+        return next((str(d / name) for d in dirs if (d / name).is_file()), None)
+
+    def handoff_dir(self):
+        """darktable's hand-off files (dust_results.txt, close_choices.txt,
+        import_changed.txt) go where its Lua reads them: the chosen folder
+        itself — not the working copy, nor the session a Save as new made
+        meanwhile (no ground truth; git ignores them under fixtures/)."""
+        src = getattr(self, "_gt_opened", None)
+        return str(src) if src is not None else self.session_dir
 
     # ------------------------------------------------------------------
     # Apply-from-folder: final spot set + dust_results.txt on close
@@ -258,11 +341,17 @@ class DustDebugUI(DebugUIBase):
                 sp["path"] = [[float(p[0]), float(p[1])] for p in path_ov[i]]
             spots.append(sp)
 
-        buffers = self._source_buffers_for(img_dict)
-        for md in ann.get("missed_dust") or []:
-            spots.append(detect_dust.missed_dust_to_spot(md, detected, buffers))
-
+        # the source buffers (a full-frame pass) only for a hand-added dust that
+        # still needs its radius or healing source found — a seeded one has both
         min_dim = min(img_dict.get("width") or 0, img_dict.get("height") or 0)
+        buffers = None
+        for md in ann.get("missed_dust") or []:
+            if buffers is None and (md.get("brush_radius_px") is None
+                                    or md.get("src_cx") is None or md.get("src_cy") is None):
+                buffers = self._source_buffers_for(img_dict)
+            spots.append(detect_dust.missed_dust_to_spot(md, detected, buffers,
+                                                         min_dim=min_dim or None))
+
         for ms in ann.get("missed_strokes") or []:
             sp = detect_dust.missed_stroke_to_spot(ms, min_dim)
             if sp:
@@ -275,9 +364,16 @@ class DustDebugUI(DebugUIBase):
         transform_params.txt for flip/crop/ashift). Mirrors write_dust_results'
         results tuple shape."""
         import detect_dust
-        session_dir = getattr(self, "_session_dir", None) or self.session_dir
-        transforms = detect_dust.parse_transform_params(
-            os.path.join(session_dir, "transform_params.txt"))
+        # where Lua reads the results; the transforms come from the roll folder
+        # when the folder is a saved ground-truth session (its session folder
+        # holds no transform_params.txt — every frame would heal as unflipped /
+        # uncropped)
+        session_dir = self.handoff_dir()
+        tp = self._folder_file("transform_params.txt")
+        if tp is None:
+            print("WARNING: no transform_params.txt — healing every frame as "
+                  "neither turned nor cropped")
+        transforms = detect_dust.parse_transform_params(tp) if tp else {}
         results = []
         changed = []          # import-GT: stems Lua must (re)write (needs_apply)
         baseline = getattr(self, "_import_baseline", None) or {}
@@ -313,8 +409,23 @@ class DustDebugUI(DebugUIBase):
             print(f"Import-GT: {len(changed)} frame(s) to write into darktable "
                   f"(edited, or new to darktable)")
 
-    # _on_close is inherited from the base: it pops the close dialog (when
-    # CLOSE_DIALOG) and calls write_apply_results() only if the user chose apply.
+    def _on_close(self):
+        # A saved ground-truth session is read-only: unsaved edits are kept only
+        # by "Save as new …" — ask (Cancel returns to the window). The base then
+        # pops the close dialog (when CLOSE_DIALOG) and calls
+        # write_apply_results() only if the user chose apply.
+        if self._gt_work is not None and self.images:
+            self._auto_save(self.images[self.current_idx]["stem"])
+            if self._gt_changed():
+                choice = self._ask_unsaved_gt()
+                if choice == "cancel":
+                    return
+                if choice == "save" and not self._save_as_new_gt_session():
+                    return
+        super()._on_close()
+        if not self.alive and self._gt_work is not None:
+            from common import gt_store as gs
+            gs.discard_working_copy(self._gt_work)
 
     def _images_from_dir(self, session_dir):
         """Minimal img_dicts from a directory of JPGs (no debug_spots.json). Each is
@@ -385,7 +496,7 @@ class DustDebugUI(DebugUIBase):
                 entry["cy"] = detected[k]["cy"]
             spot_notes_list.append(entry)
 
-        return {
+        out = {
             "stem": stem,
             "false_positives": fp_list,
             "missed_dust": ann["missed_dust"],
@@ -398,6 +509,33 @@ class DustDebugUI(DebugUIBase):
             "radius_mismatches": ann.get("radius_mismatches", []),
             "param_overrides": _params_json_safe(ann.get("param_overrides", {})),
         }
+        # what the screen shows = the brushes darktable gets on apply: the
+        # ground truth calibration scores against (retouch_gt)
+        rec = self._shown_record(img_dict) if img_dict else None
+        if rec is not None:
+            out["shown"] = rec
+        return out
+
+    def _shown_record(self, img_dict):
+        """retouch_gt.shown_record of the frame's final spot set, or None while
+        its detection is pending (or it has no size)."""
+        if img_dict.get("_detect_pending") or not img_dict.get("width") \
+                or not img_dict.get("height") or img_dict["stem"] not in self.annotations:
+            return None
+        import retouch_gt
+        return retouch_gt.shown_record(self._final_spots_for_apply(img_dict),
+                                       img_dict["width"], img_dict["height"])
+
+    def _shown_records(self):
+        """{stem: shown record} of every frame (the GT save writes them)."""
+        out = {}
+        for img in self.images:
+            if img["stem"] not in self.annotations:
+                self.annotations[img["stem"]] = self.new_annotation_state(img)
+            rec = self._shown_record(img)
+            if rec is not None:
+                out[img["stem"]] = rec
+        return out
 
     def deserialize_annotations(self, img_dict, data):
         stem = img_dict["stem"]
@@ -477,6 +615,7 @@ class DustDebugUI(DebugUIBase):
         self._missed_src_drag = None        # int or None: missed-dust whose source is being dragged
         self.selected_missed_stroke_source = None  # int or None: missed-thread whose source is selected
         self._missed_stroke_src_drag = None        # int or None: missed-thread source being dragged
+        self._src_grab = None   # (anchor − press point) of the source being dragged
         # Lazily-computed {stem: (img_lab, L_f32, local_std, w, h)} for recommending
         # a healing source for a hand-added missed dust (prepare_source_buffers).
         self._missed_buffers = {}
@@ -496,6 +635,17 @@ class DustDebugUI(DebugUIBase):
         # so nothing already bound is clobbered).
         self.show_detected_var = Var(True)
         self.show_missed_var = Var(True)
+        # Healed preview (V): the canvas shows the frame healed with exactly the
+        # brushes darktable gets on apply (heal_render, darktable's heal) instead
+        # of the original — re-healed in the background after every change.
+        self.heal_preview_var = Var(False)
+        self._heal_view = None       # (stem, brush key, PIL) the last healed frame
+        self._heal_base = None       # (stem, id(pil), uint8 RGB array) its pixels
+        self._heal_wanted = None     # (stem, brush key, spots) to heal next
+        self._heal_running = None    # (stem, brush key) on the worker now
+        self._heal_job = None
+        self._heal_error = None
+        self._heal_q = queue.Queue()
 
         # Thread-draw mode: click to place centerline points for a missed thread
         self.thread_draw_mode = False
@@ -571,6 +721,44 @@ class DustDebugUI(DebugUIBase):
         self.remove_missed_btn.setEnabled(False)
 
     def __init__(self, session_dir):
+        # A saved ground-truth session is READ-ONLY (as auto_negadoctor's, since
+        # 2026-12-09: edits auto-saved into the opened session would change the
+        # ground truth under the calibrations run on it). The window edits a
+        # WORKING COPY in the temp folder (retouch_gt.STORE.open_working_copy);
+        # `_gt_source` is the saved session (its roll's JPEGs + transform params,
+        # the title, where Save as new writes next to), and "Save as new
+        # ground-truth session…" is the only way to keep edits — closing with
+        # unsaved ones asks (_on_close). Opened from the calibration manager's
+        # Ground truth tab or by darktable's Apply From Folder.
+        self._gt_source = None
+        self._gt_work = None
+        # {frame index: the spot set the frame showed} while a 'Detect with:'
+        # re-detect of a ground-truth frame runs — _gt_keep_approved keeps it
+        self._gt_approved = {}
+        # how a re-detect of a saved ground-truth frame keeps its approved
+        # result (_gt_keep_approved): "picture" = by what the brushes heal to
+        # (retouch_gt.same_picture: the score's regions + tolerance), "brush" =
+        # brush by brush (GT_SAME_BRUSH_REL). Ground truth → Re-detect keeps
+        # the approved result by …
+        self._gt_match_var = Var("picture")
+        # {stem: {"captured": (approved, notes), "mode", "sig": the marking it
+        # installed}}: the next re-detect keeps the SAME approved set while the
+        # frame is unedited (no drift over several switches), a mode switch
+        # redoes the match (_reapply_gt_match)
+        self._gt_installed = {}
+        self._gt_rematching = False
+        # {_detect_key: (spots, rejected)}: every detection this window made, so
+        # switching back to a preset (or revisiting a frame) needs no detection
+        self._detect_cache = {}
+        if session_dir:
+            import retouch_gt
+            if retouch_gt.STORE.gt_session_roll(session_dir, retouch_gt.ROLLS_DIR):
+                self._gt_source = Path(session_dir).resolve()
+                self._gt_work = self._open_gt_working_copy(self._gt_source)
+                session_dir = str(self._gt_work)
+        # the folder darktable's Lua chose (Apply From Folder): its hand-off
+        # files go there even after a Save as new repoints the window
+        self._gt_opened = self._gt_source
         super().__init__(session_dir)
         # Give the (expandable) params table the majority of the right panel: keep
         # the spots tree at a compact ~8-row baseline and stop it from claiming the
@@ -623,6 +811,8 @@ class DustDebugUI(DebugUIBase):
         # preset (lazy — detection is full-res + slow) when 'live' is on screen.
         if getattr(self, "review_mode", False):
             self.after_idle(self._ensure_live_for_current)
+        else:
+            self.after_idle(self._ensure_preset_for_current)
         # Show THIS frame's param overrides in the params table.
         if hasattr(self, "params_tree"):
             self._populate_params_table()
@@ -653,6 +843,8 @@ class DustDebugUI(DebugUIBase):
         cfg = (self._cfg_for_selection() if hasattr(self, "_preset_var")
                else detect_dust.DEFAULT_TUNING)
         ml = self._ml_model_path()
+        self._bg_with = (self._preset_var.get() if hasattr(self, "_preset_var")
+                         else "(live default)", cfg, ml)
         self._update_detect_progress()
         if self.images[self.current_idx].get("_detect_pending"):
             self._show_canvas_message(f"Detecting roll…  (0/{self._bg_total})")
@@ -701,9 +893,13 @@ class DustDebugUI(DebugUIBase):
                 i, spots, rej, err = item
                 if spots is not None and 0 <= i < len(self.images):
                     img = self.images[i]
+                    label, cfg_bg, ml_bg = self._bg_with
+                    self._detect_cache[self._detect_key(img, cfg_bg, ml_bg)] = \
+                        copy.deepcopy((spots, rej or []))
                     img["detected"] = spots
                     img["rejected"] = rej or []
                     img["_detect_pending"] = False
+                    img["_detected_with"] = label
                     # Re-seed this frame's annotations now that its detected spots
                     # exist: a clean state, then re-load any saved
                     # {stem}_annotations.json so FPs / overrides (stored by coords /
@@ -809,6 +1005,15 @@ class DustDebugUI(DebugUIBase):
                             "Show/hide rejected candidates (select one to see why the "
                             "detector dropped it)")
         self._update_group_toggle_btns()
+        self.heal_btn = self.toolbar_button(row, "", self._toggle_heal_preview)
+        self.attach_tooltip(
+            self.heal_btn,
+            "Healed preview (V): show the frame healed with the brushes darktable "
+            "gets on apply (detected − false positives + your edits + missed dust "
+            "and threads), re-healed after every change. darktable's heal, run on "
+            "this export (darktable heals the negative): close, not bit-exact. "
+            "H hides the markers.")
+        self._update_heal_btn()
         self.toolbar_separator(row)
         # Annotation counts (was the label atop the old bottom button column).
         self.count_label = self.toolbar_label(row, "FP: 0 | Missed: 0", fg="#dddddd")
@@ -852,7 +1057,10 @@ class DustDebugUI(DebugUIBase):
 
         # Right-aligned: review toggle + preset combo (matches negadoctor).
         self._review_preset = self._load_review_preset_env()
-        choices = ["(live default)"] + self._preset_names()
+        saved = (not getattr(self, "review_mode", False) and bool(self.images)
+                 and all("_saved_detection" in im for im in self.images))
+        choices = (([SAVED_PRESET] if saved else []) + ["(live default)"]
+                   + self._preset_names())
         if self._review_preset is not None:
             choices.append("(fitted — review)")
         start = "(fitted — review)" if self._review_preset is not None else choices[0]
@@ -927,6 +1135,159 @@ class DustDebugUI(DebugUIBase):
         self._redraw_markers()
 
     # ------------------------------------------------------------------
+    # Healed preview (V): the frame as the brushes heal it
+    # ------------------------------------------------------------------
+
+    def _toggle_heal_preview(self):
+        self.heal_preview_var.set(not self.heal_preview_var.get())
+        self._on_heal_preview_toggle()
+
+    def _on_heal_preview_toggle(self):
+        """The preview was switched (V, toolbar, View menu)."""
+        self._update_heal_btn()
+        self._redraw()
+
+    def _heal_state(self, cur=False):
+        """'off' / 'healed' (the canvas shows the current brushes healed) /
+        'healing' (a heal is pending or running; the last one may show) /
+        'error'. cur = _heal_target() when the caller has it."""
+        if not self.heal_preview_var.get():
+            return "off"
+        if self._heal_error:
+            return "error"
+        if cur is False:
+            cur = self._heal_target()
+        hv = self._heal_view
+        if cur is not None and hv is not None and hv[:2] == cur[:2]:
+            return "healed"
+        return "healing"
+
+    def _update_heal_btn(self, cur=False):
+        if not hasattr(self, "heal_btn"):
+            return
+        text, fg = {"off": ("○ Original", "#9a9a9a"),
+                    "healed": ("◐ Healed", "#7cfc7c"),
+                    "healing": ("◐ Healing…", "#ffd27f"),
+                    "error": ("◐ Heal failed", "#ff6666")}[self._heal_state(cur)]
+        self.heal_btn.setText(text)
+        set_fg(self.heal_btn, fg)
+
+    def _heal_target(self):
+        """(stem, brush key, spots) the current frame heals with — what
+        darktable gets on apply — or None (no frame, detection pending)."""
+        if not self.images or self.pil_image is None:
+            return None
+        img = self.images[self.current_idx]
+        if img.get("_detect_pending"):
+            return None
+        spots = self._final_spots_for_apply(img)
+        return img["stem"], tuple(self._brush_key(s) for s in spots), spots
+
+    def _heal_sync(self):
+        """On every marker redraw: when the preview is on and the healed frame
+        isn't of the current brushes, heal again (debounced; a drag ends first)."""
+        if not self.heal_preview_var.get():
+            return
+        cur = self._heal_target()
+        hv = self._heal_view
+        if cur is None or (hv is not None and hv[:2] == cur[:2]) \
+                or self._heal_running == cur[:2]:
+            self._heal_wanted = None          # back to what shows / is healing
+            if self._heal_job is not None:
+                self.after_cancel(self._heal_job)
+                self._heal_job = None
+            self._update_heal_btn(cur)
+            return
+        self._heal_wanted = cur
+        if self._heal_job is not None:
+            self.after_cancel(self._heal_job)
+        self._heal_job = self.after(150, self._start_heal)
+        self._update_heal_btn(cur)
+
+    def _start_heal(self):
+        self._heal_job = None
+        want, self._heal_wanted = self._heal_wanted, None
+        if want is None or self._heal_running is not None:
+            self._heal_wanted = self._heal_wanted or want   # after the running one
+            return
+        stem, key, spots = want
+        if not self.images or self.images[self.current_idx]["stem"] != stem:
+            return
+        pil = self.pil_image
+        base = self._heal_base
+        if base is None or base[0] != stem or base[1] != id(pil):
+            import numpy as np
+            base = (stem, id(pil), np.asarray(pil.convert("RGB")))
+            self._heal_base = base
+        src = base[2]
+        spots = copy.deepcopy(spots)
+        self._heal_running = (stem, key)
+        q = self._heal_q
+
+        def work():
+            try:
+                import numpy as np
+                from PIL import Image
+                import heal_render as hr
+                out = src.copy()
+                f = src.astype(np.float32)
+                h, w = f.shape[:2]
+                for s in spots:            # in order, as darktable does
+                    win = hr.heal_one(f, s, w, h)
+                    if win is None:
+                        continue
+                    x0, y0, m = win
+                    mh, mw = m.shape
+                    region = out[y0:y0 + mh, x0:x0 + mw]
+                    region[m] = np.clip(f[y0:y0 + mh, x0:x0 + mw][m] + 0.5,
+                                        0, 255).astype(np.uint8)
+                q.put((stem, key, Image.fromarray(out)))
+            except Exception as e:   # noqa: BLE001
+                q.put((stem, key, e))
+
+        threading.Thread(target=work, daemon=True).start()
+        self.after(40, self._poll_heal)
+
+    def _poll_heal(self):
+        try:
+            stem, key, res = self._heal_q.get_nowait()
+        except queue.Empty:
+            self.after(40, self._poll_heal)
+            return
+        self._heal_running = None
+        if isinstance(res, Exception):
+            self._heal_error = str(res)
+            print(f"Healed preview failed on {stem}: {res}")
+            self._update_heal_btn()
+            return
+        self._heal_error = None
+        self._heal_view = (stem, key, res)
+        if self._heal_wanted is not None and self._heal_job is None:
+            self._heal_job = self.after(1, self._start_heal)   # changed meanwhile
+        if (self.heal_preview_var.get() and self.images
+                and self.images[self.current_idx]["stem"] == stem):
+            self._redraw()           # → _redraw_markers → _heal_sync
+        else:
+            self._update_heal_btn()
+
+    def view_image(self, pil):
+        """The canvas bitmap: the healed frame while the preview is on (the last
+        heal of THIS frame while a newer one runs), else the original."""
+        hv = self._heal_view
+        if (self.heal_preview_var.get() and hv is not None and self.images
+                and hv[0] == self.images[self.current_idx]["stem"]):
+            return hv[2]
+        return pil
+
+    def _view_key(self):
+        hv = self._heal_view
+        return (self.heal_preview_var.get(), id(hv[2]) if hv is not None else None)
+
+    def _redraw_markers(self):
+        super()._redraw_markers()
+        self._heal_sync()
+
+    # ------------------------------------------------------------------
     # Detection-params table (per-frame overrides + on-demand re-detect)
     # ------------------------------------------------------------------
 
@@ -963,6 +1324,8 @@ class DustDebugUI(DebugUIBase):
     @staticmethod
     def _param_value_str(name, val):
         import tuning
+        if name in tuning.STR_FIELDS:
+            return str(val)
         if name in tuning.BOOL_FIELDS:
             return "True" if val else "False"
         if name in tuning.TUPLE_FIELDS:
@@ -1401,6 +1764,9 @@ class DustDebugUI(DebugUIBase):
         view.addSeparator()
         self.menu_check(view, "Rejected candidates", self.show_rejected_var,
                         self._on_rejected_toggle)
+        view.addSeparator()
+        self.menu_check(view, "Healed preview (the brushes applied)",
+                        self.heal_preview_var, self._on_heal_preview_toggle, "V")
         # The calibration-review source switcher is a RADIO submenu (the bullet
         # shows the current source) and is present ONLY in a --review session
         # (run_calibration.py --review).
@@ -1422,7 +1788,8 @@ class DustDebugUI(DebugUIBase):
     _SHORTCUTS_TEXT = (
         "MOUSE\n"
         "  Scroll                zoom in / out\n"
-        "  Scroll (1 spot sel'd) adjust radius correction\n"
+        "  Scroll (1 spot sel'd) adjust radius correction (a missed\n"
+        "                        dust / thread: resize it)\n"
         "  Middle drag           pan\n"
         "  Click                 select marker\n"
         "  Drag                  multi-select\n"
@@ -1433,14 +1800,18 @@ class DustDebugUI(DebugUIBase):
         "  Space / B   next / previous image\n"
         "  R           rejected → missed\n"
         "              (review session: cycle fitted / GT / live)\n"
-        "  T           draw missed thread (click pts, Enter=done, Esc=cancel)\n"
+        "  T           draw missed thread (click pts or drag freehand,\n"
+        "              Enter=done, Esc=cancel; select it + scroll = width)\n"
         "  G           boost region: drag a rect over missed dust, re-detect it\n"
         "              there at raised sensitivity (× in toolbar); Esc=exit\n"
         "              (⚡ Auto button = escalate × until it finds something)\n"
         "  M           mark false positive\n"
         "  C           clear FP mark\n"
-        "  Del         remove missed marker\n"
+        "  Del         remove hand-added dust / thread, or a spot a boost\n"
+        "              added (a detected spot: mark it FP)\n"
         "  Note box    comment on the selected object (saves as you type)\n"
+        "  V           healed preview on / off: the frame healed with the\n"
+        "              brushes darktable gets on apply (H hides the markers)\n"
         "  H           hide / show all markers\n"
         "  P           display color management on / off (sRGB->monitor)\n"
         "  + / -       zoom ×2 / ÷2     Arrows pan (Shift = fast)\n"
@@ -1572,7 +1943,7 @@ class DustDebugUI(DebugUIBase):
         if not hasattr(self, "_preset_var"):
             return detect_dust.DEFAULT_TUNING
         sel = self._preset_var.get()
-        if sel == "(live default)":
+        if sel in ("(live default)", SAVED_PRESET):
             return detect_dust.DEFAULT_TUNING
         if sel == "(fitted — review)" and self._review_preset is not None:
             return self._review_preset
@@ -1653,11 +2024,50 @@ class DustDebugUI(DebugUIBase):
         cfg = self._effective_cfg()   # base preset + this frame's param overrides
         ml = self._ml_model_path()
         idx = self.current_idx
+        label = self._preset_var.get()
         if not hasattr(self, "_detect_q"):
             self._detect_q = queue.Queue()
         if getattr(self, "_detecting", False):
-            return   # one at a time; the combo selection persists for next time
+            return   # one at a time; the frame on screen catches up when it lands
+        if label == SAVED_PRESET and not self._param_overrides():
+            if "_saved_detection" not in img:
+                return
+            key, got = None, img["_saved_detection"]
+        else:            # (as saved) + this frame's param edits: the default + them
+            key = self._detect_key(img, cfg, ml)
+            got = self._detect_cache.get(key)
+        if self._gt_work is not None and not getattr(self, "review_mode", False):
+            # a saved ground-truth frame keeps the result it shows: the new
+            # detections become the auto column, the differences your marks
+            # (_gt_keep_approved, when the detection lands)
+            self._gt_approved[idx] = self._gt_capture(img)
+        match_mode = self._gt_match_var.get() if idx in self._gt_approved else None
+        approved_spots = (copy.deepcopy(self._gt_approved[idx][0])
+                          if match_mode == "picture" else None)
+
+        def match(spots):
+            """(mode, same) for _install_gt_approved; the picture mode compares
+            here, off the GUI thread (a heal of both sets, ~1 s full-res)."""
+            if match_mode is None:
+                return None
+            if match_mode == "picture":
+                return "picture", self._same_picture_safe(path, approved_spots, spots)
+            return "brush", None
         self._detecting = True
+        if got is not None:
+            # detected with these exact values before (or the saved detections):
+            # no detection — the same landing as a fresh one
+            spots, rej = copy.deepcopy(got)
+            if match_mode != "picture":
+                self._detect_q.put((idx, spots, rej, None, label, None, match(spots)))
+                self.after(0, self._poll_detect)
+                return
+            self._show_canvas_message(
+                f"Comparing {img['stem']} with its approved picture …")
+            threading.Thread(target=lambda: self._detect_q.put(
+                (idx, spots, rej, None, label, None, match(spots))), daemon=True).start()
+            self.after(150, self._poll_detect)
+            return
         # SHARED canvas progress overlay (common/debug_ui_base.py) — same machinery
         # negadoctor uses for process_roll / preset switches. Detection has no
         # sub-progress, so _poll_detect heartbeats the bar while it runs.
@@ -1670,16 +2080,18 @@ class DustDebugUI(DebugUIBase):
             try:
                 spots, rej, err, _ls = detect_dust.detect(
                     path, collect_rejects=True, ml_model_path=ml, cfg=cfg)
-                self._detect_q.put((idx, spots or [], rej or [], err))
+                m = None if err else match(spots or [])
+                self._detect_q.put((idx, spots or [], rej or [], err, label,
+                                    None if err else key, m))
             except Exception as ex:   # noqa: BLE001
-                self._detect_q.put((idx, None, None, str(ex)))
+                self._detect_q.put((idx, None, None, str(ex), label, None, None))
 
         threading.Thread(target=work, daemon=True).start()
         self.after(150, self._poll_detect)
 
     def _poll_detect(self):
         try:
-            idx, spots, rej, err = self._detect_q.get_nowait()
+            idx, spots, rej, err, label, key, match = self._detect_q.get_nowait()
         except queue.Empty:
             # Indeterminate heartbeat: nudge the overlay bar forward while the
             # (single-image, ~tens-of-seconds) detection runs, so it doesn't stall.
@@ -1689,6 +2101,11 @@ class DustDebugUI(DebugUIBase):
         self._detecting = False
         self._set_analyzing_pct(100.0)
         self._clear_canvas_message()
+        approved = self._gt_approved.pop(idx, None)   # also when detection failed
+        if spots is None and 0 <= idx < len(self.images):
+            self.images[idx]["_detect_error_with"] = label    # no automatic retry
+        if spots is not None and key is not None:
+            self._detect_cache[key] = copy.deepcopy((spots, rej or []))
         if spots is not None and 0 <= idx < len(self.images):
             img = self.images[idx]
             if getattr(self, "review_mode", False):
@@ -1713,22 +2130,83 @@ class DustDebugUI(DebugUIBase):
                 img["detected"] = spots
                 img["rejected"] = rej or []
                 img["_detect_pending"] = False
-                if idx == self.current_idx:
+                img["_detected_with"] = label
+                img.pop("_detect_error_with", None)
+                note = None
+                if approved is not None:
+                    mode, same = match or ("brush", None)
+                    note = self._install_gt_approved(img, approved, mode, same)
+                else:
                     # Reset annotation state (detected indices changed) then RELOAD
                     # the saved {stem}_annotations.json — same as _poll_bg_detect —
                     # so a preset re-detect keeps the user's missed_dust / missed_
                     # threads / FPs (coord-matched) instead of silently dropping the
-                    # imported/hand-added ground truth.
+                    # imported/hand-added ground truth. Also when the user moved
+                    # on meanwhile: the frame's markings must index the new spots.
                     self.annotations[img["stem"]] = self.new_annotation_state(img)
                     self._load_existing_annotations_for(img)
+                    self._frame_spots_changed(img)
+                if idx == self.current_idx:
                     self.reset_selection()
                     self._populate_items_list()
                     self._redraw()
                     self.update_counts()
                     if hasattr(self, "params_tree"):
                         self._populate_params_table()
+                    if note:
+                        self._set_info_text(note)
         if hasattr(self, "_detect_status"):
             self._detect_status.setText(("" if not err else f"error: {err}"))
+        # the user may have moved to another frame meanwhile
+        self.after_idle(self._ensure_preset_for_current)
+        # … or switched how a ground-truth frame keeps its result
+        self.after_idle(self._reapply_gt_match)
+
+    def _detect_key(self, img, cfg, ml):
+        """What a frame's detection depends on: the export, every value of the
+        effective preset, the RF post-filter's model + the NN dust model's files
+        (the same values give the same detection — the cache's key)."""
+        import detect_dust
+        import tuning
+        rf = ml or detect_dust._DEFAULT_ML_MODEL_PATH
+        try:
+            rf_sig = os.stat(rf).st_mtime_ns
+        except OSError:
+            rf_sig = None
+        nn = None
+        if getattr(cfg, "DOT_NN_MODEL", ""):
+            try:
+                import dust_nn
+                d = dust_nn.resolve_model_dir(cfg.DOT_NN_MODEL)
+                nn = (str(d.resolve()), (d / dust_nn.META_FILE).stat().st_mtime_ns,
+                      (d / dust_nn.WEIGHTS_FILE).stat().st_mtime_ns)
+            except (OSError, ValueError):
+                nn = "?"
+        p = img.get("image_path")
+        try:
+            p_sig = os.stat(p).st_mtime_ns if p else None
+        except OSError:
+            p_sig = None
+        return (p, p_sig, json.dumps(tuning.to_mapping(cfg), sort_keys=True, default=str),
+                rf, rf_sig, nn)
+
+    def _ensure_preset_for_current(self):
+        """The frame on screen shows detections made with the 'Detect with:'
+        selection: one reached after a switch (only the frame on screen is
+        detected on the switch) is detected now — or taken from the cache when
+        these values detected it before. Not in a review (its own 'live' logic)."""
+        if (getattr(self, "review_mode", False) or not self.images
+                or not hasattr(self, "_preset_var")):
+            return
+        if getattr(self, "_bg_active", False) or getattr(self, "_detecting", False):
+            return
+        img = self.images[self.current_idx]
+        label = self._preset_var.get()
+        if img.get("_detect_pending") or img.get("_detected_with", label) == label:
+            return
+        if img.get("_detect_error_with") == label:
+            return
+        self._redetect_current()
 
     # ------------------------------------------------------------------
     # Boost region: re-detect a user-drawn rectangle at raised sensitivity
@@ -1792,6 +2270,8 @@ class DustDebugUI(DebugUIBase):
         "too_small": "MIN_SPOT_AREA_FRAC",
         "too_large": "MAX_SPOT_AREA_FRAC",
         "isolation": "MAX_NEARBY_ACCEPTED (ISOLATION_RADIUS_FRAC)",
+        # the NN dust model (dust_nn) judged it: p below its threshold
+        "nn":        "DOT_NN_MIN_P (0 = the model's own threshold; model DOT_NN_MODEL)",
     }
     _REJECT_SHAPE_PARAMS = {
         "aspect":      "MIN_ASPECT_RATIO",
@@ -1825,6 +2305,11 @@ class DustDebugUI(DebugUIBase):
                     "width↔STROKE_MAX_WIDTH_FRAC · elong↔STROKE_MIN_ELONGATION · "
                     "texture↔STROKE_MAX_BAND_TEXTURE/STROKE_MAX_CONTEXT_TEXTURE · "
                     "crispness↔STROKE_MIN_CRISPNESS · excess_sat↔STROKE_MAX_EXCESS_SAT")
+        if spot.get("nn_p") is not None:
+            return (f"governing params: the dust model (DOT_NN_MODEL) gave p="
+                    f"{float(spot['nn_p']):.2f} ≥ its threshold (DOT_NN_MIN_P; 0 = "
+                    "the model's own); it weighs the cascade's verdict, so the dot "
+                    "gates still feed it · brush↔ENC_RADIUS_SCALE")
         return ("governing params: area↔MIN_SPOT_AREA_FRAC/MAX_SPOT_AREA_FRAC · "
                 "contrast↔NOISE_THRESHOLD_MULTIPLIER (LARGE_SPOT_MIN_CONTRAST) · "
                 "texture↔MAX_LOCAL_TEXTURE_SMALL/LARGE · "
@@ -1838,7 +2323,7 @@ class DustDebugUI(DebugUIBase):
         if not spot.get("boosted"):
             return ""
         note = (f"\n  ⚡ BOOSTED ×{spot.get('boost_factor', 0):.1f} — region "
-                f"re-detect (not vanilla params)")
+                f"re-detect (not vanilla params); Del removes it")
         base_cfg = self._effective_cfg()
         min_dim = min(img_dict.get("width") or 0, img_dict.get("height") or 0)
         helped = self._boost_responsible_params(spot, base_cfg, min_dim)
@@ -1899,6 +2384,11 @@ class DustDebugUI(DebugUIBase):
             if exsat > base_cfg.STROKE_MAX_EXCESS_SAT:
                 out.append(f"excess sat {exsat:.1f} "
                            f"(STROKE_MAX_EXCESS_SAT, base ≤{base_cfg.STROKE_MAX_EXCESS_SAT:g})")
+        elif spot.get("nn_p") is not None:
+            thr = self._nn_dot_threshold(base_cfg)
+            if thr is not None and float(spot["nn_p"]) < thr:
+                out.append(f"dust model p {float(spot['nn_p']):.2f} "
+                           f"(DOT_NN_MIN_P, base ≥{thr:.2f})")
         else:
             ratio = contrast / max(texture, 0.1)
             if ratio < base_cfg.MIN_CONTRAST_TEXTURE_RATIO:
@@ -1920,6 +2410,21 @@ class DustDebugUI(DebugUIBase):
                 name = "MAX_LOCAL_TEXTURE_SMALL" if small else "MAX_LOCAL_TEXTURE_LARGE"
                 out.append(f"texture {texture:.1f} ({name}, base ≤{cap:g})")
         return out
+
+    @staticmethod
+    def _nn_dot_threshold(cfg):
+        """The p from which cfg's NN dust model accepts a dot (DOT_NN_MIN_P, or
+        the model's own threshold), or None when cfg uses the gate cascade / the
+        model can't load."""
+        if not getattr(cfg, "DOT_NN_MODEL", ""):
+            return None
+        if getattr(cfg, "DOT_NN_MIN_P", 0.0) > 0:
+            return float(cfg.DOT_NN_MIN_P)
+        try:
+            import dust_nn
+            return float(dust_nn.get_model(cfg.DOT_NN_MODEL).threshold)
+        except (OSError, ValueError, KeyError):
+            return None
 
     def _boosted_cfg(self, base, boost):
         """A COPY of `base` (a tuning.Tuning) with the dust-sensitivity constants
@@ -1945,6 +2450,11 @@ class DustDebugUI(DebugUIBase):
                 if cap is not None:
                     val = min(val, cap)
                 changes[name] = _coerce_param(name, val)
+        # an NN dust model decides the dots on top of those gates (it sees
+        # their verdict): its acceptance probability is divided by × too
+        thr = self._nn_dot_threshold(base)
+        if thr is not None:
+            changes["DOT_NN_MIN_P"] = max(thr / boost, 1e-4)
         try:
             return base._replace(**changes)
         except (ValueError, TypeError):
@@ -2107,6 +2617,11 @@ class DustDebugUI(DebugUIBase):
         _i, (rx1, ry1, rx2, ry2), auto = pend
         boost = float(level) if level else 1.0
         added = self._merge_boost_spots(idx, spots, rx1, ry1, rx2, ry2, boost)
+        if added:
+            # the new spots are detections the folder must keep (a saved
+            # session's working copy, a darktable temp session)
+            self._frame_spots_changed(self.images[idx])
+            self._auto_save(self.images[idx]["stem"])
         if idx == self.current_idx:
             self.reset_selection()
             self._populate_items_list()
@@ -2116,8 +2631,8 @@ class DustDebugUI(DebugUIBase):
         if added:
             self._set_info_text(
                 f"{lead}: added {added} new spot(s) in the region.\n"
-                f"  Marked BOOSTED (teal). Mark any wrong one FP (M); scroll a\n"
-                f"  selected spot to fix its radius.")
+                f"  Marked BOOSTED (teal). Select a wrong one + Del removes it;\n"
+                f"  scroll a selected spot to fix its radius.")
         elif auto:
             top = f"{BOOST_AUTO_LEVELS[-1]:g}"
             self._set_info_text(
@@ -2196,14 +2711,16 @@ class DustDebugUI(DebugUIBase):
     def build_feature_menus(self, menubar):
         """The 'Annotate' cascade — the edit actions that used to be the
         lower-left button column (SHOW_BOTTOM_BUTTONS is False, like
-        auto_negadoctor). 'Remove missed' is enabled only when a missed marker
-        is selected (self.remove_missed_btn is that menu QAction)."""
+        auto_negadoctor). 'Remove (hand-added / boosted)' is enabled only when
+        something removable is selected (_removable_selected;
+        self.remove_missed_btn is that menu QAction)."""
         ann = self.menu_cascade(menubar, "Annotate")
         self.menu_command(ann, "Rejected → Missed", self._mark_rejected_as_missed, "R")
         self.menu_command(ann, "Mark false positive", self._mark_fp, "M")
         self.menu_command(ann, "Clear FP mark", self._clear_fp, "C")
         self.remove_missed_btn = self.menu_command(
-            ann, "Remove missed", self._remove_missed, "Del", enabled=False)
+            ann, "Remove (hand-added / boosted)", self._remove_missed, "Del",
+            enabled=False)
         ann.addSeparator()
         self.menu_command(ann, "Draw missed thread", self._toggle_thread_draw, "T")
         self.menu_command(ann, "Boost region (find missed dust)",
@@ -2212,6 +2729,655 @@ class DustDebugUI(DebugUIBase):
                           lambda: self._toggle_boost_region(auto=True))
         ann.addSeparator()
         self.menu_command(ann, "Clear selection", self._clear_selection)
+        gt = self.menu_cascade(menubar, "Ground truth")
+        self.menu_command(gt, "Save as ground-truth roll…", self._save_as_gt_roll,
+                          enabled=self._gt_source is None)
+        # a saved session is read-only: this is the only way to keep edits
+        self.menu_command(gt, "Save as new ground-truth session…",
+                          self._save_as_new_gt_session,
+                          enabled=self._gt_source is not None)
+        gt.addSeparator()
+        how = self.menu_cascade(gt, "Re-detect keeps the approved result by")
+        self.menu_radio(how, "Healed picture (what the brushes heal to)",
+                        self._gt_match_var, "picture", self._on_gt_match_mode)
+        self.menu_radio(how, "Brushes (each brush as it was)",
+                        self._gt_match_var, "brush", self._on_gt_match_mode)
+
+    # -- Ground truth → Save as ground-truth roll… (retouch_gt, common/gt_store) --
+    def _gt_roll_dialog(self, guess):
+        """Ask the roll id + session folder. Returns (roll_id, session_name) or
+        None."""
+        from PySide6 import QtWidgets
+        from common import gt_store as gs
+        dlg = QtWidgets.QDialog(self.root)
+        dlg.setWindowTitle("Save as ground-truth roll")
+        form = QtWidgets.QFormLayout(dlg)
+        intro = QtWidgets.QLabel(
+            "Copies this session's detections + markings and hard-links its JPEG "
+            "exports into the calibration fixtures — the dust calibration's ground "
+            "truth.\n\nYou reviewed the dust: a frame you didn't touch counts as "
+            "correct exactly as shown, and each frame's ground truth is the brushes "
+            "it shows now (what darktable gets on apply).")
+        intro.setWordWrap(True)
+        form.addRow(intro)
+        roll_edit = QtWidgets.QLineEdit(guess or "")
+        form.addRow("roll id", roll_edit)
+        sess_edit = QtWidgets.QLineEdit(gs.default_session_name())
+        form.addRow("session folder", sess_edit)
+        form.addRow(QtWidgets.QLabel("→ auto_retouch/tests/fixtures/rolls/<roll id>/"))
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok
+                                        | QtWidgets.QDialogButtonBox.Cancel)
+        bb.accepted.connect(dlg.accept)
+        bb.rejected.connect(dlg.reject)
+        form.addRow(bb)
+        if dlg.exec() != QtWidgets.QDialog.Accepted:
+            return None
+        return roll_edit.text().strip(), sess_edit.text().strip()
+
+    def _gt_save_refusal(self):
+        """Why this window can't be saved as a ground-truth roll, or None."""
+        import retouch_gt
+        if not self.images:
+            return "there are no frames"
+        if getattr(self, "review_mode", False):
+            return "a calibration review session isn't ground truth"
+        if getattr(self, "sensor_mode", False):
+            return "a sensor-dust session isn't film-dust ground truth"
+        if (self._gt_source is not None
+                or retouch_gt.STORE.gt_session_roll(self.session_dir, retouch_gt.ROLLS_DIR)):
+            return ("this window shows a saved ground-truth session — use Ground "
+                    "truth → Save as new ground-truth session… to keep edits")
+        pending = [im["stem"] for im in self.images if im.get("_detect_pending")]
+        if pending:
+            return (f"detection is still running ({len(pending)} frame(s) to go) — "
+                    "save once every frame shows its spots")
+        return None
+
+    def _save_as_gt_roll(self):
+        """Put this session's frames + detections + markings into the
+        calibration fixtures (retouch_gt.STORE.save_gt_roll), each frame's
+        marking carrying the spots the screen shows."""
+        from PySide6 import QtWidgets
+        import retouch_gt
+        from common import gt_store as gs
+        title = "Save as ground-truth roll"
+        why = self._gt_save_refusal()
+        if why:
+            QtWidgets.QMessageBox.information(self.root, title, f"Can't save: {why}.")
+            return
+        # the folder must hold what the screen shows: the detections the
+        # markings index into, and every frame's marking
+        self._persist_debug_spots()
+        for img in self.images:
+            if img["stem"] not in self.annotations:
+                self.annotations[img["stem"]] = self.new_annotation_state(img)
+            self._auto_save(img["stem"])
+        got = self._gt_roll_dialog(gs.guess_roll_id(self.session_dir))
+        if not got:
+            return
+        roll_id, session_name = got
+        lines = []
+        try:
+            retouch_gt.STORE.save_gt_roll(
+                self.session_dir, roll_id, session_name, reviewed=["dust"],
+                stems=[im["stem"] for im in self.images],
+                rolls_dir=retouch_gt.ROLLS_DIR, shown=self._shown_records(),
+                log=lines.append)
+            report = retouch_gt.check_text()
+        except Exception as e:   # noqa: BLE001
+            QtWidgets.QMessageBox.critical(self.root, title, str(e))
+            return
+        QtWidgets.QMessageBox.information(self.root, title,
+                                          "\n".join(lines) + "\n\n" + report)
+
+    # -- a saved ground-truth session is read-only: Save as new -----------------
+    # GT_UNSAVED_CHOICE / GT_RECOVER_CHOICE / GT_NEW_SESSION_NAME answer the
+    # questions without a dialog (tests): "save" / "discard" / "cancel", True
+    # (recover) / False, and the new session's folder name.
+    GT_UNSAVED_CHOICE = None
+    GT_RECOVER_CHOICE = None
+    GT_NEW_SESSION_NAME = None
+
+    def _gt_new_session_dialog(self, roll_id, old_session):
+        """Ask the new session's folder name. Returns it, or None."""
+        if self.GT_NEW_SESSION_NAME is not None:
+            return self.GT_NEW_SESSION_NAME
+        from PySide6 import QtWidgets
+        from common import gt_store as gs
+        dlg = QtWidgets.QDialog(self.root)
+        dlg.setWindowTitle("Save as new ground-truth session")
+        form = QtWidgets.QFormLayout(dlg)
+        intro = QtWidgets.QLabel(
+            f"Saves what this window shows as a NEW session of roll {roll_id}. "
+            f"{old_session} stays as it is (a saved session never changes); this "
+            "window then shows the new one.\n\nYou reviewed the dust: a frame you "
+            "didn't touch counts as correct exactly as shown.")
+        intro.setWordWrap(True)
+        form.addRow(intro)
+        sess_edit = QtWidgets.QLineEdit(gs.default_session_name())
+        form.addRow("session folder", sess_edit)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok
+                                        | QtWidgets.QDialogButtonBox.Cancel)
+        bb.accepted.connect(dlg.accept)
+        bb.rejected.connect(dlg.reject)
+        form.addRow(bb)
+        if dlg.exec() != QtWidgets.QDialog.Accepted:
+            return None
+        return sess_edit.text().strip() or None
+
+    def _save_as_new_gt_session(self):
+        """Ground truth → Save as new ground-truth session… (a saved session,
+        which is read-only): write what the window shows — its working copy — as
+        a new session of the same roll (retouch_gt.STORE.save_gt_session_as);
+        the window then shows the new session (read-only too, on a fresh working
+        copy). The opened session is never written. Returns True when saved."""
+        from PySide6 import QtWidgets
+        import retouch_gt
+        title = "Save as new ground-truth session"
+        if not self.images or self._gt_source is None:
+            return False
+        busy = [im["stem"] for im in self.images if im.get("_detect_pending")]
+        if (busy or getattr(self, "_detecting", False) or self._gt_approved
+                or self._gt_rematching):
+            QtWidgets.QMessageBox.information(
+                self.root, title, "Wait for the detection to finish first.")
+            return False
+        roll_dir, old = retouch_gt.STORE.gt_session_roll(self._gt_source,
+                                                         retouch_gt.ROLLS_DIR)
+        # the working copy must be what the screen shows: every frame's marking
+        # (+ its shown record) next to the detections it indexes into
+        shown = self._shown_records()
+        for img in self.images:
+            self._auto_save(img["stem"])
+        name = self._gt_new_session_dialog(roll_dir.name, old)
+        if not name:
+            return False
+        lines = []
+        try:
+            res = retouch_gt.STORE.save_gt_session_as(
+                self.session_dir, name, reviewed=["dust"],
+                stems=[im["stem"] for im in self.images], shown=shown,
+                log=lines.append, source=self._gt_source,
+                rolls_dir=retouch_gt.ROLLS_DIR)
+        except Exception as e:   # noqa: BLE001
+            QtWidgets.QMessageBox.critical(self.root, title, str(e))
+            return False
+        new = Path(res["session"])
+        lines.append(f"{old} is unchanged (a saved session never changes).")
+        self._gt_repoint(new)
+        lines.append(f"This window now shows {new.name}: further edits need "
+                     "another Save as new.")
+        if self.GT_NEW_SESSION_NAME is None:      # no dialog in tests
+            QtWidgets.QMessageBox.information(
+                self.root, title, "\n".join(lines) + "\n\n" + "\n".join(
+                    retouch_gt.roll_check_lines(roll_dir)))
+        else:
+            print("\n".join(lines))
+        return True
+
+    def _open_gt_working_copy(self, source):
+        """A fresh working copy of saved session `source`, after dealing with
+        the copies a crashed window left behind: one holding edits is offered
+        back (newest first; the edits then count as unsaved), one without is
+        removed. A copy of a window still running is left alone, and one that
+        another window opening this session takes first is skipped."""
+        import retouch_gt
+        from common import gt_store as gs
+        store, root = retouch_gt.STORE, retouch_gt.WORK_ROOT
+        work = store.open_working_copy(source, root=root, rolls_dir=retouch_gt.ROLLS_DIR)
+        for old, changed in store.leftover_copies(source, root=root):
+            old = gs.claim_leftover(old)
+            if old is None:         # another window opening this session took it
+                continue
+            if not changed:
+                gs.discard_working_copy(old)
+                continue
+            if self._ask_recover(source, old, store.changed_frames(old)):
+                store.recover_into(old, work)
+                gs.discard_working_copy(old)
+                break               # any older ones are offered next time
+            gs.discard_working_copy(old)
+        return work
+
+    def _ask_recover(self, source, old, frames):
+        """A window editing this session ended without closing (a crash) and
+        left unsaved edits in `old`: recover them? True = yes."""
+        if self.GT_RECOVER_CHOICE is not None:
+            return bool(self.GT_RECOVER_CHOICE)
+        from PySide6 import QtWidgets
+        import datetime as _dt
+        when = _dt.datetime.fromtimestamp(Path(old).stat().st_mtime)
+        names = ", ".join(frames[:8]) + (" …" if len(frames) > 8 else "")
+        ans = QtWidgets.QMessageBox.question(
+            None, "Unsaved ground-truth edits found",
+            f"A window editing {source.parent.name} · {source.name} ended without "
+            f"closing ({when:%Y-%m-%d %H:%M}) and left unsaved edits on "
+            f"{len(frames)} frame(s): {names}\n\n"
+            "Recover them into this window? (No discards them. The saved session "
+            "itself never changed.)",
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+            QtWidgets.QMessageBox.Yes)
+        return ans == QtWidgets.QMessageBox.Yes
+
+    def _gt_changed(self):
+        """Is there anything to save? The working copy (as saved by now) differs
+        from the session it started from."""
+        if self._gt_work is None:
+            return False
+        import retouch_gt
+        return retouch_gt.STORE.work_changed(self._gt_work)
+
+    def _gt_repoint(self, session):
+        """Show saved session `session` (just saved): a fresh working copy of it,
+        the old one removed."""
+        import retouch_gt
+        from common import gt_store as gs
+        old = self._gt_work
+        self._gt_source = Path(session).resolve()
+        self._gt_work = retouch_gt.STORE.open_working_copy(
+            self._gt_source, root=retouch_gt.WORK_ROOT, rolls_dir=retouch_gt.ROLLS_DIR)
+        self.session_dir = self.export_dir = self._session_dir = str(self._gt_work)
+        gs.discard_working_copy(old)
+        self._gt_installed = {}      # what was just saved is the approved result
+        self._update_title()
+
+    def _ask_unsaved_gt(self):
+        """Closing with unsaved edits in a saved (read-only) session: "save" /
+        "discard" / "cancel"."""
+        if self.GT_UNSAVED_CHOICE is not None:
+            return self.GT_UNSAVED_CHOICE
+        from PySide6 import QtWidgets
+        import retouch_gt
+        box = QtWidgets.QMessageBox(self.root)
+        box.setWindowTitle("Unsaved ground-truth edits")
+        box.setIcon(QtWidgets.QMessageBox.Warning)
+        frames = retouch_gt.STORE.changed_frames(self._gt_work)
+        box.setText(
+            f"{self._gt_source.name} is a saved ground-truth session: it never "
+            "changes, so your edits in this window are not saved anywhere yet"
+            + (f" ({len(frames)} frame(s) changed)." if frames else ".")
+            + "\n\nSave them as a new ground-truth session, or discard them?")
+        save = box.addButton("Save as new session…", QtWidgets.QMessageBox.AcceptRole)
+        discard = box.addButton("Discard edits", QtWidgets.QMessageBox.DestructiveRole)
+        box.addButton("Cancel", QtWidgets.QMessageBox.RejectRole)
+        box.setDefaultButton(save)
+        box.exec()
+        clicked = box.clickedButton()
+        return "save" if clicked is save else "discard" if clicked is discard \
+            else "cancel"
+
+    # -- a preset switch keeps the picture a ground-truth frame approved --------
+    @staticmethod
+    def _brush_key(s):
+        """What a brush heals: kind, radius, position (a dot's centre / a
+        stroke's path), healing source. Two spots with the same key heal the
+        same pixels the same way."""
+        kind = "stroke" if s.get("kind") == "stroke" else "dot"
+        where = (tuple((float(x), float(y)) for x, y in s.get("path") or [])
+                 if kind == "stroke" else (float(s["cx"]), float(s["cy"])))
+        src = ((float(s["src_cx"]), float(s["src_cy"]))
+               if s.get("src_cx") is not None and s.get("src_cy") is not None else None)
+        return kind, float(s["brush_radius_px"]), where, src
+
+    @staticmethod
+    def _same_radius(ra, rb, rel=GT_SAME_BRUSH_REL):
+        """Radii of the same brush (within `rel` of the larger)."""
+        return abs(ra - rb) <= rel * max(abs(ra), abs(rb))
+
+    @staticmethod
+    def _near_point(pa, pb, tol):
+        """Two positions (or two 'none's) within `tol`."""
+        if pa is None or pb is None:
+            return pa is None and pb is None
+        return math.hypot(pa[0] - pb[0], pa[1] - pb[1]) <= tol
+
+    @classmethod
+    def _near_place(cls, ka, kb, tol):
+        """A dot's centre / a thread's path points within `tol`."""
+        if ka[0] == "stroke":
+            return (len(ka[2]) == len(kb[2])
+                    and all(cls._near_point(p, q, tol) for p, q in zip(ka[2], kb[2])))
+        return cls._near_point(ka[2], kb[2], tol)
+
+    @classmethod
+    def _same_brush(cls, ka, kb, rel=GT_SAME_BRUSH_REL):
+        """Two _brush_keys heal the same (`rel`, default GT_SAME_BRUSH_REL; 0 =
+        exactly): one kind, radii within it, place + source within it of the
+        radius."""
+        if ka[0] != kb[0] or not cls._same_radius(ka[1], kb[1], rel):
+            return False
+        tol = rel * max(abs(ka[1]), abs(kb[1]))
+        return cls._near_place(ka, kb, tol) and cls._near_point(ka[3], kb[3], tol)
+
+    @classmethod
+    def _same_brush_sets(cls, a_spots, b_spots, rel=GT_SAME_BRUSH_REL):
+        """Both spot lists heal with the same brushes (_same_brush with `rel`,
+        one to one; the order doesn't count)."""
+        left = sorted(map(cls._brush_key, b_spots))
+        rest = []
+        for k in sorted(map(cls._brush_key, a_spots)):
+            if k in left:
+                left.remove(k)
+            else:
+                rest.append(k)
+        for k in rest:
+            i = next((i for i, m in enumerate(left) if cls._same_brush(k, m, rel)), None)
+            if i is None:
+                return False
+            left.pop(i)
+        return not left
+
+    def _gt_keep_approved(self, img, approved, same=None):
+        """The annotation state that makes the frame's NEW detections show the
+        result it showed before (`approved` — the saved session's spot set,
+        with any edit made in this window).
+
+        PICTURE mode (`same` = retouch_gt.same_picture's (approved indices,
+        detection indices)): where the new detection heals to the same picture
+        (the score's regions + tolerance) its brushes are shown as detected and
+        the approved ones there need nothing (counts['picture'] /
+        ['picture_det']); everywhere else brush by brush (a real difference
+        there — e.g. a moved source — must not turn a radius a hair off into a
+        blue 'corrected' marker too).
+        BRUSH mode (`same` None): brush by brush everywhere.
+        Brush by brush, a hair off (GT_SAME_BRUSH_REL) counts as the same brush
+        (counts['near']).
+
+        Brush by brush: a detection that IS an approved brush stays as
+        detected; the same spot (kind + centre) healed another way gets your
+        radius / source / thread-path override; an approved brush no detection
+        reproduces becomes missed dust / a missed thread; every other detection
+        is marked false positive. Returns (state, counts)."""
+        det = img.get("detected") or []
+        ann = self.new_annotation_state(img)
+        counts = {"picture": 0, "picture_det": 0, "kept": 0, "near": 0,
+                  "overridden": 0, "fp": 0, "missed": 0}
+        rel, used = GT_SAME_BRUSH_REL, set()
+        if same is not None:
+            same_a, same_b = same
+            used = set(same_b)
+            counts["picture"], counts["picture_det"] = len(same_a), len(same_b)
+            approved = [a for i, a in enumerate(approved) if i not in same_a]
+        free = {}
+        for j, d in enumerate(det):
+            if j not in used:
+                free.setdefault(self._brush_key(d), []).append(j)
+        near = []
+        for a in approved:
+            js = free.get(self._brush_key(a))
+            if js:
+                used.add(js.pop(0))
+                counts["kept"] += 1
+            else:
+                near.append(a)
+        pending = [] if rel > 0 else near
+        for a in (near if rel > 0 else []):   # the same brush, a hair off
+            ka = self._brush_key(a)
+            j = next((j for j, d in enumerate(det) if j not in used
+                      and self._same_brush(ka, self._brush_key(d), rel)), None)
+            if j is None:
+                pending.append(a)
+            else:
+                used.add(j)
+                counts["kept"] += 1
+                counts["near"] += 1
+        for a in pending:
+            ka = self._brush_key(a)
+            j = next((j for j, d in enumerate(det) if j not in used
+                      and self._brush_key(d)[0] == ka[0]
+                      and a.get("cx") is not None and d.get("cx") is not None
+                      and (float(a["cx"]), float(a["cy"])) == (float(d["cx"]),
+                                                               float(d["cy"]))
+                      and (ka[3] is not None or self._brush_key(d)[3] is None)), None)
+            if j is None:
+                if ka[0] == "stroke":
+                    ms = {"path": [[float(x), float(y)] for x, y in a["path"]],
+                          "stroke_width_px": float(a.get("stroke_width_px")
+                                                   or a["brush_radius_px"]),
+                          "brush_radius_px": float(a["brush_radius_px"])}
+                    if ka[3] is not None:
+                        ms["src_cx"], ms["src_cy"] = ka[3]
+                    ann["missed_strokes"].append(ms)
+                else:
+                    md = {"cx": float(a["cx"]), "cy": float(a["cy"]),
+                          "brush_radius_px": float(a["brush_radius_px"])}
+                    if a.get("radius_px") is not None:
+                        md["radius_px"] = float(a["radius_px"])
+                    if ka[3] is not None:
+                        md["src_cx"], md["src_cy"] = ka[3]
+                    ann["missed_dust"].append(md)
+                counts["missed"] += 1
+                continue
+            used.add(j)
+            kd = self._brush_key(det[j])
+            tol = rel * max(abs(ka[1]), abs(kd[1]))
+            if not self._same_radius(ka[1], kd[1], rel):
+                ann["radius_overrides"][j] = ka[1]
+            if not self._near_point(ka[3], kd[3], tol):
+                ann["source_overrides"][j] = ka[3]
+            if ka[0] == "stroke" and not self._near_place(ka, kd, tol):
+                ann["path_overrides"][j] = [[x, y] for x, y in ka[2]]
+            counts["overridden"] += 1
+        ann["false_positives"] = set(range(len(det))) - used
+        counts["fp"] = len(ann["false_positives"])
+        return ann, counts
+
+    def _install_gt_approved(self, img, captured, mode="brush", same=None):
+        """After a 'Detect with:' re-detect of a saved ground-truth frame: keep
+        its result (_gt_keep_approved), check the frame now shows the brushes
+        that takes (their order may differ — it only matters where two
+        overlap), write its detections + marking into the working copy.
+        `captured` = (approved spot set, [(cx, cy, note)] of the noted spots);
+        `mode` = "picture" with `same` = retouch_gt.same_picture's answer (an
+        error text when it failed: then brush by brush, said in the note) or
+        "brush". Recorded in _gt_installed (the next re-detect / a mode switch
+        start from the same approved set). Returns the info-panel note."""
+        stem = img["stem"]
+        approved, notes = captured
+        failed = same if isinstance(same, str) else None
+        pic = mode == "picture" and same is not None and failed is None
+        old = self.annotations.get(stem) or {}
+        ann, n = self._gt_keep_approved(img, approved, same if pic else None)
+        # what isn't part of the picture stays: the frame's detection-param
+        # edits, and each note on a spot detected at the same place again
+        ann["param_overrides"] = dict(old.get("param_overrides") or {})
+        det = img.get("detected") or []
+        lost_notes = 0
+        for cx, cy, text in notes:
+            j = next((j for j, d in enumerate(det) if d.get("cx") is not None
+                      and (float(d["cx"]), float(d["cy"])) == (cx, cy)), None)
+            if j is None:
+                lost_notes += 1
+            else:
+                ann["spot_notes"][j] = text
+        self.annotations[stem] = ann
+        # the self-check (a logic error = a wrong, missing or extra brush) allows
+        # GT_SAME_BRUSH_REL in both modes: an approved dot no detection
+        # reproduces is shown as missed dust, which missed_dust_to_spot lifts to
+        # today's smallest brush (MIN_BRUSH_FRAC of the short side — darktable
+        # heals nothing smaller) — the June floor sat 0.1% below it on
+        # 2512-2601-1's DSC_0002: the same picture, darktable gets the same
+        shown = self._final_spots_for_apply(img)
+        if pic:
+            same_a, same_b = same
+            expect = ([a for i, a in enumerate(approved) if i not in same_a]
+                      + [d for j, d in enumerate(det) if j in same_b])
+            ok = self._same_brush_sets(shown, expect)
+        else:
+            ok = self._same_brush_sets(shown, approved)
+        self._frame_spots_changed(img)
+        self._auto_save(stem)
+        self._gt_installed[stem] = {"captured": captured, "mode": mode,
+                                    "sig": self._ann_sig(stem)}
+        head = (f"Detected {stem} again with "
+                f"'{img.get('_detected_with') or self._preset_var.get()}'. A saved "
+                "ground-truth frame keeps the result it showed")
+        tail = (f"{n['overridden']} with your radius / source / path,\n  "
+                f"{n['fp']} new detection(s) marked false positive, {n['missed']} "
+                "approved brush(es) the preset doesn't find kept as missed.")
+        near = (f" ({n['near']} a hair off — within {GT_SAME_BRUSH_REL:.0%} of the "
+                "radius: the same brush)" if n["near"] else "")
+        if pic:
+            note = (head + " — compared by the healed picture:\n"
+                    f"  where the new detection heals to the same picture "
+                    f"({n['picture']} approved brush(es)) its {n['picture_det']} "
+                    f"brush(es) are shown as detected;\n  elsewhere {n['kept']} "
+                    "detected as they were" + near + ", " + tail)
+        else:
+            note = (head + " — compared brush by brush:\n"
+                    f"  {n['kept']} brush(es) detected as they were" + near + ", "
+                    + tail)
+            if failed:
+                note += f"\n  (the healed-picture comparison failed: {failed})"
+        if lost_notes:
+            note += (f"\n  {lost_notes} note(s) were on spots this preset doesn't "
+                     "detect at the same place — dropped.")
+        if not ok:
+            note += ("\n  WARNING: the frame does NOT show exactly the approved "
+                     "brushes now — check it before saving.")
+            print(f"WARNING: {stem}: the approved spot set could not be rebuilt "
+                  "exactly after the re-detect")
+        return note
+
+    def _ann_sig(self, stem):
+        """A frame's marking as text: has it been edited since? (_gt_installed)"""
+        return json.dumps(self.serialize_annotations(stem), sort_keys=True, default=str)
+
+    def _gt_capture(self, img):
+        """(approved spot set, [(cx, cy, note)]) a re-detect of a saved
+        ground-truth frame must keep: the set the last re-detect kept while you
+        haven't edited the frame since — else each switch would take the
+        previous match (picture mode: other brushes, the same picture) as the
+        approved one and drift —, otherwise what the frame shows now."""
+        rec = self._gt_installed.get(img["stem"])
+        if rec is not None and rec["sig"] == self._ann_sig(img["stem"]):
+            return copy.deepcopy(rec["captured"])
+        det = img.get("detected") or []
+        notes = [(float(det[i]["cx"]), float(det[i]["cy"]), text) for i, text in
+                 ((self.annotations.get(img["stem"]) or {}).get("spot_notes")
+                  or {}).items() if i < len(det) and det[i].get("cx") is not None]
+        return copy.deepcopy(self._final_spots_for_apply(img)), notes
+
+    @staticmethod
+    def _same_picture_safe(path, approved, spots):
+        """retouch_gt.same_picture on the frame's export (any thread), or the
+        error text when it fails."""
+        try:
+            import retouch_gt
+            return retouch_gt.same_picture(retouch_gt.load_gray(path), approved, spots)
+        except Exception as ex:   # noqa: BLE001
+            print(f"WARNING: the healed-picture comparison failed: {ex}")
+            return str(ex) or type(ex).__name__
+
+    def _on_gt_match_mode(self):
+        """Ground truth → Re-detect keeps the approved result by …"""
+        self._reapply_gt_match(announce=True)
+
+    def _reapply_gt_match(self, announce=False):
+        """Redo the match of every re-detected ground-truth frame matched under
+        the other mode and not edited since (_gt_installed). A frame edited
+        since keeps its marks: the mode applies to its next re-detect. Waits
+        for a running detection (_poll_detect calls again)."""
+        if (getattr(self, "_detecting", False) or getattr(self, "_bg_active", False)
+                or self._gt_rematching or not self.alive):
+            return
+        mode = self._gt_match_var.get()
+        todo, edited = [], 0
+        for i, im in enumerate(self.images):
+            rec = self._gt_installed.get(im["stem"])
+            if rec is None or rec["mode"] == mode:
+                continue
+            if rec["sig"] == self._ann_sig(im["stem"]):
+                todo.append(i)
+            else:
+                edited += 1
+        if not todo:
+            if announce and edited:
+                self._set_info_text(self._rematch_summary(mode, 0, edited))
+            return
+        if mode == "brush":
+            self._finish_rematch([(i, None) for i in todo], mode, edited)
+            return
+        self._gt_rematching = True
+        jobs = [(i, self.images[i].get("image_path"),
+                 copy.deepcopy(self._gt_installed[self.images[i]["stem"]]["captured"][0]),
+                 copy.deepcopy(self.images[i].get("detected") or [])) for i in todo]
+        self._show_canvas_message(
+            f"Comparing healed pictures ({len(jobs)} frame(s)) …")
+        q = queue.Queue()
+        threading.Thread(target=lambda: q.put(
+            [(i, self._same_picture_safe(p, a, d)) for i, p, a, d in jobs]),
+            daemon=True).start()
+        self.after(150, self._poll_rematch, q, edited)
+
+    def _poll_rematch(self, q, edited):
+        try:
+            results = q.get_nowait()
+        except queue.Empty:
+            self.after(150, self._poll_rematch, q, edited)
+            return
+        self._gt_rematching = False
+        self._clear_canvas_message()
+        if self._gt_match_var.get() != "picture":     # switched back meanwhile
+            self.after_idle(self._reapply_gt_match)
+            return
+        self._finish_rematch(results, "picture", edited)
+
+    def _finish_rematch(self, results, mode, edited):
+        """Install each (frame index, same) under `mode` — skipping a frame
+        edited meanwhile — and refresh the frame on screen."""
+        note, done = None, 0
+        for i, same in results:
+            img = self.images[i]
+            rec = self._gt_installed.get(img["stem"])
+            if rec is None or rec["sig"] != self._ann_sig(img["stem"]):
+                edited += 1
+                continue
+            n = self._install_gt_approved(img, rec["captured"], mode, same)
+            done += 1
+            if i == self.current_idx:
+                note = n
+        self.reset_selection()
+        self._populate_items_list()
+        self._redraw()
+        self.update_counts()
+        summary = self._rematch_summary(mode, done, edited)
+        self._set_info_text(f"{note}\n\n{summary}" if note else summary)
+
+    @staticmethod
+    def _rematch_summary(mode, done, edited):
+        how = "by the healed picture" if mode == "picture" else "brush by brush"
+        text = f"Matched {done} re-detected ground-truth frame(s) again, {how}."
+        if edited:
+            text += (f" {edited} frame(s) you edited since their re-detect keep "
+                     "their marks (the mode applies to their next re-detect).")
+        return text
+
+    def _frame_spots_changed(self, img):
+        """A frame's detections changed in this window (a 'Detect with:' re-detect,
+        a boost): write them to its {stem}_debug_spots.json, so the folder's
+        markings (which index into them) and its detections agree — in a saved
+        session's working copy (Save as new writes it) and a darktable temp
+        session. Other folders keep the files they had."""
+        if getattr(self, "review_mode", False) or img.get("_detect_pending"):
+            return
+        if self._gt_work is None and not getattr(self, "_run_mode", False):
+            return
+        import detect_dust
+        p = Path(getattr(self, "_session_dir", None) or self.session_dir) \
+            / f"{img['stem']}_debug_spots.json"
+        try:
+            data = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+        except ValueError:
+            data = {}
+        if not isinstance(data, dict) or not data:
+            data = {"stem": img["stem"], "image_path": img.get("image_path") or "",
+                    "width": int(img.get("width") or 0),
+                    "height": int(img.get("height") or 0)}
+        data["detected"] = img.get("detected") or []
+        data["rejected"] = img.get("rejected") or []
+        with open(p, "w") as f:
+            json.dump(data, f, indent=2, cls=detect_dust.NumpyEncoder)
 
     def bind_feature_keys(self):
         self.bind_key("<m>", lambda e: self._mark_fp())
@@ -2226,6 +3392,8 @@ class DustDebugUI(DebugUIBase):
         self.bind_key("<T>", lambda e: self._toggle_thread_draw())
         self.bind_key("<g>", lambda e: self._toggle_boost_region())
         self.bind_key("<G>", lambda e: self._toggle_boost_region())
+        self.bind_key("<v>", lambda e: self._toggle_heal_preview())
+        self.bind_key("<V>", lambda e: self._toggle_heal_preview())
         self.bind_key("<Return>", lambda e: self._finish_thread())
         self.bind_key("<Escape>", lambda e: self._on_escape())
 
@@ -2477,14 +3645,13 @@ class DustDebugUI(DebugUIBase):
                                     fill="#ff3333", width=2, tags="fp")
             self.canvas.create_line(mx + r2, my - r2, mx - r2, my + r2,
                                     fill="#ff3333", width=2, tags="fp")
-        # Source: translate the whole path by (src - path[0]).
+        # Source: the whole path moved onto the anchor (_source_copy — the
+        # same copy a click selects).
         src = self._get_source(stem, i, spot)
         if src is not None and len(path) >= 1:
-            dx = src[0] - path[0][0]
-            dy = src[1] - path[0][1]
-            src_canvas = [image_to_canvas(px + dx, py + dy,
+            src_canvas = [image_to_canvas(px, py,
                                           self.offset_x, self.offset_y, self.zoom)
-                          for px, py in path]
+                          for px, py in _source_copy(path, src)]
             src_color = "#ffff00" if (is_sel or is_src_sel) else "#00cc44"
             if len(src_canvas) >= 2:
                 sflat = [c for pt in src_canvas for c in pt]
@@ -2760,7 +3927,41 @@ class DustDebugUI(DebugUIBase):
         if len(self.selected_missed) == 1:
             self._adjust_missed_radius(event)
             return True
+        # … a selected hand-drawn missed thread: its heal brush
+        if self.selected_missed_stroke is not None:
+            self._adjust_missed_stroke_width(event)
+            return True
         return False
+
+    def _adjust_missed_stroke_width(self, event):
+        """Scroll wheel: widen / narrow a hand-drawn missed thread's heal brush
+        (10% a step, like a dot; its drawn width scales along), not below the
+        thread-brush minimum (STROKE_MIN_BORDER_FRAC of the short side)."""
+        idx = self.selected_missed_stroke
+        img_dict = self.images[self.current_idx]
+        stem = img_dict["stem"]
+        ms_list = self.annotations[stem].get("missed_strokes", [])
+        if idx is None or idx >= len(ms_list):
+            return
+        ms = ms_list[idx]
+        self._seed_missed_stroke(img_dict, ms)   # ensure it has a radius to scale
+        if ms.get("brush_radius_px") is None:
+            return
+        import detect_dust
+        min_dim = min(img_dict.get("width") or 0, img_dict.get("height") or 0)
+        floor = (detect_dust.DEFAULT_TUNING.STROKE_MIN_BORDER_FRAC * min_dim
+                 if min_dim else 1.0)
+        old = float(ms["brush_radius_px"])
+        new = max(floor, old * (1.1 if event.delta > 0 else 1 / 1.1))
+        ms["brush_radius_px"] = new
+        if ms.get("stroke_width_px") and old > 0:
+            ms["stroke_width_px"] = float(ms["stroke_width_px"]) * new / old
+        self._auto_save(stem)
+        self._redraw_markers()
+        size = f"{100.0 * new / min_dim:.3f}% of the short side" if min_dim else ""
+        self._set_info_text(
+            f"Missed thread #{idx} selected — heal brush {size}.\n"
+            f"  Scroll = resize, Del = remove, drag its dashed source copy to move it.")
 
     def _adjust_missed_radius(self, event):
         """Scroll wheel: grow/shrink a hand-added missed dust's heal brush radius."""
@@ -2855,35 +4056,47 @@ class DustDebugUI(DebugUIBase):
             f"  Enter = finish,  Esc / T = cancel.")
         self._redraw_markers()
 
-    def _missed_source_at(self, canvas_x, canvas_y):
-        """Missed-dust index whose healing-source square is under the cursor, else None."""
-        ix, iy = canvas_to_image(canvas_x, canvas_y,
-                                 self.offset_x, self.offset_y, self.zoom)
-        hit_r = max(8.0, 12.0 / self.zoom)
-        stem = self.images[self.current_idx]["stem"]
-        best, best_d = None, hit_r
-        for i, md in enumerate(self.annotations[stem]["missed_dust"]):
-            if md.get("src_cx") is None or md.get("src_cy") is None:
-                continue
-            d = math.hypot(md["src_cx"] - ix, md["src_cy"] - iy)
-            if d < best_d:
-                best, best_d = i, d
-        return best
+    def _hit_radius(self):
+        """Click tolerance in image units: 12 screen units, at least 8 image ones."""
+        return max(8.0, 12.0 / self.zoom)
 
-    def _missed_stroke_source_at(self, canvas_x, canvas_y):
-        """Missed-thread index whose healing-source square is under the cursor, else None."""
+    def _missed_source_dist(self, md, ix, iy):
+        """Distance from (ix, iy) to a missed dust's healing source when the
+        point is ON it (its source circle, or the click tolerance), else None."""
+        if md.get("src_cx") is None or md.get("src_cy") is None:
+            return None
+        d = math.hypot(md["src_cx"] - ix, md["src_cy"] - iy)
+        brad = float(md.get("brush_radius_px") or 0.0)
+        return d if d < max(self._hit_radius(), brad) else None
+
+    def _missed_stroke_source_dist(self, ms, ix, iy):
+        """Distance from (ix, iy) to a missed thread's healing-source COPY (the
+        path moved onto the anchor) when the point is on it (its brush band, or
+        the click tolerance), else None."""
+        path = ms.get("path") or []
+        if not path or ms.get("src_cx") is None or ms.get("src_cy") is None:
+            return None
+        d = _point_to_path_dist(ix, iy, _source_copy(path, (ms["src_cx"], ms["src_cy"])))
+        brad = float(ms.get("brush_radius_px") or 0.0)
+        return d if d < max(self._hit_radius(), brad) else None
+
+    def _grab_offset(self, canvas_x, canvas_y, anchor):
+        """(anchor − press point) in image units: a source dragged from any point
+        of it moves by the drag, it doesn't jump its anchor to the cursor."""
         ix, iy = canvas_to_image(canvas_x, canvas_y,
                                  self.offset_x, self.offset_y, self.zoom)
-        hit_r = max(8.0, 12.0 / self.zoom)
-        stem = self.images[self.current_idx]["stem"]
-        best, best_d = None, hit_r
-        for i, ms in enumerate(self.annotations[stem].get("missed_strokes", [])):
-            if ms.get("src_cx") is None or ms.get("src_cy") is None:
-                continue
-            d = math.hypot(ms["src_cx"] - ix, ms["src_cy"] - iy)
-            if d < best_d:
-                best, best_d = i, d
-        return best
+        return (float(anchor[0]) - ix, float(anchor[1]) - iy)
+
+    def _dragged_anchor(self, event):
+        """Where a dragged source's anchor goes: the cursor + the grab offset,
+        kept inside the frame."""
+        img_dict = self.images[self.current_idx]
+        ix, iy = canvas_to_image(event.x, event.y,
+                                 self.offset_x, self.offset_y, self.zoom)
+        gx, gy = self._src_grab or (0.0, 0.0)
+        ix = max(0.0, min(float(img_dict["width"]), ix + gx))
+        iy = max(0.0, min(float(img_dict["height"]), iy + gy))
+        return float(ix), float(iy)
 
     def handle_press_override(self, event):
         # Boost-region mode: a PLAIN drag defines the rectangle. A Ctrl+drag is
@@ -2901,39 +4114,41 @@ class DustDebugUI(DebugUIBase):
             self.drag_start = (event.x, event.y)  # last freehand sample point
             self.is_dragging = False
             return True
-        # Grab a missed-dust healing source square to DRAG it (claim the gesture so
-        # the base doesn't rubber-band / zoom-to-rectangle). Works with or without
-        # Ctrl; a press without movement just selects it (on release).
-        idx = self._missed_source_at(event.x, event.y)
-        if idx is not None:
+        # Grab a missed-dust / missed-thread healing source to DRAG it (claim
+        # the gesture so the base doesn't rubber-band / zoom-to-rectangle) when
+        # it is the nearest marker — a thread's anywhere along its copy. Works
+        # with or without Ctrl; a press without movement just selects it (on
+        # release). A drag moves the source BY the drag (grab offset).
+        nearest = self._find_nearest_marker(event.x, event.y)
+        if nearest is None or nearest[0] not in ("missed_source", "missed_stroke_source"):
+            return False
+        kind, idx = nearest
+        stem = self.images[self.current_idx]["stem"]
+        ann = self.annotations[stem]
+        item = (ann["missed_dust"] if kind == "missed_source"
+                else ann["missed_strokes"])[idx]
+        self._src_grab = self._grab_offset(event.x, event.y,
+                                           (item["src_cx"], item["src_cy"]))
+        self.selected_missed = set()
+        self.selected_detected = set()
+        self.selected_rejected = set()
+        self.selected_source = None
+        self.selected_keypoint = None
+        self.selected_missed_stroke = None
+        if kind == "missed_source":
             self._missed_src_drag = idx
             self.selected_missed_source = idx
-            self.selected_missed = set()
-            self.selected_detected = set()
-            self.selected_source = None
-            self.selected_missed_stroke = None
             self.selected_missed_stroke_source = None
-            self.drag_start = (event.x, event.y)
-            self.is_dragging = False
-            self._redraw_markers()
-            self._sync_item_list_selection()   # highlight the parent missed-dust row
-            return True
-        # Same, for a missed-THREAD healing source square.
-        sidx = self._missed_stroke_source_at(event.x, event.y)
-        if sidx is not None:
-            self._missed_stroke_src_drag = sidx
-            self.selected_missed_stroke_source = sidx
+        else:
+            self._missed_stroke_src_drag = idx
+            self.selected_missed_stroke_source = idx
             self.selected_missed_source = None
-            self.selected_missed = set()
-            self.selected_detected = set()
-            self.selected_source = None
-            self.selected_missed_stroke = None
-            self.drag_start = (event.x, event.y)
-            self.is_dragging = False
-            self._redraw_markers()
-            self._sync_item_list_selection()   # highlight the parent missed-thread row
-            return True
-        return False
+        self.remove_missed_btn.setEnabled(False)
+        self.drag_start = (event.x, event.y)
+        self.is_dragging = False
+        self._redraw_markers()
+        self._sync_item_list_selection()   # highlight the parent missed row
+        return True
 
     def handle_drag_override(self, event):
         # Boost-region rectangle: draw the rubber band (distinct amber dash).
@@ -2958,35 +4173,22 @@ class DustDebugUI(DebugUIBase):
                 self._thread_add_point(event.x, event.y)
                 self.drag_start = (event.x, event.y)
             return True
-        # Dragging a missed-dust healing source: move it live.
-        if self._missed_src_drag is not None:
-            img_dict = self.images[self.current_idx]
-            stem = img_dict["stem"]
-            ix, iy = canvas_to_image(event.x, event.y,
-                                     self.offset_x, self.offset_y, self.zoom)
-            iw, ih = img_dict["width"], img_dict["height"]
-            ix = max(0.0, min(float(iw), ix))
-            iy = max(0.0, min(float(ih), iy))
-            md_list = self.annotations[stem]["missed_dust"]
-            if self._missed_src_drag < len(md_list):
-                md = md_list[self._missed_src_drag]
-                md["src_cx"], md["src_cy"] = float(ix), float(iy)
-                self.is_dragging = True
-                self._redraw_markers()
-            return True
-        # Dragging a missed-THREAD healing source: move it live.
-        if self._missed_stroke_src_drag is not None:
-            img_dict = self.images[self.current_idx]
-            stem = img_dict["stem"]
-            ix, iy = canvas_to_image(event.x, event.y,
-                                     self.offset_x, self.offset_y, self.zoom)
-            iw, ih = img_dict["width"], img_dict["height"]
-            ix = max(0.0, min(float(iw), ix))
-            iy = max(0.0, min(float(ih), iy))
-            ms_list = self.annotations[stem].get("missed_strokes", [])
-            if self._missed_stroke_src_drag < len(ms_list):
-                ms = ms_list[self._missed_stroke_src_drag]
-                ms["src_cx"], ms["src_cy"] = float(ix), float(iy)
+        # Dragging a missed-dust / missed-thread healing source: move it live,
+        # by the drag (the grab offset keeps the point under the cursor). A
+        # press that hasn't moved past the click tolerance stays a click.
+        for attr, key in (("_missed_src_drag", "missed_dust"),
+                          ("_missed_stroke_src_drag", "missed_strokes")):
+            idx = getattr(self, attr)
+            if idx is None:
+                continue
+            if not self.is_dragging and self.drag_start is not None:
+                if (abs(event.x - self.drag_start[0]) <= 3
+                        and abs(event.y - self.drag_start[1]) <= 3):
+                    return True
+            stem = self.images[self.current_idx]["stem"]
+            items = self.annotations[stem].get(key, [])
+            if idx < len(items):
+                items[idx]["src_cx"], items[idx]["src_cy"] = self._dragged_anchor(event)
                 self.is_dragging = True
                 self._redraw_markers()
             return True
@@ -3015,31 +4217,25 @@ class DustDebugUI(DebugUIBase):
             self.drag_start = None
             self.is_dragging = False
             return True
-        # Finish a missed-dust source drag: persist it.
-        if self._missed_src_drag is not None:
+        # Finish a missed-dust / missed-thread source press: a drag persists the
+        # move, a plain click just selected it.
+        for attr, what in (("_missed_src_drag", "missed dust"),
+                           ("_missed_stroke_src_drag", "missed thread")):
+            idx = getattr(self, attr)
+            if idx is None:
+                continue
             stem = self.images[self.current_idx]["stem"]
-            idx = self._missed_src_drag
-            self._missed_src_drag = None
+            moved = self.is_dragging
+            setattr(self, attr, None)
+            self._src_grab = None
             self.drag_start = None
             self.is_dragging = False
-            self._auto_save(stem)
+            if moved:
+                self._auto_save(stem)
             self._redraw_markers()
             self._set_info_text(
-                f"Healing source for missed dust #{idx} moved.\n"
-                f"  Drag it again to adjust, or scroll the dust to resize.")
-            return True
-        # Finish a missed-thread source drag: persist it.
-        if self._missed_stroke_src_drag is not None:
-            stem = self.images[self.current_idx]["stem"]
-            idx = self._missed_stroke_src_drag
-            self._missed_stroke_src_drag = None
-            self.drag_start = None
-            self.is_dragging = False
-            self._auto_save(stem)
-            self._redraw_markers()
-            self._set_info_text(
-                f"Healing source for missed thread #{idx} moved.\n"
-                f"  Drag it again to adjust.")
+                f"Healing source for {what} #{idx} {'moved' if moved else 'selected'}.\n"
+                f"  Drag it (from any point of it) to move it; Ctrl+Click places it.")
             return True
         return False
 
@@ -3068,7 +4264,7 @@ class DustDebugUI(DebugUIBase):
             self.selected_detected = new_sel
             self.selected_missed = new_missed
             self.selected_rejected = new_rejected
-        self.remove_missed_btn.setEnabled(bool(self.selected_missed))
+        self.remove_missed_btn.setEnabled(self._removable_selected())
         self._update_info_from_selection()
         self._redraw_markers()
 
@@ -3128,6 +4324,22 @@ class DustDebugUI(DebugUIBase):
                     f"moved to ({ix:.0f}, {iy:.0f})\n  Ctrl+Click again to reposition.")
             return
 
+        # A MISSED-thread source is selected: its anchor (path[0]'s source) goes
+        # to the click, as a detected thread's does.
+        if self.selected_missed_stroke_source is not None:
+            ms_list = self.annotations[stem].get("missed_strokes", [])
+            if self.selected_missed_stroke_source < len(ms_list):
+                ms = ms_list[self.selected_missed_stroke_source]
+                ms["src_cx"] = float(ix)
+                ms["src_cy"] = float(iy)
+                self._auto_save(stem)
+                self._redraw_markers()
+                self._set_info_text(
+                    f"Healing source for missed thread "
+                    f"#{self.selected_missed_stroke_source} moved (its start to the "
+                    f"click)\n  Ctrl+Click again to reposition, or drag it.")
+            return
+
         # If near existing marker, treat as normal click instead
         nearest = self._find_nearest_marker(canvas_x, canvas_y)
         if nearest is not None:
@@ -3151,7 +4363,7 @@ class DustDebugUI(DebugUIBase):
         self._sync_item_list_selection()
         self._set_info_text(
             f"Added missed dust at ({ix:.0f}, {iy:.0f})\n"
-            f"  Scroll = resize; drag its green source square to move the healing source.")
+            f"  Scroll = resize; drag its green source to move the healing source.")
 
     def on_shift_click(self, canvas_x, canvas_y):
         """Shift+click: toggle nearest detected or missed spot in/out of selection."""
@@ -3164,6 +4376,7 @@ class DustDebugUI(DebugUIBase):
                 self.selected_detected.discard(idx)
             else:
                 self.selected_detected.add(idx)
+            self.remove_missed_btn.setEnabled(self._removable_selected())
             self._update_info_from_selection()
             self._redraw_markers()
         elif kind == "missed":
@@ -3171,7 +4384,7 @@ class DustDebugUI(DebugUIBase):
                 self.selected_missed.discard(idx)
             else:
                 self.selected_missed.add(idx)
-            self.remove_missed_btn.setEnabled(bool(self.selected_missed))
+            self.remove_missed_btn.setEnabled(self._removable_selected())
             self._update_info_from_selection()
             self._redraw_markers()
         elif kind == "rejected":
@@ -3193,15 +4406,15 @@ class DustDebugUI(DebugUIBase):
             self.selected_source = None
             self.selected_missed_source = None
             self.selected_keypoint = kp
-            self.remove_missed_btn.setEnabled(False)
+            self.remove_missed_btn.setEnabled(self._removable_selected())
             self._update_info_from_selection()
             img_dict = self.images[self.current_idx]
             spots = img_dict.get("detected") or []
             spot = spots[kp[0]] if kp[0] < len(spots) else {}
             self._set_info_text(
                 f"Stroke #{kp[0]} node {kp[1]} selected.\n"
-                f"Ctrl+Click to move this node. Click the source square then Ctrl+Click "
-                f"to move the healing source."
+                f"Ctrl+Click to move this node. Click the dashed source copy, then "
+                f"Ctrl+Click to move the healing source."
                 + self._boost_note_for(spot, img_dict))
             self._redraw_markers()
             return
@@ -3223,16 +4436,21 @@ class DustDebugUI(DebugUIBase):
 
         if kind == "detected":
             self.selected_detected = {idx}
-            self.remove_missed_btn.setEnabled(False)
+            self.remove_missed_btn.setEnabled(self._removable_selected())
         elif kind == "source":
             self.selected_source = idx
             self.remove_missed_btn.setEnabled(False)
-        elif kind == "missed_source":
-            self.selected_missed_source = idx
+        elif kind in ("missed_source", "missed_stroke_source"):
+            if kind == "missed_source":
+                self.selected_missed_source = idx
+            else:
+                self.selected_missed_stroke_source = idx
             self.remove_missed_btn.setEnabled(False)
+            what = "missed dust" if kind == "missed_source" else "missed thread"
             self._set_info_text(
-                f"Healing source for missed dust #{idx} selected.\n"
-                f"  Drag it to move the healing source.")
+                f"Healing source for {what} #{idx} selected.\n"
+                f"  Drag it (from any point of it) to move it; Ctrl+Click places it.")
+            self._sync_item_list_selection()
             self._redraw_markers()
             return
         elif kind == "rejected":
@@ -3245,7 +4463,7 @@ class DustDebugUI(DebugUIBase):
             self.selected_missed_stroke = idx
             self.remove_missed_btn.setEnabled(True)
             self._set_info_text(
-                f"Missed thread #{idx} selected.\n  Del = remove it.")
+                f"Missed thread #{idx} selected.\n  Scroll = resize, Del = remove it.")
             self._refresh_note_entry()
             # This branch sets its own info text (not _update_info_from_selection),
             # so sync the table row highlight explicitly — otherwise a canvas-click
@@ -3261,7 +4479,7 @@ class DustDebugUI(DebugUIBase):
         """Return (kind, idx) of nearest marker within hit radius, or None."""
         ix, iy = canvas_to_image(canvas_x, canvas_y,
                                  self.offset_x, self.offset_y, self.zoom)
-        hit_r = max(8.0, 12.0 / self.zoom)
+        hit_r = self._hit_radius()
 
         img_dict = self.images[self.current_idx]
         stem = img_dict["stem"]
@@ -3305,23 +4523,40 @@ class DustDebugUI(DebugUIBase):
                 best = ("detected", i)
                 best_dist = d
 
-        # Source markers (check before rejected so they're easy to click)
+        # Source markers (check before rejected so they're easy to click). A
+        # click anywhere on the drawn source picks it: a dot's source circle, a
+        # thread's whole dashed copy (2026-12-11, user: "I can select a thread
+        # clicking only it, not on its healing brush copy. unlike simple spots"
+        # — only the copy's anchor square was hit-tested).
+        radius_overrides = ann.get("radius_overrides", {})
         for i, spot in enumerate(img_dict.get("detected") or []):
             src = self._get_source(stem, i, spot)
-            if src is not None:
-                src_cx, src_cy = src
-                d = math.hypot(src_cx - ix, src_cy - iy)
-                if d < hit_r and d < best_dist:
-                    best = ("source", i)
-                    best_dist = d
-
-        # Missed-dust heal source markers (so they can be selected + Ctrl+drag-moved)
-        for i, md in enumerate(ann["missed_dust"]):
-            if md.get("src_cx") is None or md.get("src_cy") is None:
+            if src is None:
                 continue
-            d = math.hypot(md["src_cx"] - ix, md["src_cy"] - iy)
-            if d < hit_r and d < best_dist:
+            brad = float(radius_overrides.get(i, spot.get("brush_radius_px")) or 0.0)
+            if spot.get("kind") == "stroke":
+                path = self._get_path(stem, i, spot)
+                if not path:
+                    continue
+                d = _point_to_path_dist(ix, iy, _source_copy(path, src))
+            else:
+                d = math.hypot(src[0] - ix, src[1] - iy)
+            if d < max(hit_r, brad) and d < best_dist:
+                best = ("source", i)
+                best_dist = d
+
+        # Missed-dust / missed-thread heal sources (selected by a click, moved
+        # by a drag — handle_press_override claims the press when one of these
+        # is the nearest marker)
+        for i, md in enumerate(ann["missed_dust"]):
+            d = self._missed_source_dist(md, ix, iy)
+            if d is not None and d < best_dist:
                 best = ("missed_source", i)
+                best_dist = d
+        for i, ms in enumerate(ann.get("missed_strokes", [])):
+            d = self._missed_stroke_source_dist(ms, ix, iy)
+            if d is not None and d < best_dist:
+                best = ("missed_stroke_source", i)
                 best_dist = d
 
         # Rejected (only when visible)
@@ -3381,14 +4616,16 @@ class DustDebugUI(DebugUIBase):
             return
         stem = self.images[self.current_idx]["stem"]
         if len(self.thread_draw_points) >= 2:
+            img_dict = self.images[self.current_idx]
+            min_dim = min(img_dict.get("width") or 0, img_dict.get("height") or 0)
             self.annotations[stem].setdefault("missed_strokes", []).append({
                 "path": [[float(x), float(y)] for x, y in self.thread_draw_points],
-                "stroke_width_px": float(DEFAULT_MISSED_STROKE_WIDTH),
+                "stroke_width_px": float(DEFAULT_MISSED_STROKE_WIDTH_FRAC * min_dim),
             })
             self._auto_save(stem)
             self._set_info_text(
                 f"Added missed thread ({len(self.thread_draw_points)} points).\n"
-                f"Click it then Del to remove. Press T to draw another.")
+                f"Click it: scroll = resize, Del = remove. Press T to draw another.")
         else:
             self._set_info_text("Thread needs at least 2 points — discarded.")
         self.thread_draw_mode = False
@@ -3439,11 +4676,15 @@ class DustDebugUI(DebugUIBase):
                 overrides = ann.get("source_overrides", {})
                 src_kind = "user set" if i in overrides else "auto-detected"
                 src_str = f"({src[0]:.0f}, {src[1]:.0f})" if src else "none"
+                thread = s.get("kind") == "stroke"
                 lines.append(
-                    f"Source for Spot #{i}: {src_kind}  src={src_str}\n"
-                    f"  Spot at: ({s['cx']:.0f}, {s['cy']:.0f})\n"
-                    f"  Ctrl+Click anywhere to reposition.\n"
-                    f"  Click elsewhere to deselect."
+                    f"Source for {'Thread' if thread else 'Spot'} #{i}: "
+                    f"{src_kind}  src={src_str}\n"
+                    f"  {'Thread' if thread else 'Spot'} at: "
+                    f"({s['cx']:.0f}, {s['cy']:.0f})\n"
+                    + ("  Ctrl+Click places the copy's start (its square).\n"
+                       if thread else "  Ctrl+Click anywhere to reposition.\n")
+                    + f"  Click elsewhere to deselect."
                     + self._boost_note_for(s, img_dict))
         elif self.selected_detected:
             for i in sorted(self.selected_detected):
@@ -3462,9 +4703,10 @@ class DustDebugUI(DebugUIBase):
                         if rm else "")
                     radius_overrides = ann.get("radius_overrides", {})
                     if i in radius_overrides:
-                        corr_r = radius_overrides[i]
-                        rc_str = (f"\n  RADIUS CORRECTED: {corr_r:.1f}px"
-                                  f"  (detected: {s['brush_radius_px']:.1f}px)"
+                        corr_s, det_s = _two_sizes(float(radius_overrides[i]),
+                                                   float(s["brush_radius_px"]))
+                        rc_str = (f"\n  RADIUS CORRECTED: {corr_s}px"
+                                  f"  (detected: {det_s}px)"
                                   f"  scroll to adjust")
                     else:
                         rc_str = "\n  Scroll to annotate correct radius"
@@ -3472,6 +4714,8 @@ class DustDebugUI(DebugUIBase):
                     bn_str = f"  radius_norm={rn:.5f}" if rn is not None else ""
                     nf = s.get("n_frames")
                     bn_str += f"  n_frames={nf}" if nf is not None else ""
+                    nnp = s.get("nn_p")
+                    bn_str += f"  dust model p={nnp:.2f}" if nnp is not None else ""
                     boost_str = self._boost_note_for(s, img_dict)
                     # Only annotate governing params for a SINGLE selection (keeps a
                     # multi-select list compact).
@@ -3572,7 +4816,47 @@ class DustDebugUI(DebugUIBase):
         self._populate_items_list()
         self._update_info_from_selection()
 
+    def _removable_selected(self):
+        """Something Del removes is selected: a hand-added missed dust / thread,
+        or a detection a boost added (a plain detection is marked false
+        positive instead — M)."""
+        if self.selected_missed or self.selected_missed_stroke is not None:
+            return True
+        det = (self.images[self.current_idx].get("detected") or []) if self.images else []
+        return any(i < len(det) and det[i].get("boosted") for i in self.selected_detected)
+
+    def _remove_detected(self, img, drop):
+        """Remove detections `drop` (indices) from a frame, re-indexing every
+        marking that indexes them (false positives, radius / source / path
+        overrides, notes, the mismatch lists, the auto-placed sources), then
+        write the detections (_frame_spots_changed) + the marking."""
+        stem = img["stem"]
+        det = img.get("detected") or []
+        drop = set(drop)
+        keep = [i for i in range(len(det)) if i not in drop]
+        remap = {old: new for new, old in enumerate(keep)}
+        img["detected"] = [det[i] for i in keep]
+        ann = self.annotations[stem]
+        ann["false_positives"] = {remap[i] for i in ann.get("false_positives") or ()
+                                  if i in remap}
+        for key in ("source_overrides", "radius_overrides", "path_overrides",
+                    "spot_notes"):
+            ann[key] = {remap[i]: v for i, v in (ann.get(key) or {}).items()
+                        if i in remap}
+        for key in ("source_mismatches", "radius_mismatches"):
+            ann[key] = [dict(m, spot_idx=remap[m["spot_idx"]])
+                        for m in ann.get(key) or [] if m.get("spot_idx") in remap]
+        if stem in self._auto_source:
+            self._auto_source[stem] = {remap[i] for i in self._auto_source[stem]
+                                       if i in remap}
+        self._frame_spots_changed(img)
+        self._auto_save(stem)
+
     def _remove_missed(self):
+        """Del: remove the selected hand-added items (a missed thread / missed
+        dust) and the selected detections a BOOST added (2026-12-11, user: "I
+        cannot delete things found by auto boosting" — Del only knew hand-added
+        items). A plain detection is marked false positive (M) instead."""
         stem = self.images[self.current_idx]["stem"]
         # Remove a selected hand-drawn missed thread first.
         if self.selected_missed_stroke is not None:
@@ -3585,19 +4869,38 @@ class DustDebugUI(DebugUIBase):
             self._redraw_markers()
             self._set_info_text("Missed thread removed.")
             return
-        if not self.selected_missed:
+        img = self.images[self.current_idx]
+        det = img.get("detected") or []
+        boosted = sorted(i for i in self.selected_detected
+                         if i < len(det) and det[i].get("boosted"))
+        if not self.selected_missed and not boosted:
+            if self.selected_detected:
+                self._set_info_text(
+                    "A detected spot isn't removed: mark it false positive (M).\n"
+                    "  Del removes hand-added dust / threads and spots a boost added.")
             return
-        md_list = self.annotations[stem]["missed_dust"]
-        for idx in sorted(self.selected_missed, reverse=True):
-            if idx < len(md_list):
-                del md_list[idx]
+        done = []
+        if self.selected_missed:
+            md_list = self.annotations[stem]["missed_dust"]
+            n = 0
+            for idx in sorted(self.selected_missed, reverse=True):
+                if idx < len(md_list):
+                    del md_list[idx]
+                    n += 1
+            done.append(f"{n} missed dust marker(s)")
+        if boosted:
+            self._remove_detected(img, boosted)
+            done.append(f"{len(boosted)} boosted spot(s)")
         self.selected_missed = set()
+        self.selected_detected = set()
+        self.selected_keypoint = None     # indices into the old detections
+        self.selected_source = None
         self.remove_missed_btn.setEnabled(False)
         self._auto_save(stem)
         self._redraw_markers()
         self._update_count_label()
         self._populate_items_list()
-        self._set_info_text("Missed dust marker(s) removed.")
+        self._set_info_text("Removed " + " and ".join(done) + ".")
 
     # ------------------------------------------------------------------
     # Item table hooks
@@ -3712,7 +5015,7 @@ class DustDebugUI(DebugUIBase):
 
         if row["kind"] == "detected":
             self.selected_detected = {row["idx"]}
-            self.remove_missed_btn.setEnabled(False)
+            self.remove_missed_btn.setEnabled(self._removable_selected())
         elif row["kind"] == "missed":
             self.selected_missed = {row["idx"]}
             self.remove_missed_btn.setEnabled(True)
@@ -3885,10 +5188,13 @@ class DustDebugUI(DebugUIBase):
                 lines.append("  RADIUS CORRECTIONS (user-annotated correct brush radius):")
                 for spot_idx in sorted(radius_overrides.keys()):
                     corr_r = radius_overrides[spot_idx]
-                    orig_r = detected[spot_idx]["brush_radius_px"] if spot_idx < len(detected) else "?"
-                    orig_str = f"{orig_r:.1f}" if isinstance(orig_r, float) else str(orig_r)
+                    if spot_idx < len(detected):
+                        corr_str, orig_str = _two_sizes(
+                            float(corr_r), float(detected[spot_idx]["brush_radius_px"]))
+                    else:
+                        corr_str, orig_str = f"{corr_r:.1f}", "?"
                     lines.append(
-                        f"    Spot #{spot_idx}: corrected={corr_r:.1f}px  detected={orig_str}px")
+                        f"    Spot #{spot_idx}: corrected={corr_str}px  detected={orig_str}px")
 
             # User notes (free-text comments on objects)
             if has_notes:

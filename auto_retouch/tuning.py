@@ -143,6 +143,19 @@ FIELDS = collections.OrderedDict([
         "when the ML model is active. Unit: probability 0-1.")),
     ("ML_RECOVERY_THRESHOLD", _F("Higher classifier probability required to accept a spot that ONLY the "
         "recovery pass found. Unit: probability 0-1.")),
+    # --- nn (2026-12-10, specs/07_nn_dust_spec.md) ---
+    ("DOT_NN_MODEL", _F("NN dust dots: the trained model that decides which stage-1 candidates are dust "
+        "dots, STACKED on the dot gate cascade above: the cascade (+ the ML post-filter dust_ml_model.pkl) "
+        "still runs, and the model sees its verdict on every candidate (kept, or the gate that dropped it) "
+        "next to its own features — so it learns where the ground truth disagrees with the cascade. The "
+        "gates therefore still matter (keep the values the model was trained with: its session's "
+        "fitted_preset.json); the brush / source constants apply as before; threads keep their own "
+        "detectors. A model folder name under presets/dust_nn/ (or a model / calibration-session path), "
+        "trained by the calibration kind dust_nn. Empty = the cascade (+ the ML post-filter) alone.",
+        kind="str", default="")),
+    ("DOT_NN_MIN_P", _F("NN dust dots: accept a candidate from this probability up instead of the "
+        "model's own threshold (0 = the model's). The boost tool lowers it. Unit: probability 0-1.",
+        default=0.0)),
     # ===================== STROKE =====================
     # --- detect ---
     ("DETECT_STROKES", _F("Master on/off for thread / scratch (elongated) dust detection. On by default. "
@@ -338,6 +351,7 @@ GROUPS = collections.OrderedDict([
         ("isolation", ["ISOLATION_RADIUS_FRAC", "MAX_NEARBY_ACCEPTED", "MAX_SPOTS"]),
         ("brush_source", ["ENC_RADIUS_SCALE", "SOURCE_SEARCH_INNER_FACTOR", "SOURCE_SEARCH_MAX_RADIUS_FRAC", "SOURCE_SEARCH_MIN_RADIUS_FRAC", "SOURCE_GRID_STEP_FRAC"]),
         ("ml", ["ML_RECOVERY_THRESHOLD_MULT", "ML_POSTFILTER_THRESHOLD", "ML_RECOVERY_THRESHOLD"]),
+        ("nn", ["DOT_NN_MODEL", "DOT_NN_MIN_P"]),
     ])),
     ("stroke", collections.OrderedDict([
         ("detect", ["DETECT_STROKES"]),
@@ -366,6 +380,7 @@ Tuning = _schema.Tuning
 INT_FIELDS = _schema.INT_FIELDS
 TUPLE_FIELDS = _schema.TUPLE_FIELDS
 BOOL_FIELDS = _schema.BOOL_FIELDS
+STR_FIELDS = _schema.STR_FIELDS
 preset_path = _schema.preset_path
 from_mapping = _schema.from_mapping
 load = _schema.load

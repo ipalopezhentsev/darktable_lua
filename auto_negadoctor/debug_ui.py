@@ -491,6 +491,9 @@ class NegadoctorDebugUI(DebugUIBase):
                 self._gt_source = Path(session_dir).resolve()
                 self._gt_work = self._open_gt_working_copy(self._gt_source)
                 session_dir = str(self._gt_work)
+        # the folder darktable's Lua chose (Apply From Folder): its hand-off
+        # files go there even after a Save as new repoints the window
+        self._gt_opened = self._gt_source
         # What a saved ground-truth session APPROVED (film_base / crop / look):
         # its picture never moves unless you change it yourself — a preset
         # switch keeps it as your overrides (see _gt_capture / _gt_materialize).
@@ -3286,9 +3289,11 @@ class NegadoctorDebugUI(DebugUIBase):
 
     def handoff_dir(self):
         """darktable's hand-off files (applied_results.txt, close_choices.txt) go
-        where its Lua reads them: the chosen folder itself, not the working copy
-        (they are no ground truth; git ignores them under fixtures/)."""
-        return str(self._gt_source) if self._gt_source is not None else self.session_dir
+        where its Lua reads them: the chosen folder itself — not the working
+        copy, nor the session a Save as new made meanwhile (they are no ground
+        truth; git ignores them under fixtures/)."""
+        src = getattr(self, "_gt_opened", None)
+        return str(src) if src is not None else self.session_dir
 
     def _capture_exported_baseline(self):
         """Remember the constants + preset name the baked "(as exported)" state

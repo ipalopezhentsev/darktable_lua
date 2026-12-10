@@ -1,3 +1,10 @@
 # Roll images are regenerable exports — keep them out of git (annotations are tracked).
 *.jpg
 *.jpeg
+# darktable's Apply From Folder hand-off files, written into the chosen saved
+# session (the debug UI edits a working copy in the temp folder) — no ground truth
+dust_results.txt
+close_choices.txt
+import_changed.txt
+# reports older debug UIs wrote into an opened session — not ground truth
+debug_report.txt

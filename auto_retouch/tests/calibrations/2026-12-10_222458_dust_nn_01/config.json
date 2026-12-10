@@ -1,0 +1,32 @@
+{
+  "kind": "dust_nn",
+  "rolls": [
+    "2512-2601-1"
+  ],
+  "comment": "Baseline: the first stacked dust model on the June GT roll (its GT = the cascade's own output), before any corrected session.",
+  "fit": {
+    "method": "train",
+    "cross_validate": true,
+    "cv_final_fit": true,
+    "tolerances": {
+      "w_fp": 3.0,
+      "w_miss": 1.0
+    },
+    "arch": "gbm",
+    "trees": 300,
+    "learning_rate": 0.03,
+    "leaves": 31,
+    "min_leaf": 20,
+    "l2": 0.0,
+    "neg_frac": 0.15,
+    "frame_folds": 6,
+    "thr_folds": 3,
+    "seed": 0,
+    "params": {}
+  },
+  "metric": "the same healed-picture score, held out (frames detected by a model that never saw them) vs the base preset's detection",
+  "created": "2026-12-10T22:14:55",
+  "git_commit": "14eafa1",
+  "command_line": "auto_retouch/tests/run_calibration.py --config auto_retouch/tests/calibrations/configs/dust_nn_cv.json --comment Baseline: the first stacked dust model on the June GT roll (its GT = the cascade's own output), before any corrected session.",
+  "base_preset": "default"
+}

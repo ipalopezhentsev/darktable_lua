@@ -58,6 +58,20 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
 
+def _json_default(o):
+    """json `default=` for numpy values: scalars as plain numbers, arrays as
+    lists (annotations may carry detection features copied from a spot dict)."""
+    if isinstance(o, np.integer):
+        return int(o)
+    if isinstance(o, np.floating):
+        return float(o)
+    if isinstance(o, np.bool_):
+        return bool(o)
+    if isinstance(o, np.ndarray):
+        return o.tolist()
+    raise TypeError(f"Object of type {type(o).__name__} is not JSON serializable")
+
+
 # ---------------------------------------------------------------------------
 # Display color management (match darktable's color-managed darkroom view)
 #
@@ -4038,10 +4052,17 @@ class DebugUIBase:
     # ------------------------------------------------------------------
 
     def _auto_save(self, stem):
+        """Write a frame's annotations. Text first, then the file: a value json
+        can't write must not leave a truncated file behind. Numpy scalars /
+        arrays (detection features copied into an annotation, e.g. a false
+        positive's spot dict) are written as plain numbers — a TypeError here
+        used to abort every frame change from that frame (each one saves the
+        frame it leaves first), so a thumbnail click did nothing."""
         data = self.serialize_annotations(stem)
+        text = json.dumps(data, indent=2, default=_json_default)
         ann_path = os.path.join(self.session_dir, f"{stem}{self.ANNOTATION_SUFFIX}")
         with open(ann_path, "w") as f:
-            json.dump(data, f, indent=2)
+            f.write(text)
 
     def _load_existing_annotations(self):
         """Load any previously saved annotation files."""

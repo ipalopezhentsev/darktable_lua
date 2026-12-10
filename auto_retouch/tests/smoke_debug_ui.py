@@ -198,7 +198,9 @@ def main():
             app.CLOSE_DIALOG = True
             app.CLOSE_DIALOG_AUTOCONFIRM = True
             app._on_close()
-            cp = os.path.join(app.session_dir, app.CLOSE_CHOICES_FILENAME)
+            # where darktable's Lua reads them: the session folder, or — for a
+            # saved ground-truth session, edited in a working copy — the saved one
+            cp = os.path.join(app.handoff_dir(), app.CLOSE_CHOICES_FILENAME)
             assert os.path.exists(cp), "close_choices.txt missing"
             txt = open(cp).read()
             assert "apply=1" in txt and "delete_temp=0" in txt, \

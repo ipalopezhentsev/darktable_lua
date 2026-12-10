@@ -5,15 +5,26 @@ Same machinery as `auto_negadoctor/tests/calibrations/` (the shared
 recording what was tuned, against which rolls, with which fitting procedure, and how
 close it got — comparable over time.
 
-Run with [`../run_calibration.py`](../run_calibration.py). The ground-truth
-annotations it fits to live in [`../fixtures/rolls/<roll_id>/`](../fixtures/rolls/README.md).
+Run with [`../run_calibration.py`](../run_calibration.py). The ground truth
+it fits to lives in [`../fixtures/rolls/<roll_id>/`](../fixtures/rolls/README.md).
 
-## The two KINDS and their metrics (annotation-based)
+## The two KINDS and their metric (the healed picture, since 2026-12-10)
 
-| kind | metric (lower = closer) |
-|------|-------------------------|
-| `dust` | `W_FP · (detections reproducing an annotated false_positive) + W_MISS · (annotated missed_dust left uncovered)`, summed over the annotated frames. |
-| `stroke` | `W_MISS · (annotated missed_strokes uncovered) + W_FP · (detected strokes on a false_positive point)`. |
+Both kinds score the SAME thing; they differ in which constants they fit (dot vs
+stroke gates). A trial's whole detection set and the ground truth (each frame's
+`shown` record: the brushes you approved) are both healed with darktable's heal
+(`heal_render.py`) and compared region by region (`retouch_gt.score_frame`):
+
+| term | what | weight |
+|------|------|--------|
+| left | dust the trial didn't heal where you did (more structure than your heal) | `W_MISS` |
+| lost | detail the trial wiped: less structure where it healed — beyond your heal, or where you didn't heal at all | `W_FP` |
+
+in gray levels, summed over EVERY frame of the ground-truth rolls; 0 = the same
+picture. Two brush sets that heal a speck to the same clean sky score the same.
+The regions past a visible level are counted too (`total_missed` /
+`total_fp`, diagnostics). Sessions recorded before 2026-12-10 used the old
+annotation counts (`W_FP·false positives + W_MISS·missed`) — not comparable.
 
 **Precision is weighted higher** (`W_FP > W_MISS`, default 3:1) — the user prefers
 few false positives over recall (missing a defect is fixed by hand in darktable; a
@@ -24,9 +35,9 @@ false heal is not). The weights live in the config's `fit.tolerances`
 
 Unlike negadoctor (which caches a per-roll prefix), dust/stroke scoring **re-runs
 full-resolution detection per frame per trial** — there is no cheaper invariant, so
-a coordinate-descent fit over many frames is slow. Keep `fit.params` to a small,
-impactful subset, calibrate on a focused set of annotated frames, and/or export the
-roll at a smaller size . `RETOUCH_CALIB_WORKERS`
+a coordinate-descent fit over many frames is slow (the picture score adds ~1 s a
+frame). Keep `fit.params` to a small, impactful subset and/or export the roll at a
+smaller size. `RETOUCH_CALIB_WORKERS`
 (default 3) sets the per-frame thread fan-out (higher risks OOM on full-res JPGs).
 
 ## Session comment

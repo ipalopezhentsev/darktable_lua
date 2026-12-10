@@ -49,7 +49,19 @@ What the suite currently covers: dot match/missing/FP + source/radius mismatch v
 stroke match/missing/new counts vs baseline; per-spot source-clearance + geometry invariants
 (`check_spot_invariants`, baseline-independent); ashift inverse transform (round-trip + bbox);
 the flip transform = darktable's for all 8 codes + autodetect resolved from the raw's EXIF
-(`tests/test_flip_transform.py`).
+(`tests/test_flip_transform.py`); the heal renderer vs darktable-cli
+(`tests/test_heal_render.py`); the dust ground truth — `shown` record, the picture
+score (with its own self-tests), the loaders, the UI's Save as ground-truth roll,
+read-only saved sessions (view-only, Discard, crash recovery, a 'Detect with:'
+re-detect keeping the approved result — by the healed picture (`same_picture`'s own checks on a grain-free frame) or brush by brush, a mode switch re-matching, Save as new, the Apply From Folder
+hand-off with the roll's transforms), the manager's Ground truth tab and the
+debug UI's healed preview (`tests/test_retouch_gt.py`); the NN dust model
+(`tests/test_dust_nn.py`: labels, the exported trees == sklearn, save / load,
+the MLP gradient, features + heal prices on an exact 2x copy, the priced
+threshold, detection with a model incl. region + boost, the stacked
+corrections both ways, the trainer through the shared runner). After touching
+the cascade loop, A/B the no-model path against git HEAD (spots + rejects +
+region): it must stay identical.
 
 ### Calibration (presets + recorded sessions) — shares auto_negadoctor's engine
 
@@ -73,22 +85,221 @@ generated from the schema with default-relative ranges; bools + the sigma tuple 
 not line-searched) and its per-kind EVALUATORS + roll discovery
 (`tests/run_calibration.py`).
 
-- **Ground truth** lives EXACTLY as in negadoctor: `tests/fixtures/rolls/<roll_id>/`
-  holds the roll's JPGs (gitignored — regenerable) + annotation-session subfolders
-  of `{stem}_annotations.json`. The user's annotations ARE the GT:
-  `false_positives` (detections marked NOT-dust), `missed_dust` / `missed_strokes`
-  (defects to find). `baseline-2026-06/` is the adapted original `baseline_session`
-  (empty annotations → no fit signal yet; it establishes the layout).
-- **Two kinds.** `dust` objective = `W_FP·(detections reproducing a false_positive)
-  + W_MISS·(missed_dust uncovered)`; `stroke` = the analogous over `missed_strokes`
-  + stroke-FPs. PRECISION-weighted (`W_FP > W_MISS`, default 3:1; in
-  `fit.tolerances`). The per-frame SCORE helpers (`dust_score_per_frame` /
-  `stroke_score_per_frame`) are SHARED with the gate in `run_quality_tests.py`
-  (reuse `_match_spots`/`_match_strokes`), self-tested in `test_calibration_runner.py`.
+- **Ground truth (2026-12-10: the negadoctor way, `retouch_gt.py` + the SHARED
+  `common/gt_store.py`)** — user doc `tests/fixtures/rolls/README.md`:
+  - `tests/fixtures/rolls/<roll_id>/` holds the roll's JPEG exports (hard-linked,
+    gitignored) + `transform_params.txt` / `source_paths.txt`, and one
+    `gt_<date>_<time>/` folder per saved session: every frame's
+    `_debug_spots.json` + `_annotations.json` + `gt_session.json` (reviewed:
+    `["dust"]`, the only review kind). The roll's NEWEST dust session is its GT
+    (`retouch_gt.gt_frames`).
+  - **Untouched = approved; GT = what the screen showed.** Every annotation
+    save (`serialize_annotations` → `_shown_record`) records `shown` = the
+    brushes darktable gets on apply (`_final_spots_for_apply`: detected − FP
+    with the radius / source / path overrides + missed dust + missed strokes),
+    normalized (`retouch_gt.shown_record`: positions / frame size, radii / short
+    side; `spots_from_record` back). `gs.has_edits` ignores it (`NOT_EDITS`).
+    `_final_spots_for_apply` builds the source buffers only for a hand-added
+    dust still lacking its radius or source (a full-frame pass).
+  - **Save:** debug UI **Ground truth → Save as ground-truth roll…**
+    (`_save_as_gt_roll`; dialog `_gt_roll_dialog` = roll id guessed from
+    `source_paths.txt` + session name). Refused (`_gt_save_refusal`) in a
+    review / sensor session, on a saved GT session, and while any frame's
+    detection is pending. It persists the detections + every marking first, then
+    `STORE.save_gt_roll(..., shown=_shown_records())`. CLI `retouch_gt.py --save
+    <folder> --roll <id>` (refuses edited frames: only the UI records what the
+    screen shows) / `--check`.
+  - **Calibration manager → Ground truth tab** (`RetouchAdapter.gt_rolls` /
+    `gt_edit_argv` / `gt_signature` / `gt_session_info`): every dust GT roll
+    with all its sessions (`retouch_gt.roll_sessions`) + its summary
+    (`roll_check_lines`); the picked session is described by
+    `retouch_gt.session_text` (saved / from / reviewed, frames, detected vs
+    approved dots + strokes, what the markings edit, which newer session
+    overrides it); **Open in debug UI ▸** runs `debug_ui.py <session>`.
+  - **A saved session is READ-ONLY** (as negadoctor's, 2026-12-10): opening one
+    (`STORE.gt_session_roll(..., ROLLS_DIR)` — the Ground truth tab or Apply
+    From Folder) edits a working copy in `%TEMP%/retouch_gt_edit/`
+    (`_open_gt_working_copy`; `retouch_gt.WORK_ROOT` repoints it for tests);
+    `_gt_source` = the saved session (the JPEGs + `transform_params.txt` are
+    found there or in its roll folder: `load_session`'s image lookup,
+    `_folder_file`), the title says "read-only". **Ground truth → Save as new
+    ground-truth session…** (`_save_as_new_gt_session` →
+    `STORE.save_gt_session_as(..., source=, shown=)`, then `_gt_repoint`) is the
+    only way to keep edits; closing with changes (`_gt_changed` =
+    `STORE.work_changed`) asks Save as new / Discard / Cancel
+    (`_ask_unsaved_gt`); a crashed window's copy is offered back on the next open
+    (`leftover_copies` → `_ask_recover` → `recover_into`). darktable's hand-off
+    files go to the chosen folder (`handoff_dir` → `_gt_opened`, also after a
+    Save as new on that close). "Save as ground-truth roll…"
+    is greyed there. `GT_UNSAVED_CHOICE` / `GT_RECOVER_CHOICE` /
+    `GT_NEW_SESSION_NAME` answer the dialogs in tests.
+  - **'Detect with:' on a saved frame keeps the approved result**
+    (`_redetect_current` captures the approved set — `_gt_capture`: what the
+    last re-detect kept while the frame is unedited since (`_gt_installed`,
+    the marking's text as signature), else `_final_spots_for_apply` — + the spot
+    notes; `_poll_detect` → `_install_gt_approved` → `_gt_keep_approved`).
+    TWO MODES (user, 2026-12-10: "why are we still comparing brushes and not
+    results of their application … useful to have both modes"), **Ground truth
+    → Re-detect keeps the approved result by** (`_gt_match_var`):
+    - **Healed picture** (default): `retouch_gt.same_picture(gray, approved,
+      detected)` — both sets healed (heal_render), the score's regions
+      (`_region_diffs`, shared with `score_frame`, byte-identical scores); a
+      region where the two pictures' structure differs by at most
+      TOLERANCE_LEVEL on every pixel either set heals is the SAME picture: its
+      new brushes show as detected, the approved ones there need nothing.
+      Other regions go brush by brush (below). Computed off the GUI thread
+      (in the detection worker / a thread for a cached detection, ~1 s full
+      res); a failure falls back to brush by brush, said in the note.
+    - **Brushes**: brush by brush over the whole frame.
+    Brush by brush: a new detection that IS an approved brush (`_brush_key`:
+    kind, radius, centre / path, source; `_same_brush`: the radii within
+    `GT_SAME_BRUSH_REL` 3% of each other, the centre / path points / source
+    within 3% of the radius — 2026-12-10, user: a GT frame re-detected showed
+    a blue "RADIUS CORRECTED: 5.0px (detected: 5.0px)": the June baseline
+    floored brushes at a fixed size, today's floor is 0.132% of the short side,
+    −2.0%..+0.3% of the radius off on its frames, up to 308 dots; its threads'
+    sources were saved rounded. A wheel step is 10%; DSC_0024 / DSC_0036, much
+    smaller crops, differ by −29% and keep the override) stays detected; the
+    same spot (kind + centre) healed another way gets radius / source / path
+    overrides (each only past that tolerance; a correction shows enough
+    decimals to differ, `_two_sizes`); an approved brush no detection
+    reproduces becomes missed dust / a missed thread (its radius + source +
+    path kept; `missed_dust_to_spot` lifts a dot below today's smallest brush
+    to it — darktable heals nothing smaller); every other detection is a false
+    positive. The frame is then checked to show those brushes (within the
+    tolerance; only their order can differ — it matters only where two
+    overlap) and the info panel says how it compared and how many of each.
+    Switching the mode re-matches every re-detected frame not edited since
+    from its ORIGINAL approved set (`_reapply_gt_match` / `_poll_rematch`;
+    an edited one keeps its marks — the mode applies to its next re-detect;
+    also after a detection when switched meanwhile); Save as new clears the
+    record (the saved picture is the approved one from then). On
+    2512-2601-1 with the NN preset: DSC_0004 all 4 approved brushes the same
+    picture (nothing marked); DSC_0002 1 real source move, 5 NN dots false
+    positive, 2 approved dots it drops kept as missed. Notes follow spots
+    detected at the same place; detection-param
+    edits stay. **Fixed 2026-12-10** (user: switched a GT frame to the NN
+    preset, then a thumbnail click did nothing): a false positive is the
+    detector's spot dict, whose `area` is a numpy int, and the base
+    `_auto_save` used plain `json.dump` — it raised in `_install_gt_approved`
+    (the frame never redrew: "nothing changes") and on every frame change after
+    (each saves the frame it leaves first), leaving a truncated annotation
+    file. The base now writes numpy values as numbers (`_json_default`) and
+    builds the text before opening the file. `tests/test_retouch_gt.py`'s fake
+    detection now returns the detector's numpy types.
+  - **A frame's detections are written when they change in the window**
+    (`_frame_spots_changed`: a re-detect, a boost) — in a working copy and in a
+    darktable temp session — so the markings (which index into them) and the
+    `_debug_spots.json` on disk agree; Save as new and a reopen need that. Other
+    folders keep the files they had.
+  - **Hand-drawn threads** (T: click points or drag freehand, Enter): their
+    default width is `DEFAULT_MISSED_STROKE_WIDTH_FRAC` (0.21% of the short
+    side; a fixed 8 px until 2026-12-11 — converted at the fixtures' ~3780
+    short side); the wheel over a selected one resizes its brush 10% a step,
+    the width along, not below `STROKE_MIN_BORDER_FRAC`
+    (`_adjust_missed_stroke_width`; the info panel says the size as a share of
+    the short side). `tests/test_missed_spots.py` (`test_drawn_thread_width`).
+  - **A thread's healing source is picked by a click anywhere on its dashed
+    copy** (2026-12-11, user: "I can select a thread clicking only it, not on
+    its healing brush copy. unlike simple spots" — only the copy's anchor
+    square was hit-tested). The copy = the path moved by (source anchor −
+    path[0]) (`_source_copy`, also what `_draw_stroke_marker` draws);
+    `_find_nearest_marker` measures the distance to it, within the click
+    tolerance or the brush radius (a dot's source likewise within its brush
+    circle) — detected threads → `source`, hand-drawn → `missed_stroke_source`
+    (`_missed_stroke_source_dist`). A hand-drawn thread's copy is dragged from
+    any point of it (moved BY the drag, `_src_grab`); Ctrl+Click with its
+    source selected places the copy's start (as a detected thread's). Nearest
+    marker wins, so the thread itself still selects the thread.
+    `tests/test_missed_spots.py` (`test_click_source_copy`).
+  - `detect_dust.missed_stroke_to_spot` honours a stored `brush_radius_px` (what
+    the UI drew; `_seed_missed_stroke` stores it): before, apply re-derived it
+    from the width, so a kept approved thread could change size.
+  - **Fixed on the way:** Apply From Folder on a saved session read
+    `transform_params.txt` from the SESSION folder, which has none (it lives in
+    the roll folder), so every frame healed as unturned / uncropped; it now finds
+    the roll's (warns when there is none — roll 2512-2601-1 has none).
+  - **2512-2601-1** = `gt_0_converted_2026-12-10/`: the June approved baseline
+    (`tests/baseline_session/`, all annotations empty → approved as detected;
+    36 frames, 942 dots + 73 strokes), converted by
+    `tests/convert_baseline_gt.py` (dry run / `--write`, verifies the session
+    gives back every baseline spot). The old layout (`baseline-2026-06/` = JPEG
+    copies of `tests/images/`, empty `correct-dust/` folders) was removed.
+- **The metric = the HEALED PICTURE, not brush positions** (the user's idea,
+  2026-12-10: like negadoctor's look GT, many brush sets heal a speck to the
+  same clean sky). `retouch_gt.score_frame(FrameTruth(gray, gt_spots), cand)`:
+  both sets healed on the frame's gray with `heal_render.py`; brushes of either
+  set within `MERGE_FRAC` grouped into regions; local STRUCTURE = |difference of
+  Gaussians| (`BAND_FINE_FRAC`..`BAND_COARSE_FRAC`) averaged over `ENERGY_FRAC`;
+  per region: LEFT = the largest excess of the candidate's structure over the
+  GT's on the pixels the GT heals (w_miss), LOST = the largest shortfall on
+  the pixels the candidate heals (w_fp); a candidate-only region costs its
+  largest change (w_fp); each less `TOLERANCE_LEVEL` (gray levels). Counts past
+  `VISIBLE_LEVEL` are the diagnostics (`n_missed` / `n_fp`). Both kinds
+  (`dust` / `stroke`) fit their own constants against this SAME objective
+  (the whole detection set heals the frame), over EVERY frame of the GT rolls.
+  W_FP:W_MISS 3:1 (`fit.tolerances`). On baseline DSC_0012 (130 spots):
+  identical 0, no brushes 2016 (122 regions missed), 10 dropped 173 (10
+  missed), +20 random brushes 190 (3 FP), ~1 s per full-res frame. Self-tests
+  in `tests/test_retouch_gt.py` (identical 0, every speck left, an equally good
+  heal ~0, a brush on flat ~0 vs on detail = 1 FP, the same at 2x size).
+  The old count helpers (`dust_score_per_frame` / `stroke_score_per_frame`)
+  stay for the `run_quality_tests` gate only.
+- **The heal renderer `heal_render.py`** (darktable 5.6.2's retouch heal,
+  `src/common/heal.c` + retouch.c): integer source offset = darktable's
+  float32 `(target − source)·size` TRUNCATED (an exact 200 px can come out 199;
+  0 = no heal), diff = dest − source, a Laplace fill of diff inside the mask
+  (direct sparse solve; darktable iterates SOR to the same solution), healed =
+  source + diff; forms one after the other. Our brushes are hard, so the mask
+  is all-or-nothing (measured). The brush raster is modelled as discs moved
+  `DT_GRID_SHIFT` 0.9 px up-left, radius − `DT_GRID_SHRINK` 0.15 (darktable's
+  pixel-grid convention, measured: a CLONE from white into black reads the mask
+  back); strokes = discs along the Catmull-Rom Bezier the encoder writes.
+  `tests/test_heal_render.py` (darktable-cli on PNGs, skipped when absent):
+  given darktable's own mask our heal == darktable's to 8-bit rounding on every
+  spot (dots, a stroke); our raster differs in boundary pixels only (93 of 1511),
+  so the healed picture stays close (mean 1.1 where the heal changed 19.7); on a
+  real baseline window 1.5 vs 10.3. DOMAIN: darktable heals the negative, we
+  heal the exported positive — the same yardstick for GT and candidate.
+- **NN dust dots (spec 07, 2026-12-10; `specs/07_nn_dust_spec.md`, guide
+  `docs/calibration_dust_nn.md`):** a model (`dust_nn.py`, numpy only —
+  boosted trees exported from sklearn, or a tanh MLP) decides the dust DOTS,
+  STACKED on the cascade: with `cfg.DOT_NN_MODEL` (or `detect(dot_model=)`)
+  the cascade still runs and records each candidate's verdict
+  (`reject_as(reason)` in the gate loop, `isolation`, `stroke` = turned
+  into a thread, `rf` / `accepted` = the RF post-filter's verdict, applied
+  inside `detect_dust_spots` via its `rf=` arg), and after the stroke stage
+  `dust_nn.decide` keeps / drops the cascade's dots and adds candidates it
+  dropped (its own 25 resolution-free features + the verdict one-hot). The
+  cascade's dots it drops list as rejects, reason `nn` (→ `DOT_NN_MIN_P`).
+  Without a model the cascade is byte-identical (A/B vs HEAD). Why stacked: a
+  stand-alone model (own features only) lost 33x held out on 2512-2601-1,
+  whose GT IS the cascade's June output. Trainer = calibration kind
+  `dust_nn` (`tests/dust_nn_train.py`, a TRAINER like negadoctor's:
+  leave-one-roll-out, or `frame_folds` frame folds on one roll; each held-out
+  frame detected by production with the fold's model and scored by the picture
+  score vs the base preset; fold models kept; the threshold fitted out-of-fold
+  with each candidate PRICED by what healing it changes in the score's terms —
+  `dust_nn_dataset.heal_costs`, ~ the score's own charge (0.98) — counting
+  them alike put the cut at p 0.9998). Its dataset (`tests/dust_nn_dataset.py`)
+  runs `detect_dust_spots(stack_probe=)` — production's path stopped where
+  the model would decide — cached in `tests/nn_cache/dust/` (gitignored) by
+  `detector_key` (export, every preset value, detect_dust.py + dust_nn.py
+  source, the RF model). A session writes `model/` + `fitted_preset.json`
+  (the shared runner points its `DOT_NN_MODEL` at the session: result key
+  `preset_model_field`); models live in `presets/dust_nn/<name>/`:
+  `dust_nn_train.py --adopt <session> --name <name>` copies one there + writes
+  `presets/<name>.json` (refuses to overwrite). With a
+  model, `detect_region`'s margin is at least `dust_nn.CONTEXT_FRAC` and its
+  crop starts on `dust_nn.grid_for`'s grid (the in-rectangle dots then equal
+  the full detect's). Debug UI: a model's dot shows `dust model p=…`; the
+  boost divides its threshold by × (`DOT_NN_MIN_P`) on top of relaxing the
+  gates. `retouch_gt.structure_map` / `structure_scales` expose the score's
+  structure measure.
 - **Cost:** detection is re-run full-res per frame per trial (no cacheable invariant
-  like negadoctor's prefix), so keep `fit.params` small, calibrate on the
-  signal-carrying frames only (empty-annotation frames are skipped), and/or export
-  smaller. `RETOUCH_CALIB_WORKERS` (default 3) caps the per-frame fan-out.
+  like negadoctor's prefix), so keep `fit.params` small and/or export smaller; the
+  score adds ~1 s per frame. `RETOUCH_CALIB_WORKERS` (default 3) caps the
+  per-frame fan-out.
 - **Adopt** a result by hand: `cp <session>/fitted_preset.json presets/<name>.json`
   then `RETOUCH_PRESET=<name>` — never edit `detect_dust.py`.
 - Run: `python tests/run_calibration.py --config tests/calibrations/configs/dust_default.json
@@ -96,7 +307,36 @@ not line-searched) and its per-kind EVALUATORS + roll discovery
   `--review <session_dir>`. Self-test (fast, image-free): `tests/test_calibration_runner.py`.
 - **Dust debug UI** (`DustDebugUI`) gained a `Detect with:` **preset combo** (toolbar):
   selecting a preset re-runs `detect()` on the CURRENT frame under that preset's
-  `Tuning` on a background thread and swaps its spots.
+  `Tuning` on a background thread and swaps its spots. (2026-12-10, user: "I
+  switch back to default, it starts recalculating again - but why if I just was
+  on it?") Every detection is CACHED in the window (`_detect_cache`, keyed by
+  `_detect_key`: the export, every value of the effective preset incl. the
+  frame's param edits, the RF model + the NN dust model's files), so a switch
+  back or a revisit is instant; a frame reached after a switch is detected with
+  the selection on arrival (`img['_detected_with']` vs the combo →
+  `_ensure_preset_for_current`, from `reset_for_new_image` and after each
+  detection lands; a failed one isn't retried automatically); a session opened
+  with saved detections starts at **(as saved)** (`SAVED_PRESET`: its
+  detections as loaded, restored without detecting — the window's initial view
+  is NOT a '(live default)' detection; with param edits on the frame, Re-detect
+  under it detects with the default + the edits). Tested in
+  `tests/test_retouch_gt.py` (4b).
+- **Healed preview (V, 2026-12-10; user: "should be toggleable so I can see how
+  your proposed brushes work on fixing the dust"):** View → *Healed preview (the
+  brushes applied)*, key **V** or the toolbar button (○ Original / ◐ Healing… /
+  ◐ Healed) shows the frame healed with exactly the brushes darktable gets on
+  apply (`_final_spots_for_apply`), healed by `heal_render.heal_one` one after
+  the other on a worker thread (`_start_heal` / `_poll_heal`; only the healed
+  windows are written back into the 8-bit copy). `_redraw_markers` →
+  `_heal_sync` re-heals whenever the brush set changes (`_brush_key` per
+  brush; 150 ms debounce, so a drag heals once it rests; the last heal stays
+  on screen meanwhile); the canvas bitmap comes through the base's
+  `view_image` / `_view_key` hooks. H hides the markers to see it bare. Real
+  full-res frame: 89 brushes in ~0.4 s, changed pixels only inside the
+  brushes. Close, not bit-exact: darktable heals the negative, this heals the
+  export (the same caveat as the GT score). Thumbnails, histogram and
+  detection stay on the original. Tested in `tests/test_retouch_gt.py`
+  (`test_heal_preview`).
 - **Boost-region tool (2026-07-02):** the params are tuned for precision (few FPs),
   so they miss some genuine dust. The toolbar `⊕ Boost region` button (or **G**,
   or the Annotate-menu item) arms a modal tool: **drag a rectangle** over dust the
@@ -181,7 +421,15 @@ not line-searched) and its per-kind EVALUATORS + roll discovery
     region detect + in-rect/full-frame coords + determinism).
   - Boosted spots render **teal** (`#20d0ff`, vs green), get a `boosted` table tag +
     legend entry, and a `⚡ BOOSTED …` note in the info panel; they are otherwise
-    normal detected spots (healable, Mark-FP, scroll-resize). The tool is modal via
+    normal detected spots (healable, Mark-FP, scroll-resize). **Del removes a
+    selected boosted spot** (2026-12-11, user: "I cannot delete things found by
+    auto boosting" — Del knew only hand-added dust / threads): `_remove_missed`
+    → `_remove_detected` drops it from `img['detected']` and re-indexes every
+    marking that indexes the detections (false positives, radius / source / path
+    overrides, notes, the mismatch lists, `_auto_source`), then rewrites the
+    detections (`_frame_spots_changed`); a plain detection is still marked FP
+    (M) — Del says so. Guarded by `tests/test_boost_region.py`
+    (`test_remove_boosted`). The tool is modal via
     `handle_press/drag/release_override` gated on `_boost_drag_active` and CLAIMS
     only a PLAIN drag, so **Ctrl+drag still zooms** and plain rubber-band select is
     unaffected (Esc/G exits). Background detect + merge = `_boost_detect_region` /
@@ -191,11 +439,12 @@ not line-searched) and its per-kind EVALUATORS + roll discovery
     `tests/test_boost_region.py` (image-free: cfg relaxation + merge).
 - **UI chrome (2026-06-24) — unified with auto_negadoctor:** the dust UI is now
   fully menu/toolbar-driven, no lower-left button column (`SHOW_BOTTOM_BUTTONS =
-  False`). The edit actions (Rejected→Missed, Mark/Clear FP, Remove missed, Draw
-  thread, Clear selection) live on an **`Annotate` menu cascade**
+  False`). The edit actions (Rejected→Missed, Mark/Clear FP, Remove (hand-added
+  / boosted), Draw thread, Clear selection) live on an **`Annotate` menu cascade**
   (`build_feature_menus`); the formerly-stateful `Remove missed` button's
   enable/disable is driven through `self.remove_missed_btn`, which IS that
-  menu's `QAction` (`remove_missed_btn.setEnabled(…)`). The **FP/Missed count label** moved to the toolbar.
+  menu's `QAction` (`remove_missed_btn.setEnabled(…)`, on the detected-spot
+  selection paths `_removable_selected()`). The **FP/Missed count label** moved to the toolbar.
   The marker legend + full mouse/key reference are NOT in the left panel — they're
   **non-modal popups** on the **Help menu** (`_show_legend` / `_show_shortcuts`,
   both now SHARED in `common/debug_ui_base.py`, driven by each UI's
@@ -405,11 +654,13 @@ Film dust:
   possible): a hand-added `missed_dust` ({cx,cy}) is seeded with a heal
   `brush_radius_px` (median of the frame's detected spots, frame-fraction fallback)
   + an auto-recommended healing `src_cx/src_cy` (`find_healing_source` over
-  `prepare_source_buffers`); **scroll** resizes it and you **drag its green source
-  square** to move the healing source (a press on the square is CLAIMED via
-  `handle_press_override`/`_drag`/`_release` → `_missed_source_at` /
-  `_missed_src_drag`, so it doesn't fall through to the base's Ctrl+drag
-  zoom-to-rectangle; Ctrl+click still works as an alternative). It renders as a
+  `prepare_source_buffers`); **scroll** resizes it and you **drag its green source**
+  to move the healing source (a press on it, when it is the nearest marker
+  (`_find_nearest_marker` kind `missed_source`), is CLAIMED via
+  `handle_press_override`/`_drag`/`_release` → `_missed_src_drag`, so it doesn't
+  fall through to the base's Ctrl+drag zoom-to-rectangle; the drag moves it BY the
+  drag — `_src_grab`, not its centre to the cursor —, a press without movement only
+  selects; Ctrl+click still works as an alternative). It renders as a
   circle + dashed source line
   (`selected_missed_source`, `_seed_missed_dust`, `_source_buffers_for`,
   `missed_dust_to_spot`/`missed_stroke_to_spot` in `detect_dust.py`). The UI preview

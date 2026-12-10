@@ -1419,6 +1419,37 @@ def test_debug_ui_read_only(tmp):
     (sess / "applied_results.txt").unlink(missing_ok=True)
     (sess / "close_choices.txt").unlink(missing_ok=True)
     check("…but the ground truth doesn't (discarded)", same() and not copies())
+
+    # … and with Save as new on that close: the window then shows the new
+    # session, but darktable's Lua still reads the folder it chose
+    UI.apply_mode = UI.CLOSE_DIALOG = UI.CLOSE_DIALOG_AUTOCONFIRM = True
+    UI.CLOSE_APPLY_DEFAULT = True
+    o_i = QtWidgets.QMessageBox.information
+    QtWidgets.QMessageBox.information = staticmethod(lambda *a, **k: None)
+    try:
+        ui = UI(str(sess))
+        edit(ui, 7.25)
+        ui._ask_unsaved_gt = lambda: "save"
+        ui._gt_new_session_dialog = lambda *a: ("gt_ro_applied",
+                                                ["crop", "film_base", "look"])
+        ui.root.close()
+    finally:
+        QtWidgets.QMessageBox.information = o_i
+        for k, v in attrs.items():
+            if v is None:
+                delattr(UI, k) if k in UI.__dict__ else None
+            else:
+                setattr(UI, k, v)
+    applied = roll / "gt_ro_applied"
+    check("Save as new while applying: the hand-off still lands in the chosen "
+          "folder, not the new session",
+          applied.is_dir() and (sess / "applied_results.txt").is_file()
+          and (sess / "close_choices.txt").is_file()
+          and not (applied / "applied_results.txt").exists()
+          and not (applied / "close_choices.txt").exists())
+    (sess / "applied_results.txt").unlink(missing_ok=True)
+    (sess / "close_choices.txt").unlink(missing_ok=True)
+    shutil.rmtree(applied, ignore_errors=True)
     shutil.rmtree(saved)
     shutil.rmtree(sess)
 

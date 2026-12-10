@@ -1150,6 +1150,13 @@ Reworks tuning from lost stdout into **recorded, reproducible sessions** under
 **Adding a ground-truth roll** (2026-12-01, user walkthrough
 `docs/adding_a_gt_roll.md`). Only the marking is manual.
 
+(Since 2026-12-10 the file handling lives in the SHARED `common/gt_store.py`,
+also used by auto_retouch; `tests/add_gt_roll.py` keeps its module API —
+ROLLS_DIR / WORK_ROOT stay patchable module globals passed into every call —
+and its messages, `SPEC` = TIFFs, `_debug_nega.json`, review kinds film_base /
+crop / look / orientation, merged exif_params + source_paths, per-session
+orientation_state.)
+
 - **Save.** The debug UI's **Ground truth → Save as ground-truth roll…** (run mode
   only, `_save_as_gt_roll` → `tests/add_gt_roll.py`, also a CLI):
   - TIFFs are HARD-LINKED into `fixtures/rolls/<roll>/` (one folder for every roll;
@@ -1279,7 +1286,8 @@ wants to keep the edits" — yes):
   edits)". `gt_session_roll` refuses the copy itself (it holds `.gt_work.json`),
   so nothing saves INTO temp by mistake.
 - **Closing:** with changes (`_gt_changed` = `work_changed`: a marking compared
-  without its `shown` record and empty containers; a preset switch counts)
+  without its `shown` record and empty containers, numbers by value — 150 and
+  150.0 are equal, since 2026-12-10; a preset switch counts)
   it asks **Save as new session… / Discard edits / Cancel** (`_ask_unsaved_gt`);
   with none it closes silently. The copy is then removed (and the
   `negadoctor_gt_edit` folder once empty), the window's `debug_report.txt` with
@@ -1305,7 +1313,10 @@ wants to keep the edits" — yes):
 - **Apply From Folder** on a saved session: edits go to darktable, not into the
   GT. darktable's hand-off files (`applied_results.txt`, `close_choices.txt`)
   are written where Lua reads them — the chosen folder (`handoff_dir()`, a base
-  hook; git-ignored under fixtures/) — so the Lua side is unchanged.
+  hook; git-ignored under fixtures/) — so the Lua side is unchanged. It stays
+  that folder after a Save as new on that close (`_gt_opened`; until
+  2026-12-10 the files followed the window to the NEW session, where Lua
+  doesn't look).
 - Verified on temp copies of real rolls (hard-linked TIFFs): 2506-1 edit +
   Discard → asked once, the session byte-identical; edit + Save as new → the
   new session (`from:` the old one, same reviewed kinds) differs in picture on

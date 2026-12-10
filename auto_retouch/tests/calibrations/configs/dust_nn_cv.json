@@ -1,0 +1,21 @@
+{
+  "kind": "dust_nn",
+  "rolls": [],
+  "comment": "NN dust dots (boosted trees on every stage-1 candidate, stacked on the dot gate cascade: it sees the cascade verdict and learns where the ground truth disagrees): held out per roll (one roll: 6 interleaved frame folds), detected by production's detector with the fold's model, healed picture scored against the base preset's detection; + the final model trained on all ground-truth frames.",
+  "fit": {
+    "method": "train",
+    "cross_validate": true,
+    "cv_final_fit": true,
+    "tolerances": {"w_fp": 3.0, "w_miss": 1.0},
+    "arch": "gbm",
+    "trees": 300,
+    "learning_rate": 0.03,
+    "leaves": 31,
+    "min_leaf": 20,
+    "l2": 0.0,
+    "neg_frac": 0.15,
+    "frame_folds": 6,
+    "thr_folds": 3,
+    "seed": 0
+  }
+}

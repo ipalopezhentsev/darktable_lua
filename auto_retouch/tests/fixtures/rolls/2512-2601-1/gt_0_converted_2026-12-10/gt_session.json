@@ -1,0 +1,10 @@
+{
+  "reviewed": [
+    "dust"
+  ],
+  "meaning": "for each reviewed kind, a frame without an edit is approved as the UI showed it (its stored auto result is the ground truth)",
+  "saved": "2026-12-10T16:18:25",
+  "frames": 36,
+  "edited": 0,
+  "from": "auto_retouch/tests/baseline_session (the approved June 2026 baseline, converted)"
+}

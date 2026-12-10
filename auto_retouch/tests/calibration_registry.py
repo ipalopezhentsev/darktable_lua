@@ -42,6 +42,7 @@ _OVERRIDES = {
     "STROKE_MIN_CRISPNESS": (0.2, 0.7, 0.05), "STROKE_MAX_SIDE_ASYMMETRY": (0.05, 0.4, 0.025),
     "STROKE_MAX_FILL_RATIO": (0.3, 0.7, 0.05), "STREAK_RADON_MIN_COV": (0.2, 0.6, 0.05),
     "STROKE_HYST_LOW_FACTOR": (0.3, 0.8, 0.05),
+    "DOT_NN_MIN_P": (0.0, 0.9, 0.05),
     # small-integer counts / votes
     "MIN_DUST_VOTES": (1, 3, 1, True), "MAX_NEARBY_ACCEPTED": (1, 8, 1, True),
     "STROKE_FIELD_MAX_NEIGHBORS": (1, 6, 1, True),
@@ -80,8 +81,10 @@ def _build_registry():
         entries = {}
         for names in subs.values():
             for n in names:
-                if n in tuning.BOOL_FIELDS or n in tuning.TUPLE_FIELDS:
-                    continue   # master switches + the sigma tuple are not line-searched
+                if (n in tuning.BOOL_FIELDS or n in tuning.TUPLE_FIELDS
+                        or n in tuning.STR_FIELDS):
+                    continue   # master switches, the sigma tuple and settings (a
+                    # model name) are not line-searched
                 entries[n] = _spec_for(n)
         reg[kind] = entries
     return reg

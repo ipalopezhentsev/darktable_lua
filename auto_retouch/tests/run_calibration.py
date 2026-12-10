@@ -6,16 +6,20 @@ supplies only the retouch-specific pieces: the per-kind EVALUATORS (the metric),
 roll discovery, the parallel map, the per-kind cosmetics, and the `--review` hook —
 wired through a `runner.CalibrationAdapter`.
 
-Two KINDS, each judged by the user's per-frame annotations (the ground truth):
-  dust    minimise W_FP·(detections reproducing an annotated false_positive) +
-          W_MISS·(annotated missed_dust left uncovered). PRECISION-WEIGHTED
-          (W_FP > W_MISS) — the user prioritises few false positives over recall.
-  stroke  minimise W_MISS·(annotated missed_strokes uncovered) + W_FP·(detected
-          strokes landing on a false_positive point).
+GROUND TRUTH (since 2026-12-10, the negadoctor way — retouch_gt.py): one folder
+per roll under `tests/fixtures/rolls/<roll_id>/` holding the roll's JPEG exports
+and its saved sessions (`gt_<date>_<time>/`, written by the debug UI's Ground
+truth → Save as ground-truth roll…). The roll's newest session that reviewed
+the dust is its ground truth: every frame's `shown` record = the brushes the
+screen showed (untouched = approved). Every frame of such a roll counts.
 
-Ground truth lives EXACTLY as in auto_negadoctor: one folder per roll under
-`tests/fixtures/rolls/<roll_id>/`, holding the roll's images (`*.jpg`) and one or
-more annotation-session subfolders of `{stem}_annotations.json`.
+THE METRIC judges the healed PICTURE, not brush positions (retouch_gt.score_frame):
+the trial's detections and the ground truth are both healed with darktable's
+heal (heal_render) and compared region by region — dust LEFT where the ground
+truth healed (W_MISS) and detail LOST where the candidate healed more or where
+it alone healed (W_FP), in gray levels. PRECISION-WEIGHTED (W_FP > W_MISS, default
+3:1, `fit.tolerances`). The two kinds fit different constants (dot / stroke
+gates) against the SAME objective: the whole detection set heals the frame.
 
 RECORD-ONLY: the runner never edits detect_dust.py. A session writes its best
 constants to `fitted_params.json` + a drop-in `fitted_preset.json`; adopt by hand
@@ -42,21 +46,24 @@ sys.path.insert(0, str(TESTS_DIR))
 
 import detect_dust as dd              # noqa: E402
 import tuning                         # noqa: E402
-import run_quality_tests as rqt       # noqa: E402
+import retouch_gt                     # noqa: E402
 import calibration_registry as reg    # noqa: E402
+import dust_nn_train                  # noqa: E402
 from common.calibration import runner  # noqa: E402
 
-ROLLS_DIR = TESTS_DIR / "fixtures" / "rolls"
+ROLLS_DIR = retouch_gt.ROLLS_DIR
 CALIB_DIR = TESTS_DIR / "calibrations"
 
 BIG_PENALTY = runner.BIG_PENALTY
 _median = runner._median
 _per_roll_summary = runner.per_roll_summary
 
-METRIC_NAME = {
-    "dust": "W_FP*false_positives + W_MISS*missed_dust (precision-weighted)",
-    "stroke": "W_MISS*missed_strokes + W_FP*stroke_false_positives",
-}
+_OUTCOME = ("healed picture vs ground truth: W_FP*detail lost + W_MISS*dust left "
+            "(gray levels, precision-weighted)")
+METRIC_NAME = {"dust": _OUTCOME, "stroke": _OUTCOME,
+               "dust_nn": "the same healed-picture score, held out (frames detected "
+                          "by a model that never saw them) vs the base preset's "
+                          "detection"}
 
 
 def _eval_frames(items, fn):
@@ -64,97 +71,72 @@ def _eval_frames(items, fn):
 
 
 # ---------------------------------------------------------------------------
-# Roll discovery (negadoctor-style fixtures/rolls/<roll_id>/)
+# Roll discovery (fixtures/rolls/<roll_id>/ with a dust GT session)
 # ---------------------------------------------------------------------------
 
 def discover_rolls(roll_ids=None):
+    """[{id, dir, session, frames}] — every roll with a dust ground-truth session
+    (its newest), `frames` = retouch_gt.gt_frames with the export present."""
     rolls = []
-    if not ROLLS_DIR.is_dir():
-        return rolls
-    for d in sorted(p for p in ROLLS_DIR.iterdir() if p.is_dir()):
+    for d in retouch_gt.gt_rolls(ROLLS_DIR):
         rid = d.name
         if roll_ids and rid not in roll_ids:
             continue
-        images = sorted(d.glob("*.jpg")) + sorted(d.glob("*.jpeg"))
-        fixtures = sorted(d.rglob("*_annotations.json"))
-        if not fixtures:
+        frames = retouch_gt.gt_frames(d)
+        missing = [f["stem"] for f in frames if f["image"] is None]
+        frames = [f for f in frames if f["image"] is not None]
+        if missing:
+            print(f"roll {rid}: {len(missing)} frame(s) without their JPEG export "
+                  f"skipped ({', '.join(missing[:6])}{' …' if len(missing) > 6 else ''})")
+        if not frames:
+            print(f"SKIP roll {rid}: no JPEG exports in {d} (see fixtures/rolls/README.md)")
             continue
-        if not images:
-            print(f"SKIP roll {rid}: annotations present but no images — drop the "
-                  f"roll's JPGs into {d} (see fixtures/rolls/README.md).")
-            continue
-        rolls.append({"id": rid, "dir": d, "images": images, "fixtures": fixtures})
+        rolls.append({"id": rid, "dir": d, "session": frames[0]["session"],
+                      "frames": frames})
     return rolls
-
-
-def _load_annotations(fixtures):
-    """stem -> merged annotation dict (field-level last-writer-wins across sessions)."""
-    out = {}
-    for f in fixtures:
-        data = json.loads(f.read_text())
-        stem = data.get("stem") or f.name.replace("_annotations.json", "")
-        cur = out.setdefault(stem, {})
-        for k, v in data.items():
-            if v:
-                cur[k] = v
-    return out
-
-
-def _frames_with_signal(rolls, kind):
-    """[(roll_id, stem, image_path, ann)] for frames whose annotations carry signal
-    for this kind (empty-annotation frames contribute nothing, so they are skipped —
-    this is what keeps a trial from re-detecting the whole roll for no gradient)."""
-    items = []
-    for roll in rolls:
-        anns = _load_annotations(roll["fixtures"])
-        imgs = {p.stem: p for p in roll["images"]}
-        for stem, ann in anns.items():
-            if stem not in imgs:
-                continue
-            if kind == "dust":
-                signal = ann.get("false_positives") or ann.get("missed_dust")
-            else:
-                signal = ann.get("missed_strokes") or ann.get("false_positives")
-            if signal:
-                items.append((roll["id"], stem, str(imgs[stem]), ann))
-    return items
 
 
 # ---------------------------------------------------------------------------
 # Evaluators
 # ---------------------------------------------------------------------------
 
+def score_detection(frame, spots, w_fp, w_miss):
+    """retouch_gt.score_frame of a detection on one GT frame (its export read
+    + the ground truth healed here: cheap next to the detection itself)."""
+    gray = retouch_gt.load_gray(frame["image"])
+    h, w = gray.shape[:2]
+    gt = frame["spots"]
+    if (w, h) != tuple(frame["size"]):          # a re-export at another size
+        gt = retouch_gt.spots_from_record(
+            retouch_gt.shown_record(gt, *frame["size"]), w, h)
+    return retouch_gt.score_frame(retouch_gt.FrameTruth(gray, gt), spots,
+                                  w_fp=w_fp, w_miss=w_miss)
+
+
 def _make_evaluator(rolls, tolerances, kind):
     w_fp = float(tolerances.get("w_fp", 3.0))     # precision priority: FP costs more
     w_miss = float(tolerances.get("w_miss", 1.0))
-    items = _frames_with_signal(rolls, kind)
+    items = [(roll["id"], fr) for roll in rolls for fr in roll["frames"]]
     prep_secs = {roll["id"]: 0.0 for roll in rolls}  # detection IS the per-trial work
-    score_fn = rqt.dust_score_per_frame if kind == "dust" else rqt.stroke_score_per_frame
-    want_stroke = (kind == "stroke")
 
     def evaluate(overrides):
         cfg = reg.to_tuning(overrides)   # immutable per-trial cfg (no globals touched)
 
         def _one(it):
-            rid, stem, path, ann = it
-            spots, _rej, err, _ls = dd.detect(path, cfg=cfg)
-            spots = spots or []
-            kind_spots = [s for s in spots
-                          if (s.get("kind") == "stroke") == want_stroke]
-            sc = score_fn(kind_spots, ann)
-            score = w_fp * sc["n_fp"] + w_miss * sc["n_missed"]
-            rec = {"roll": rid, "stem": stem, "score": score,
-                   "error": err, **sc}
-            return rec
+            rid, fr = it
+            spots, _rej, err, _ls = dd.detect(str(fr["image"]), cfg=cfg)
+            sc = score_detection(fr, spots or [], w_fp, w_miss)
+            return {"roll": rid, "stem": fr["stem"], "error": err, **sc}
 
         per_frame = _eval_frames(items, _one)
-        tot_fp = sum(r["n_fp"] for r in per_frame)
-        tot_miss = sum(r["n_missed"] for r in per_frame)
-        objective = w_fp * tot_fp + w_miss * tot_miss
-        aggregate = {"objective_weighted": objective,
-                     "total_fp": tot_fp, "total_missed": tot_miss,
+        tot = {k: sum(r[k] for r in per_frame)
+               for k in ("score", "left", "lost", "n_missed", "n_fp", "n_gt", "n_cand")}
+        aggregate = {"objective_weighted": tot["score"],
+                     "total_left": tot["left"], "total_lost": tot["lost"],
+                     "total_missed": tot["n_missed"], "total_fp": tot["n_fp"],
+                     "total_gt_spots": tot["n_gt"], "total_detected": tot["n_cand"],
                      "w_fp": w_fp, "w_miss": w_miss, "n_frames": len(per_frame)}
-        return {"objective": objective, "per_frame": per_frame,
+        return {"objective": tot["score"], "per_frame": per_frame,
                 "per_roll": _per_roll_summary(per_frame, "score"),
                 "aggregate": aggregate}
 
@@ -181,36 +163,23 @@ def _worst_key(kind):
 
 
 def _headline(kind, agg):
-    return (f"fp {agg['total_fp']} missed {agg['total_missed']} "
-            f"(W_fp={runner._fmtv(agg['w_fp'])})")
+    if kind == "dust_nn":
+        verdict = f"; {agg['verdict']}" if agg.get("verdict") else ""
+        return (f"picture {agg['base_score']:.0f} (base) -> {agg['score']:.0f} (NN, "
+                f"{agg.get('scored')}); regions missed {agg['base_missed']} -> "
+                f"{agg['missed']}, fp {agg['base_fp']} -> {agg['fp']}{verdict}")
+    if "total_left" not in agg:                       # a session from before 2026-12-10
+        return (f"fp {agg.get('total_fp')} missed {agg.get('total_missed')} "
+                f"(W_fp={runner._fmtv(agg.get('w_fp'))})")
+    return (f"left {agg['total_left']:.0f} lost {agg['total_lost']:.0f} "
+            f"(regions missed {agg['total_missed']} fp {agg['total_fp']}; "
+            f"W_fp={runner._fmtv(agg['w_fp'])})")
 
 
-def _gt_review_payload(ann, fitted_detected, min_dim):
-    """The GROUND-TRUTH spot set for the R cycle's GT source = the user-corrected
-    output: (fitted detections minus the ones reproducing an annotated
-    `false_positive`) + the hand-added `missed_dust` / `missed_strokes`. The
-    dropped FP detections become the GT 'rejected' list (so they show as rejected
-    candidates). Mirrors the apply writer's final spot set. Returns
-    {detected, rejected} or None if the frame carries no annotation."""
-    fps = ann.get("false_positives") or []
-    missed = ann.get("missed_dust") or []
-    strokes = ann.get("missed_strokes") or []
-    if not (fps or missed or strokes):
-        return None
-    kept, rejected = [], []
-    for s in (fitted_detected or []):
-        if any(rqt._dist(fp, s) <= rqt.MATCH_RADIUS for fp in fps):
-            rejected.append(s)
-        else:
-            kept.append(s)
-    detected = list(kept)
-    for md in missed:
-        detected.append(dd.missed_dust_to_spot(md, fitted_detected, None))
-    for ms in strokes:
-        sp = dd.missed_stroke_to_spot(ms, min_dim)
-        if sp:
-            detected.append(sp)
-    return {"detected": detected, "rejected": rejected}
+def _gt_review_payload(frame):
+    """The GROUND-TRUTH spot set for the R cycle's GT source: the brushes the
+    frame showed when it was saved (its `shown` record)."""
+    return {"detected": list(frame["spots"]), "rejected": []}
 
 
 def build_roll_review(session_dir, roll_id, review_dir, progress=None):
@@ -234,10 +203,11 @@ def build_roll_review(session_dir, roll_id, review_dir, progress=None):
     if not rolls:
         return None
     roll = rolls[0]
-    n = max(1, len(roll["images"]))
+    frames = {f["stem"]: f for f in roll["frames"]}
+    n = max(1, len(frames))
 
     def _detect_all(cfg, lo, hi):
-        items = [(p.stem, str(p)) for p in roll["images"]]
+        items = [(st, str(f["image"])) for st, f in frames.items()]
 
         def one(it):
             stem, path = it
@@ -261,18 +231,17 @@ def build_roll_review(session_dir, roll_id, review_dir, progress=None):
                                  on_done=(tick if progress else None))
         return dict(res)
 
-    print(f"Detecting {len(roll['images'])} frame(s) twice (fitted + live)…")
+    print(f"Detecting {len(frames)} frame(s) twice (fitted + live)…")
     fit = _detect_all(reg.to_tuning(fitted), 0, 48)
     live = _detect_all(dd.DEFAULT_TUNING, 50, 98)
-    anns = _load_annotations(roll["fixtures"])     # the user's GT, per stem
 
     review_dir = Path(review_dir)
     review_dir.mkdir(parents=True, exist_ok=True)
     # Drop the previous roll's frame files so the UI reload sees ONLY this roll.
     for p in review_dir.glob("*_debug_spots.json"):
         p.unlink()
-    for p in roll["images"]:
-        stem = p.stem
+    for stem, fr in frames.items():
+        p = fr["image"]
         try:
             with Image.open(p) as im:
                 w, h = im.size
@@ -280,11 +249,7 @@ def build_roll_review(session_dir, roll_id, review_dir, progress=None):
             continue
         fp = fit.get(stem, {"detected": [], "rejected": []})
         lp = live.get(stem, fp)
-        review = {"fitted": fp, "live": lp}
-        gt = _gt_review_payload(anns.get(stem, {}), fp["detected"],
-                                min(int(w), int(h)))
-        if gt is not None:                     # only annotated frames carry GT
-            review["gt"] = gt
+        review = {"fitted": fp, "live": lp, "gt": _gt_review_payload(fr)}
         data = {
             "stem": stem, "image_path": str(p),
             "width": int(w), "height": int(h),
@@ -349,6 +314,26 @@ class RetouchAdapter(runner.CalibrationAdapter):
     evaluators = EVALUATORS
     metric_name = METRIC_NAME
     description = "Recorded dust/stroke calibration sessions"
+    # the NN dust dots (specs/07_nn_dust_spec.md): a TRAINER — its model is
+    # selected by a preset's DOT_NN_MODEL (no staged presets here: the session
+    # writes fitted_preset.json = the base preset naming its model)
+    trainers = {"dust_nn": lambda rolls, config, session_dir, log:
+                dust_nn_train.train(rolls, config, session_dir, log)}
+    trainer_methods = {"dust_nn": dust_nn_train.method_params()}
+    tolerance_fields = {"dust_nn": dust_nn_train.tolerance_fields()}
+    docs = {"dust_nn": dust_nn_train.calibration_docs()}
+    stage_notes = {
+        "dust": "the dust DOTS' gate cascade constants (fitted by optimizers)",
+        "stroke": "the thread / scratch constants (fitted by optimizers)",
+        "dust_nn": "a trained model that picks the dust dots from every stage-1 "
+                   "candidate, stacked on the gate cascade (it sees the cascade's "
+                   "verdict; a preset selects it: DOT_NN_MODEL)",
+    }
+
+    def fittable(self, kind):
+        if kind in self.trainers:
+            return {}            # a trained model: no constants to fit
+        return reg.fittable(kind)
 
     @property
     def calib_dir(self):
@@ -389,6 +374,45 @@ class RetouchAdapter(runner.CalibrationAdapter):
 
     def review(self, session_dir, roll_id=None):
         return review_session(session_dir, roll_id)
+
+    # the manager's "Ground truth" tab: every dust GT roll in fixtures/rolls/,
+    # opened in the debug UI on a session (read-only: Save as new keeps edits)
+    def gt_rolls(self):
+        out = []
+        for roll in retouch_gt.gt_rolls(ROLLS_DIR):
+            sessions = []
+            for d in retouch_gt.roll_sessions(roll):
+                rev = retouch_gt.STORE.session_reviewed(d)
+                sessions.append({
+                    "name": d.name, "dir": str(d),
+                    "reviewed": ", ".join(sorted(rev)) if rev is not None else "legacy",
+                    "frames": len(list(d.glob(f"*{retouch_gt.DBG}")))})
+            images = {p.stem for g in retouch_gt.SPEC.image_globs for p in roll.glob(g)}
+            out.append({"id": roll.name, "dir": str(roll), "gt": "dust",
+                        "frames": len(images), "sessions": sessions,
+                        "summary": "\n".join(retouch_gt.roll_check_lines(roll))})
+        return out
+
+    def gt_edit_argv(self, session_dir):
+        return [str(TESTS_DIR.parent / "debug_ui.py"), str(session_dir)]
+
+    def gt_signature(self):
+        # A save adds a session folder (the roll folder's mtime moves) or a roll
+        # folder (the rolls folder's). Directory mtimes only — no file reads.
+        root = ROLLS_DIR
+        sig = []
+        try:
+            sig.append(("", root.stat().st_mtime_ns))
+            for d in sorted(p for p in root.iterdir() if p.is_dir()):
+                sig.append((d.name, d.stat().st_mtime_ns))
+                sig += [(f"{d.name}/{s.name}", s.stat().st_mtime_ns)
+                        for s in sorted(p for p in d.iterdir() if p.is_dir())]
+        except OSError:
+            return None
+        return tuple(sig)
+
+    def gt_session_info(self, session_dir):
+        return retouch_gt.session_text(session_dir)
 
 
 ADAPTER = RetouchAdapter()

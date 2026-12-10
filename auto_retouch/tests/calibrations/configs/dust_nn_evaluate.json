@@ -1,0 +1,10 @@
+{
+  "kind": "dust_nn",
+  "rolls": [],
+  "comment": "Score a saved NN dust model (fit.model = a name under presets/dust_nn/, a model folder or a calibration session) against the base preset's detection on the ground-truth rolls. Empty model = the base preset alone.",
+  "fit": {
+    "method": "evaluate",
+    "tolerances": {"w_fp": 3.0, "w_miss": 1.0},
+    "model": ""
+  }
+}

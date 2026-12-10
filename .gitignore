@@ -20,3 +20,6 @@ auto_negadoctor/tests/fixtures/rolls/**/close_choices.txt
 # film_base/) — GBs, rebuilt automatically from the roll TIFFs + annotations;
 # safe to delete.
 auto_negadoctor/tests/nn_cache/
+# ... and auto_retouch's (tests/dust_nn_dataset.py: dust/ features + base/
+# detections), rebuilt from the roll JPEGs; safe to delete.
+auto_retouch/tests/nn_cache/

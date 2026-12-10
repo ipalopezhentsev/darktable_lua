@@ -1342,6 +1342,14 @@ def run_trainer_session(adapter, config):
         _write_fitted_stage(adapter, session, config, [field], provenance,
                             results["objective_final"], cfg=cfg,
                             extra_meta={"model_dir": "model", "model_field": field})
+    # a trainer of a feature WITHOUT staged presets: its fitted_preset.json (the
+    # base preset it wrote) names the session's model by the session's name,
+    # known only now (auto_retouch's dust_nn: DOT_NN_MODEL)
+    pfield = results.pop("preset_model_field", None)
+    fitted_preset = session / "fitted_preset.json"
+    if pfield and (session / "model").is_dir() and fitted_preset.is_file():
+        cfg = adapter.schema.load(str(fitted_preset))._replace(**{pfield: session.name})
+        adapter.schema.dump(cfg, str(fitted_preset))
     (session / "config.json").write_text(json.dumps(config, indent=2))
     (session / "results.json").write_text(json.dumps(
         {k: v for k, v in results.items() if k != "report_md"}, indent=2))
