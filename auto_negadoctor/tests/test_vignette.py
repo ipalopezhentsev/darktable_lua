@@ -192,12 +192,107 @@ def test_frame_cache_envelope_identical():
     check("frame count identical", env_fresh["used"] == env_cached["used"])
 
 
+def _synth_frame(h, w, seed, falloff=0.4):
+    """A float export (enc_f all zeros -> no clip mask) with a centred radial
+    falloff, a little noise and a dark holder border."""
+    import numpy as np
+    rng = np.random.default_rng(seed)
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float64)
+    cx, cy = (w - 1) / 2.0, (h - 1) / 2.0
+    rad = np.hypot(xx - cx, yy - cy) / np.hypot(cx, cy)
+    base = (1.0 - falloff * rad ** 2) * (0.8 + 0.1 * seed)
+    lin = np.repeat((base + rng.normal(0, 0.002, base.shape))[:, :, None], 3, axis=2)
+    lin[:6, :] = 0.0; lin[-6:, :] = 0.0
+    lin[:, :6] = 0.0; lin[:, -6:] = 0.0
+    return np.zeros_like(lin), lin
+
+
+def _with_frames(frames, fn):
+    """Run fn() with load_frame serving `frames` {basename: (enc, lin)}."""
+    orig_lf, orig_exif = an.load_frame, an.read_exif_fallback
+    an.load_frame = lambda p, vig=None: frames[os.path.basename(p)]
+    an.read_exif_fallback = lambda p: {}
+    try:
+        return fn()
+    finally:
+        an.load_frame, an.read_exif_fallback = orig_lf, orig_exif
+
+
+def test_near_size_frames_pooled():
+    """A film scanner crops each frame itself, so its frames differ by a pixel
+    or two (roll 2208-1: 17 sizes in 38 frames). The envelope used to pool only
+    frames of the FIRST frame's exact size -> 1 frame -> "too few frames" -> the
+    camera rig's default vignette. Near sizes (VIG_SHAPE_TOL) are now resampled
+    onto the most common size; a frame of another size (portrait) stays out."""
+    print("near-size frames pooled into one envelope (no TIFFs):")
+    frames = {"a.tif": _synth_frame(120, 160, 1), "b.tif": _synth_frame(122, 160, 2),
+              "c.tif": _synth_frame(120, 160, 3), "d.tif": _synth_frame(119, 161, 4),
+              "p.tif": _synth_frame(160, 120, 5)}       # portrait: another size
+    env = _with_frames(frames, lambda: an.vignette_envelope(list(frames), {}))
+    check("the 4 near-size frames pooled, the portrait one left out",
+          env["used"] == 4, f"used={env['used']} reason={env.get('reason')}")
+    params, info = an.fit_vignette_profile(env["r"], env["e"], env["used"])
+    check("the shared falloff is found", params is not None, str(info.get("reason")))
+    # one size: every frame folds as it is (no resampling: what it always did)
+    same = {k: _synth_frame(120, 160, i) for i, k in enumerate(("a.tif", "b.tif"), 1)}
+    env1 = _with_frames(same, lambda: an.vignette_envelope(list(same), {}))
+    import numpy as np
+    check("one-size roll pools every frame", env1["used"] == 2)
+    a = np.arange(12.0).reshape(3, 4)
+    a[0, 0] = -np.inf
+    check("resampling onto the same grid is the identity",
+          np.array_equal(an._resample_nearest(a, a.shape), a))
+    check("resampling keeps the no-data marks",
+          np.isneginf(an._resample_nearest(a, (6, 8))[0, 0]))
+
+
+def test_fallback_camera_vs_scanner():
+    """A failed / negligible fit: a CAMERA scan (a shutter time in the EXIF) gets
+    the rig's DEFAULT_VIGNETTE, as before; a film scanner's roll (no shutter
+    time) gets NO correction — its envelope is flat (roll 2208-1: within 1% to
+    r=0.86) and the rig's ~30% corner falloff darkened its corners and made the
+    NN crop trim 11 of 38 frames 5–13%."""
+    print("vignette fallback: camera scan vs film scanner:")
+    orig = an.read_exif_fallback
+    an.read_exif_fallback = lambda p: {}
+    try:
+        cam = an.camera_scan(["x/a.tif", "x/b.tif"],
+                             {"a": {"exposure_s": 0.0}, "b": {"exposure_s": 0.01}})
+        scan = an.camera_scan(["x/a.tif", "x/b.tif"],
+                              {"a": {"exposure_s": 0.0}, "b": {"exposure_s": None}})
+        none = an.camera_scan(["x/a.tif"], {})
+    finally:
+        an.read_exif_fallback = orig
+    check("a shutter time on any frame = camera scan", cam)
+    check("no shutter time anywhere = not a camera scan", not scan and not none)
+
+    # the scanner roll's flat envelope (captured, 2208-1) fits as negligible
+    r = [(k + 0.5) / 18 for k in range(18)]
+    e = [0.5304, 0.5259, 0.5318, 0.5322, 0.5322, 0.5382, 0.5371, 0.5340, 0.5347,
+         0.5338, 0.5353, 0.5334, 0.5322, 0.5308, 0.5307, 0.5314, 0.8036, 0.9996]
+    params, info = an.fit_vignette_profile(r, e, 34)
+    check("a flat scanner envelope fits as negligible",
+          params is None and info.get("reason") == "vignette negligible",
+          str(info.get("reason")))
+    v_cam, i_cam, _ = an.vignette_fallback(info, camera=True)
+    v_scan, i_scan, line = an.vignette_fallback(info, camera=False)
+    check("camera scan: the rig's default vignette",
+          v_cam == an.DEFAULT_VIGNETTE and i_cam["default"] is True)
+    check("film scanner: no correction",
+          v_scan is None and i_scan["default"] is False and i_scan["no_camera"],
+          str(v_scan))
+    check("the log says why", "no shutter time" in line, line)
+    check("the fit's reason is kept", i_scan["fit_reason"] == "vignette negligible")
+
+
 def main():
     test_reference_roll_unchanged()
     test_central_dip_roll_now_corrected()
     test_corner_leak_tail_still_cut()
     test_holder_jump_tail_cut()
     test_frame_cache_envelope_identical()
+    test_near_size_frames_pooled()
+    test_fallback_camera_vs_scanner()
     print()
     if FAILURES:
         print(f"FAILED ({len(FAILURES)}): {', '.join(FAILURES)}")

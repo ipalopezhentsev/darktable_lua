@@ -743,6 +743,8 @@ class NegadoctorDebugUI(DebugUIBase):
                                     preset=self.start_preset)
             # canonical reload = the session dicts + the constants dict
             images, constants = an.load_debug_nega_dir(self.session_dir)
+            q.put(("failed", {fr["stem"]: fr["error"] for fr in frames
+                              if fr.get("error")}, len(frames)))
             q.put(("done", images, constants))
         except Exception as e:
             q.put(("error", e))
@@ -758,6 +760,8 @@ class NegadoctorDebugUI(DebugUIBase):
                     self._set_analyzing_pct(pct)       # centered canvas overlay
                 elif kind == "frame":
                     self._add_analyzed_frame(item[1], item[2])
+                elif kind == "failed":
+                    self._failed_frames, self._analysis_total = item[1], item[2]
                 elif kind == "error":
                     self._finish_initial_analysis(error=item[1])
                     return
@@ -831,6 +835,57 @@ class NegadoctorDebugUI(DebugUIBase):
         if getattr(self, "_base_reanalysis_pending", False) or self._base_preview_active():
             self._base_reanalysis_pending = False
             self.after_idle(self._reanalyze_for_base)
+        self._report_failed_frames()
+
+    def _missing_failed_frames(self):
+        """{stem: error} of the frames the latest analysis failed that the strip
+        does not show (a frame that failed a RE-analysis keeps its older dict)."""
+        shown = {d["stem"] for d in getattr(self, "images", None) or []}
+        return {s: e for s, e in (self._failed_frames or {}).items()
+                if s not in shown}
+
+    def _failed_frames_text(self):
+        """What the info panel says about frames that failed the analysis (grouped
+        by reason, the per-frame numbers left out), or None when none is missing.
+        With your film-base override active it says how to drop it: a film base
+        far off the roll's makes the NN crop give up on every frame (roll
+        2208-1, 2026-12-10: an override 0.24–0.55 D too dense failed 35 of 38)."""
+        import re
+        missing = self._missing_failed_frames()
+        if not missing:
+            return None
+        groups = {}
+        for stem, err in sorted(missing.items()):
+            groups.setdefault(re.sub(r"\[[^\]]*\]", "[…]", str(err)), []).append(stem)
+        total = self._analysis_total or (len(self.images) + len(missing))
+        lines = [f"{len(missing)} of {total} frames failed the analysis and are "
+                 "NOT shown:"]
+        for why, stems in sorted(groups.items(), key=lambda kv: -len(kv[1])):
+            names = ", ".join(stems[:6]) + (f", … (+{len(stems) - 6})"
+                                            if len(stems) > 6 else "")
+            lines.append(f"  • {why} — {len(stems)}: {names}")
+        ovr = self.global_base_override
+        if ovr:
+            src = ovr["source_stem"]
+            gone = " (that frame failed too)" if src in missing else ""
+            lines.append(
+                f"The roll's film base is YOUR override from {src}{gone}. A film "
+                "base far off the roll's breaks the crop of every frame: Adjust → "
+                "Clear global film-base override re-analyzes the whole roll with "
+                "the automatic film base, failed frames included.")
+        else:
+            lines.append("Switching the preset re-analyzes the whole roll, failed "
+                         "frames included.")
+        return "\n".join(lines)
+
+    def _report_failed_frames(self):
+        """Tell the user about frames the analysis failed (info panel + the
+        status strip, which keeps saying it)."""
+        text = self._failed_frames_text()
+        if text:
+            self._set_info_text(text)
+        if getattr(self, "images", None):
+            self._update_canvas_status()
 
     # The canvas progress-overlay machinery (_show_canvas_message /
     # _set_analyzing_pct / _animate_progress / _clear_canvas_message /
@@ -839,11 +894,14 @@ class NegadoctorDebugUI(DebugUIBase):
     # initial process_roll run + preset switches.
 
     def _source_image_paths(self):
-        """Source-negative paths for (re)analysis: the loaded frames' paths when
-        the session is populated, else the TIFFs (then JPEGs) in the session
-        dir — the run-mode case, where no img_dicts exist yet."""
+        """Source-negative paths for (re)analysis: in run mode the TIFFs (then
+        JPEGs) in the session dir — the exported roll, INCLUDING frames an
+        earlier analysis failed (they are not in self.images, and a re-analysis
+        over the loaded frames alone could never bring them back, nor see the
+        whole roll's film base / vignette / crop median); otherwise the loaded
+        frames' paths (a saved session's frame set is the session's)."""
         imgs = getattr(self, "images", None)
-        if imgs:
+        if imgs and not self.run_mode:
             return [d["negative_path"] for d in imgs
                     if d.get("negative_path") and Path(d["negative_path"]).exists()]
         d = Path(self.session_dir)
@@ -1622,6 +1680,12 @@ class NegadoctorDebugUI(DebugUIBase):
         # the new base runs (_reanalyze_for_base). Set when a base change arrives
         # while another analysis is busy; consumed when that one finishes.
         self._base_reanalysis_pending = False
+        # Frames the latest analysis could not analyze: {stem: error}, and how
+        # many frames it ran on. A failed frame has no session dict, so it is
+        # not in the strip — the status strip + info text say so
+        # (_report_failed_frames), or 35 of 38 frames vanish without a word.
+        self._failed_frames = {}
+        self._analysis_total = 0
         # Params clipboard: copy the EFFECTIVE tunable look (print params + wb
         # wheels) of one frame and paste it onto another (Ctrl+C / Ctrl+V). Holds
         # the annotated value where the source frame had one, else the auto value
@@ -1722,7 +1786,13 @@ class NegadoctorDebugUI(DebugUIBase):
     def _restore_global_base_override(self):
         """Activate a saved global film-base override from the per-frame
         annotations (re-run after progressive population, since init ran on the
-        still-empty image list)."""
+        still-empty image list). An override whose source frame is not shown —
+        that frame FAILED the analysis the override was used for — is read from
+        its annotation file: the UI must hold the base the frames were analyzed
+        with, or it silently re-analyzes them against the auto base while the
+        override stays on disk and comes back on every run (roll 2208-1,
+        2026-12-10: a bad override failed 35 of 38 frames, its source among
+        them, and Clear could not reach it)."""
         for img in (getattr(self, "images", None) or []):
             gb = self.annotations[img["stem"]].get("global_base")
             if gb:
@@ -1731,7 +1801,29 @@ class NegadoctorDebugUI(DebugUIBase):
                     "source_stem": img["stem"],
                     "winner_rgb": list(gb["winner_rgb"]),
                     "winner_factor": float(gb["winner_factor"])}
-                break
+                return
+        if self.run_mode and getattr(self, "images", None):
+            ovr = self._saved_base_override_on_disk()
+            if ovr and ovr["source_stem"] not in self.annotations:
+                self.global_base_source = ovr["source_stem"]
+                self.global_base_override = ovr
+
+    def _drop_unshown_global_bases(self, keep=None):
+        """Remove `global_base` from the annotation files of frames that are not
+        shown (they have no annotation state to clear), except `keep`'s — so a
+        Clear / a new Set also reaches an override whose source frame failed."""
+        for p in sorted(Path(self.session_dir).glob(f"*{self.ANNOTATION_SUFFIX}")):
+            stem = p.name[:-len(self.ANNOTATION_SUFFIX)]
+            if stem in self.annotations or stem == keep:
+                continue
+            try:
+                data = json.loads(p.read_text(encoding="utf-8"))
+                if not data.get("global_base"):
+                    continue
+                data.pop("global_base")
+                p.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            except (OSError, ValueError):
+                continue
 
     def reset_selection(self):
         self.selected_patch = None
@@ -2494,6 +2586,47 @@ class NegadoctorDebugUI(DebugUIBase):
             return {"vignette": new_img.get("vignette")}
         return None
 
+    def _merge_frames(self, new_images):
+        """The frames after a re-analysis: every frame it analyzed, plus each
+        frame already shown that it did not (it errored this time; it keeps its
+        previous dict — the roll never shrinks). Run mode: in the export's order
+        (a run-mode re-analysis covers the whole export, so frames an earlier
+        run failed come back, at their place). Otherwise the frames shown, in
+        their order (a saved session's frame set is the session's)."""
+        by = {d["stem"]: d for d in new_images}
+        if not self.run_mode:
+            return [by.get(d["stem"], d) for d in self.images]
+        for d in self.images:
+            by.setdefault(d["stem"], d)
+        rank = {Path(p).stem: i for i, p in enumerate(self._source_image_paths())}
+        return sorted(by.values(), key=lambda d: rank.get(d["stem"], len(rank)))
+
+    def _install_images(self, images):
+        """Make `images` the working frames. The same frames: swapped in place
+        (the strip's rows stay). Otherwise — a re-analysis brought back frames
+        an earlier one failed — the new frames get their annotation state (+ a
+        saved annotation file), the strip is rebuilt in the new order (its
+        thumbnails are re-rendered by _after_reanalysis) and the view stays on
+        the same frame."""
+        old = [d["stem"] for d in self.images]
+        if [d["stem"] for d in images] == old:
+            self.images[:] = images
+            return
+        cur = old[self.current_idx] if 0 <= self.current_idx < len(old) else None
+        self.images[:] = images
+        for d in images:
+            if d["stem"] not in self.annotations:
+                self.annotations[d["stem"]] = self.new_annotation_state(d)
+                self._load_existing_annotations_for(d)
+        self._img_generation += 1       # drop in-flight thumbnails of the old rows
+        self.lb_list.clear()
+        self.lb_rows, self.lb_photos, self.lb_thumb_src = [], [], {}
+        for i, d in enumerate(images):
+            self._make_thumb_row(i, d)
+        self.current_idx = next((i for i, d in enumerate(images)
+                                 if d["stem"] == cur), 0)
+        self._update_count_label()
+
     def _apply_reanalysis_result(self, new_images, label, intent="preset"):
         """Install a preset re-analysis. NORMALLY replaces the working img_dicts.
         In a calibration-review session the working dicts carry the fitted/GT/live
@@ -2536,7 +2669,7 @@ class NegadoctorDebugUI(DebugUIBase):
             else:
                 self._update_review_btn()
             return
-        self.images[:] = new_images
+        self._install_images(self._merge_frames(new_images))
         # the frames now carry the new preset's model: nothing is gone any more
         self._gone_refs = set()
         self._repredict_failed.clear()
@@ -3413,9 +3546,14 @@ class NegadoctorDebugUI(DebugUIBase):
             if not by_stem:
                 raise RuntimeError(
                     "no frames could be analyzed (source negatives missing?)")
-            # Preserve the original frame order; keep the previous dict for any
-            # frame that errored under this preset (so the roll never shrinks).
-            result["images"] = [by_stem.get(old["stem"], old) for old in self.images]
+            # Every frame this run analyzed (a run-mode re-analysis covers the
+            # whole export, so frames an earlier run failed come back); the
+            # frames already shown that errored this time keep their previous
+            # dict at install (_merge_frames: the roll never shrinks).
+            result["images"] = list(by_stem.values())
+            result["failed"] = {fr["stem"]: fr["error"] for fr in frames
+                                if fr.get("error")}
+            result["total"] = len(frames)
         except Exception as e:   # surfaced to the user on the Tk thread
             result["error"] = e
         q.put(("result", result))
@@ -3450,8 +3588,12 @@ class NegadoctorDebugUI(DebugUIBase):
         ovr = result.get("base_override")
         self._preset_cache[self._analysis_cache_key(result["preset"], ovr)] = \
             copy.deepcopy(result["images"])
+        if "failed" in result:
+            self._failed_frames = result["failed"]
+            self._analysis_total = result["total"]
         self._apply_reanalysis_result(result["images"], result["preset"],
                                       result.get("intent", "preset"))
+        self._report_failed_frames()
         # the film base changed again while this run was busy -> catch up
         if self._base_reanalysis_pending:
             self._base_reanalysis_pending = False
@@ -4235,6 +4377,7 @@ class NegadoctorDebugUI(DebugUIBase):
             if s != stem and a.get("global_base"):
                 a["global_base"] = None
                 self._auto_save(s)
+        self._drop_unshown_global_bases(keep=stem)
         self.annotations[stem]["global_base"] = snap
         self.global_base_source = stem
         self.global_base_override = dict(snap, source_stem=stem)
@@ -4255,6 +4398,7 @@ class NegadoctorDebugUI(DebugUIBase):
             if a.get("global_base"):
                 a["global_base"] = None
                 self._auto_save(s)
+        self._drop_unshown_global_bases()
         self.global_base_source = None
         self.global_base_override = None
         self._set_info_text("Global film-base override cleared — the roll reverts "
@@ -5286,7 +5430,11 @@ class NegadoctorDebugUI(DebugUIBase):
         """Jump to the film-base frame and select its film-base box."""
         i = self._film_base_idx()
         if i is None:
-            self._set_info_text("No film-base frame: the roll has no film base yet.")
+            stem = self._film_base_stem()
+            self._set_info_text(
+                f"The film base comes from {stem}, which failed the analysis and "
+                "is not shown." if stem else
+                "No film-base frame: the roll has no film base yet.")
             return
         if i != self.current_idx:
             self._on_thumb_row_click(i)
@@ -5582,6 +5730,17 @@ class NegadoctorDebugUI(DebugUIBase):
         ann = self.annotations[img_dict["stem"]]
         fb = img_dict.get("film_base") or {}
         parts = []   # (text, color)
+
+        missing = self._missing_failed_frames()
+        if missing:
+            total = self._analysis_total or (len(self.images) + len(missing))
+            why = str(next(iter(sorted(missing.items())))[1]).split("[")[0].strip()
+            ovr_src = (self.global_base_override or {}).get("source_stem")
+            parts.append((f"⚠ {len(missing)} of {total} frames FAILED, not shown "
+                          f"({why})"
+                          + (f" — with your film-base override from {ovr_src}: "
+                             "Adjust → Clear global film-base override retries"
+                             if ovr_src else ""), "#ff6666"))
 
         if self.view_negative:
             parts.append(("NEGATIVE VIEW", "#88ccff"))

@@ -297,13 +297,23 @@ LENS_V_OFFSET = 336                # v_strength/v_radius/v_steepness floats
 LENS_MODFLAGS_OFFSET = 4
 
 # Fallback manual-vignette params applied when the roll-wide estimate fails
-# (envelope not vignette-like, or fitted strength below VIG_MIN_STRENGTH). The
-# rig's lens + holder always vignettes some, so a missing fit means the roll was
-# too dark/textured to recover the envelope, NOT that there is no falloff -
-# applying nothing then leaves the corners over-bright. These are the
+# (envelope not vignette-like, or fitted strength below VIG_MIN_STRENGTH) on a
+# CAMERA scan. The rig's lens + holder always vignettes some, so a missing fit
+# means the roll was too dark/textured to recover the envelope, NOT that there is
+# no falloff - applying nothing then leaves the corners over-bright. These are the
 # centre-brightest reference roll's fitted values (2512-2601-1), the most
-# representative known-good correction for this rig.
+# representative known-good correction for this rig. A roll WITHOUT a shutter time
+# in its EXIF was not shot by a camera (a film scanner's TIFFs, 2026-12-11) and
+# gets no fallback: the rig's falloff is not its falloff (vignette_fallback).
 DEFAULT_VIGNETTE = {"strength": 0.525, "radius": 0.05, "steepness": 0.375}
+
+# Frames whose size is within this fraction (per dimension) of the roll's most
+# common size are pooled into one vignette envelope, resampled onto its grid. A
+# camera export has ONE size, but a film scanner crops each frame itself (roll
+# 2208-1, PrimeFilm XEs: 17 sizes from 1999x1334 to 1999x1360), so an exact-size
+# match pooled 1 frame of 38 and the fit failed ("too few frames"). A structural
+# choice, not a tuning constant: every GT roll has a single size (nothing to fit).
+VIG_SHAPE_TOL = 0.02
 
 RESULTS_FILENAME = "negadoctor_results.txt"
 
@@ -913,6 +923,21 @@ def vignette_frame_cache(image_paths, exif_by_stem, cfg=DEFAULT_TUNING,
                        _proc_workers(len(paths)), on_done=on_done)
 
 
+def _vig_near_shape(a, b, tol=VIG_SHAPE_TOL):
+    """Two (h, w) frame sizes within `tol` of b per dimension (VIG_SHAPE_TOL)."""
+    return abs(a[0] - b[0]) <= tol * b[0] and abs(a[1] - b[1]) <= tol * b[1]
+
+
+def _resample_nearest(a, shape):
+    """`a` resampled onto `shape` by nearest neighbour in normalized coordinates
+    (keeps the -inf "no data" marks of a vignette map as they are)."""
+    h2, w2 = shape
+    h1, w1 = a.shape
+    ri = np.minimum(((np.arange(h2) + 0.5) * h1 / h2).astype(int), h1 - 1)
+    ci = np.minimum(((np.arange(w2) + 0.5) * w1 / w2).astype(int), w1 - 1)
+    return a[np.ix_(ri, ci)]
+
+
 def vignette_envelope(image_paths, exif_by_stem, frame_cache=None,
                       cfg=DEFAULT_TUNING, on_done=None):
     """The roll-wide radial vignette ENVELOPE — the heavy TIFF accumulation part
@@ -921,7 +946,8 @@ def vignette_envelope(image_paths, exif_by_stem, frame_cache=None,
     Returns {"r": [bin radii], "e": [envelope per bin], "used": n} on success, or
     {"r": None, "e": None, "used": n, "reason": str} when there's too little data.
     Affected by the VIG_* accumulation constants (downsample/inset/bins/percentile/
-    min-samples).
+    min-samples). Pools the frames of (near) the roll's most common size
+    (VIG_SHAPE_TOL); a camera roll has one size, so its frames fold as they are.
 
     Pass `frame_cache` (from vignette_frame_cache) to skip the TIFF decode and
     re-fold from the cached per-frame buffers — same result, no disk I/O. When
@@ -937,17 +963,22 @@ def vignette_envelope(image_paths, exif_by_stem, frame_cache=None,
     # is unchanged). This is the per-trial work in the runner's vignette FULL path.
     per_frame = _map_frames(lambda c: _vig_frame_envelope(c, cfg),
                             list(frame_cache), _proc_workers(len(frame_cache)))
+    items = [it for it in per_frame if it is not None]
+    # the roll's size = the one most frames are near (ties: the earliest);
+    # a near-size frame is resampled onto its grid, any other size left out
+    # (e.g. a scanner's portrait frames). One size = every frame as it is.
+    shapes = [s for s, _ds in items]
+    shape = (max(dict.fromkeys(shapes),
+                 key=lambda s: sum(_vig_near_shape(t, s) for t in shapes))
+             if shapes else None)
+    grid = next((ds.shape for s, ds in items if s == shape), None)
     acc = None
-    shape = None
     used = 0
-    for item in per_frame:
-        if item is None:
-            continue
-        (h, w), ds = item
-        if shape is None:
-            shape = (h, w)
-        elif (h, w) != shape:
-            continue
+    for (h, w), ds in items:
+        if (h, w) != shape:
+            if not _vig_near_shape((h, w), shape):
+                continue
+            ds = _resample_nearest(ds, grid)
         acc = ds if acc is None else np.maximum(acc, ds)
         used += 1
     if acc is None or used < 2:
@@ -996,6 +1027,42 @@ def estimate_vignette(image_paths, exif_by_stem, frame_cache=None,
     if env["r"] is None:
         return None, {"frames": env["used"], "reason": env["reason"]}
     return fit_vignette_profile(env["r"], env["e"], env["used"], cfg)
+
+
+def camera_scan(image_paths, exif_by_stem):
+    """True when some frame's EXIF carries a shutter time: the roll was shot by a
+    camera (the DSLR rig DEFAULT_VIGNETTE belongs to). A film scanner's TIFFs have
+    none (roll 2208-1, PrimeFilm XEs: exposure 0, no lens)."""
+    for p in image_paths:
+        exif = exif_by_stem.get(Path(p).stem) or read_exif_fallback(p) or {}
+        try:
+            if float(exif.get("exposure_s") or 0.0) > 0.0:
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
+
+
+def vignette_fallback(vig_info, camera):
+    """The roll's vignette when estimate_vignette found none (failed, or
+    negligible) -> (params or None, info, log line). A camera scan gets the rig's
+    DEFAULT_VIGNETTE (its lens + holder always vignette: a missing fit means
+    unreadable data, not no falloff). Anything else gets NO correction: the rig's
+    falloff is not that device's, and a film scanner's envelope is flat (roll
+    2208-1: within 1% out to r=0.86, fit 'negligible') — the default darkened its
+    pictures' corners ~30% and made the NN crop trim 11 of 38 frames 5–13%."""
+    reason = (vig_info or {}).get("reason", "?")
+    if camera:
+        vig = dict(DEFAULT_VIGNETTE)
+        return vig, dict(vig_info or {}, default=True, fit_reason=reason), (
+            f"Vignette: fit failed ({reason}); applying default "
+            f"strength={vig['strength']:.3f} radius={vig['radius']:.3f} "
+            f"steepness={vig['steepness']:.3f}")
+    return None, dict(vig_info or {}, default=False, fit_reason=reason,
+                      no_camera=True), (
+        f"Vignette: {reason}; no correction — no shutter time in the EXIF (not "
+        "a camera scan, e.g. a film scanner), so the camera rig's default "
+        "vignette does not apply")
 
 
 def fit_vignette_profile(r_centers, envs, used=None, cfg=DEFAULT_TUNING):
@@ -1275,14 +1342,12 @@ def process_roll_prefix(image_paths, exif_by_stem, progress=None,
               f"fit residual {vig_info['residual']}) — darktable lens module "
               f"manual vignette values")
     else:
-        # No usable fit: fall back to the rig's default correction rather than
-        # leaving the corners uncorrected (over-bright in the inversion).
-        reason = vig_info.get("reason", "?") if vig_info else "?"
-        vig = dict(DEFAULT_VIGNETTE)
-        vig_info = dict(vig_info or {}, default=True, fit_reason=reason)
-        print(f"Vignette: fit failed ({reason}); applying default "
-              f"strength={vig['strength']:.3f} radius={vig['radius']:.3f} "
-              f"steepness={vig['steepness']:.3f}")
+        # No usable fit: a camera scan falls back to the rig's default
+        # correction rather than leaving the corners uncorrected (over-bright in
+        # the inversion); anything else (a film scanner) gets none.
+        vig, vig_info, line = vignette_fallback(
+            vig_info, camera_scan(image_paths, exif_by_stem))
+        print(line)
 
     # the preset's film_base stage names the NN model (specs/10) that picks the
     # roll's base colour from every frame's pixels — colour or black & white. The

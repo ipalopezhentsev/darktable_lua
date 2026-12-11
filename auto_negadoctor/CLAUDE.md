@@ -149,7 +149,10 @@
      On the reference roll:
      strength 0.35 / radius 0.075 / steepness 0.60, fit residual 0.004,
      corner falloff ~30% (the user's hand value is stronger — 0.751/0.097/
-     0.5 ON TOP of lensfun — they may over-correct visually).
+     0.5 ON TOP of lensfun — they may over-correct visually). A failed /
+     negligible fit falls back to `DEFAULT_VIGNETTE` on a camera scan only;
+     a roll without a shutter time in its EXIF (a film scanner) gets no
+     correction — see "Film-scanner rolls" (Debug UI section).
    - **roll-wide film base = the NN film base** (`FILM_BASE_NN_MODEL`, see "NN
      film base (spec 10)"): every frame's brightest pixels — on the FULL
      UNCROPPED, vignette-corrected frame, exposure-normalized; the base usually
@@ -997,6 +1000,59 @@ defaults to it); "(as exported)" re-runs the export's own preset
 sidecars before the UI starts). Not available in a calibration review session
 (preview only). Smoke-tested (`global_base_override` = preview,
 `global_base_reanalyze` = full re-analysis + persistence + clear/cache revert).
+
+**Frames the analysis FAILS (2026-12-11, roll 2208-1).** A failed frame
+(`fr["error"]`, e.g. "NN crop: degenerate NN crop … (no roll median to use)") has
+no session dict, so it is not in the strip. The trap that hid 35 of 38 frames:
+a global film-base override saved in an earlier session (continuous edit seeds it
+from the durable sidecar) was 0.24–0.55 D denser than the roll's base. 10–85% of
+every frame's pixels were clearer than it, which is impossible for real film. The
+NN crop reads its edge profiles against the base, so it gave up on 35 frames,
+including the override's own source frame. The UI then dropped the override
+(`_restore_global_base_override` only looked at frames shown) and re-analyzed
+against the auto base, but only over the 3 frames shown. The override stayed in
+the hidden frame's annotation file, so every run repeated it. Fixed:
+- the status strip (red ⚠) and the info panel say how many frames failed and
+  why, grouped by reason (`_failed_frames` / `_failed_frames_text`). When an
+  override is active, they point to *Clear global film-base override*;
+- an override whose source frame failed is restored from its annotation file
+  (run mode), so the UI holds the base the frames were analyzed with.
+  Clear / Set also remove `global_base` from frames not shown
+  (`_drop_unshown_global_bases`);
+- in run mode a re-analysis (Clear / Set base, preset, film type) runs over the
+  whole export (`_source_image_paths`), and frames that now succeed join the
+  strip in roll order (`_merge_frames` + `_install_images`; a frame shown that
+  fails a re-analysis keeps its old dict, as before). A saved session's frame
+  set is unchanged.
+Verified on a hard-linked copy of that roll: 3 frames + the override restored
+→ Clear → all 38, raw0000's file without the override, `applied_results.txt`
+38 frames.
+
+**Film-scanner rolls (2026-12-11, roll 2208-1, PrimeFilm XEs).** The scanner crops
+each frame itself (17 sizes in 38 frames, 1999x1334…1360, + 4 portrait), its TIFFs
+carry no shutter time / aperture / ISO / lens, and no frame shows a holder,
+rebate or gap. Vignette — fixed:
+- `vignette_envelope` used to fold only frames of the FIRST frame's exact size
+  (1 frame → "too few frames"). It now pools the frames within `VIG_SHAPE_TOL`
+  (2% per dimension, a module constant: nothing to fit, every GT roll has one
+  size) of the most common size, resampled onto its grid (`_resample_nearest`);
+  other sizes stay out. A one-size roll folds exactly as before (verified
+  bit-identical on 2512-2601-1 + 2209-3; all 12 GT rolls have one size).
+- The fallback `DEFAULT_VIGNETTE` (the DSLR rig's) now applies only to a
+  CAMERA scan (`camera_scan`: some frame's EXIF has a shutter time);
+  anything else gets NO correction (`vignette_fallback`: `vig = None`,
+  `vignette_info.no_camera`; no `VIGNETTE` line → Lua writes no lens entry).
+  The scanner's envelope, pooled, is flat within 1% out to r = 0.86 (fit
+  "negligible"); the rig's default added ~30% of corner falloff that isn't
+  there.
+Still open (they need a decision, not a fix): with no film base on any frame,
+the NN film base picks the clearest SCENE feature (2208-1: a post on raw0000,
+also the strip the user's override sampled). The NN crop, trained on holder
+scans, hugs the edges on 33 of 38 frames but cuts 6–19% into the picture on 5
+(raw0005 top 18.7% escaped the roll guard; probably the wide-rebate check reading
+bright scene areas of the pseudo-base's colour as rebate). Tests:
+`test_vignette.test_near_size_frames_pooled` /
+`test_fallback_camera_vs_scanner`.
 
 ### Testing approach
 
