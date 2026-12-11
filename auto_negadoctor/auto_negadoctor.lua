@@ -197,6 +197,61 @@ local function parse_close_choices(export_dir)
   return choices
 end
 
+-- Parse banding_results.txt written by the debug UI on close (scanner rolls,
+-- specs/12_scanner_banding.md): per frame either
+--   BAND|stem|ev=<EV>|w=<px>|h=<px>|exposure=<hex>|blend=<gz>|forms=<count>
+--   FORM|stem|<id>|<type>|<nb>|<name>|<points hex>      (count lines)
+-- = our exposure instance + its drawn mask, for a scanner file of w x h, or
+--   NOBAND|stem   (no fix on this frame: an earlier one of ours is turned off).
+-- Returns { [stem] = { ev, w, h, exposure, blend, forms = {…} } | { none = true } },
+-- or nil when the file is missing (a camera roll / an older session: banding
+-- untouched). A frame whose FORM count doesn't match is left out, logged.
+local function parse_banding_results(path)
+  local file = io.open(path, "r")
+  if not file then return nil end
+  local out, counts = {}, {}
+  for line in file:lines() do
+    local kind, stem, rest = line:match("^(%u+)|([^|]+)|?(.*)$")
+    if kind == "NOBAND" then
+      out[stem] = { none = true }
+    elseif kind == "BAND" then
+      local ev = tonumber(rest:match("ev=([%d%.%-eE+]+)"))
+      local w = tonumber(rest:match("|w=(%d+)"))
+      local h = tonumber(rest:match("|h=(%d+)"))
+      local exposure = rest:match("|exposure=(%x+)")
+      local blend = rest:match("|blend=([%w%+/=]+)")
+      local n = tonumber(rest:match("|forms=(%d+)"))
+      if ev and w and h and exposure and #exposure == 56 and blend and n then
+        out[stem] = { ev = ev, w = math.tointeger(w), h = math.tointeger(h),
+                      exposure = exposure, blend = blend, nforms = n, forms = {} }
+      else
+        dlog.msg(dlog.warn, "parse_banding_results", "Malformed BAND line: " .. line)
+      end
+    elseif kind == "FORM" then
+      local id, typ, nb, name, points = rest:match("^(%d+)|(%d+)|(%d+)|([^|]+)|(%x+)$")
+      local band = out[stem]
+      if id and band and band.forms then
+        band.forms[#band.forms + 1] = { id = id, type = typ, nb = nb, name = name,
+                                         points = points }
+      else
+        dlog.msg(dlog.warn, "parse_banding_results", "Malformed FORM line for " .. stem)
+        counts[stem] = false
+      end
+    end
+  end
+  file:close()
+  for stem, band in pairs(out) do
+    if band.forms and (counts[stem] == false or #band.forms ~= band.nforms
+                       or #band.forms == 0) then
+      dlog.msg(dlog.warn, "parse_banding_results", string.format(
+        "%s: %d form line(s) for forms=%d - banding left out", stem, #band.forms,
+        band.nforms))
+      out[stem] = nil
+    end
+  end
+  return out
+end
+
 -- ===================================================================
 -- XMP helpers
 -- ===================================================================
@@ -266,6 +321,32 @@ end
 -- un-cropped, un-vignette-corrected) the analysis needs. Restored right after.
 local CLEAN_EXPORT_OPS = { negadoctor = true, crop = true, lens = true }
 
+-- Scanner banding (specs/12_scanner_banding.md): a film scanner's fixed stripe,
+-- cancelled by an exposure instance of ours (this multi_name = banding.py's
+-- MULTI_NAME) through a drawn mask whose forms carry the same name as a prefix.
+-- Its history entries are written by apply_banding; the analysis export always
+-- renders WITHOUT it (the stripe must stay visible to be measured), and
+-- applying it never forces a re-export (export_fingerprint).
+local BANDING_NAME = "auto_negadoctor banding"
+local BANDING_RESULTS = "banding_results.txt"
+local EXPOSURE_MODVERSION = 7
+
+local function is_banding_entry(entry_text)
+  return entry_text:match('darktable:multi_name="([^"]*)"') == BANDING_NAME
+end
+
+-- A masks_history row of one of our forms ("auto_negadoctor banding",
+-- "auto_negadoctor banding 3a", …).
+local function is_banding_row(row_text)
+  local name = row_text:match('darktable:mask_name="([^"]*)"')
+  return name ~= nil and (name == BANDING_NAME
+                          or name:sub(1, #BANDING_NAME + 1) == BANDING_NAME .. " ")
+end
+
+-- Our exposure instance as an opset (xmp_with_modules_disabled /
+-- remove_modules_in_place): exposure entries of OUR instance only.
+local BANDING_OPS = { exposure = is_banding_entry }
+
 -- Return the params hex of the ACTIVE entry for `opname` (the highest-num
 -- entry below history_end, provided it is enabled), or nil if the module is
 -- not effectively active. Mirrors has_enabled_module's latest-entry-wins
@@ -285,13 +366,16 @@ local function active_module_params(xmp_content, opname)
 end
 
 -- Return a copy of xmp_content with every history entry whose operation is in
--- `opset` forced to enabled="0". Splices from the end so earlier match
--- positions stay valid while we rewrite.
+-- `opset` forced to enabled="0" (a value may instead be a function(entry_text)
+-- -> bool picking WHICH entries of that operation, as in remove_modules_in_place).
+-- Splices from the end so earlier match positions stay valid while we rewrite.
 local function xmp_with_modules_disabled(xmp_content, opset)
   local entries = scan_history_entries(xmp_content)
   table.sort(entries, function(a, b) return a.s > b.s end)
   for i, entry in ipairs(entries) do
-    if opset[entry.operation] and entry.enabled then
+    local pick = opset[entry.operation]
+    if type(pick) == "function" then pick = pick(entry.text) end
+    if pick and entry.enabled then
       local disabled = entry.text:gsub('darktable:enabled="%d"',
         'darktable:enabled="0"')
       xmp_content = xmp_content:sub(1, entry.s - 1) .. disabled ..
@@ -302,8 +386,10 @@ local function xmp_with_modules_disabled(xmp_content, opset)
 end
 
 -- The XMP the analysis export must render: on an inverted frame (active
--- negadoctor) the apply-flow modules (negadoctor + crop + lens) disabled, and on
--- any frame our own flip entries neutralized (dt_flip.neutralize), so the
+-- negadoctor) the apply-flow modules (negadoctor + crop + lens) disabled, on any
+-- frame our scanner-banding exposure disabled (the analysis measures the stripe:
+-- an export without it would find none and the next apply would take the fix
+-- away again), and our own flip entries neutralized (dt_flip.neutralize), so the
 -- export is taken at the frame's BASE orientation — a frame turned by us is
 -- analysed unturned, like the rest of the roll. Returns the clean content and
 -- whether negadoctor/crop/lens were disabled.
@@ -313,8 +399,33 @@ local function clean_export_xmp(xmp_content)
   if inverted then
     clean = xmp_with_modules_disabled(clean, CLEAN_EXPORT_OPS)
   end
+  clean = xmp_with_modules_disabled(clean, BANDING_OPS)
   clean = nflip.neutralize(clean)
   return clean, inverted
+end
+
+-- xmp_content as if our banding fix had never been applied: our exposure
+-- entries out (not renumbered: the pipeline signature reads no numbers), the
+-- masks snapshots of their steps out, and our forms out of every other
+-- snapshot. insert_masks_rows / drop_masks_rows are exact inverses, so a frame's
+-- export fingerprint is the same before and after an apply of ours.
+local function xmp_without_banding(xmp_content)
+  local entries = scan_history_entries(xmp_content)
+  table.sort(entries, function(a, b) return a.s > b.s end)
+  local ours = {}
+  for i, entry in ipairs(entries) do
+    if entry.operation == "exposure" and is_banding_entry(entry.text) then
+      ours[entry.num] = true
+      local s = entry.s
+      while s > 1 and xmp_content:sub(s - 1, s - 1):match("%s") do s = s - 1 end
+      xmp_content = xmp_content:sub(1, s - 1) .. xmp_content:sub(entry.e + 1)
+    end
+  end
+  if next(ours) == nil then return xmp_content end
+  return (dtu.drop_masks_rows(xmp_content, function(row)
+    local m = tonumber(row:match('darktable:mask_num="(%d+)"') or "")
+    return (m ~= nil and ours[m]) or is_banding_row(row)
+  end))
 end
 
 -- Continuous edit: for each image whose XMP differs from its clean export state
@@ -409,15 +520,16 @@ end
 -- Fingerprint of what the analysis export of `image` renders right now: the
 -- XMP pipeline as the clean export renders it (clean_export_xmp: minus
 -- negadoctor/crop/lens when they get disabled, our flip entries neutralized to
--- the base orientation — so applying a turn doesn't force a re-export) + the
--- export recipe. nil when the XMP can't be read (=> never reuse).
+-- the base orientation — so applying a turn doesn't force a re-export — and
+-- without our banding fix: xmp_without_banding) + the export recipe. nil when
+-- the XMP can't be read (=> never reuse).
 local function export_fingerprint(image)
   local xmp_content = read_xmp(image)
   if not xmp_content then return nil end
   local clean, inverted = clean_export_xmp(xmp_content)
   local excluded = inverted and CLEAN_EXPORT_OPS or {}
   return dtu.fnv1a64_hex(EXPORT_SETTINGS_SIG .. "\n" ..
-                         dtu.pipeline_signature(clean, excluded))
+                         dtu.pipeline_signature(xmp_without_banding(clean), excluded))
 end
 
 -- Orientation facts of the selection for Python (orientation_state.txt, one
@@ -937,12 +1049,160 @@ local function apply_orientation(image, result_data)
   return outcome
 end
 
+-- Our banding exposure entry (exposure modversion 7 = darktable 5.6; the blend
+-- params carry the drawn mask's group id).
+local function create_banding_module_xml(num, multi_priority, params_hex, blend, enabled)
+  return string.format([[     <rdf:li
+      darktable:num="%d"
+      darktable:operation="exposure"
+      darktable:enabled="%d"
+      darktable:modversion="%d"
+      darktable:params="%s"
+      darktable:multi_name="%s"
+      darktable:multi_name_hand_edited="1"
+      darktable:multi_priority="%d"
+      darktable:blendop_version="14"
+      darktable:blendop_params="%s"/>]],
+    num, enabled and 1 or 0, EXPOSURE_MODVERSION, params_hex, BANDING_NAME,
+    multi_priority, blend)
+end
+
+-- One masks_history row (mask version 6 = darktable 5.6).
+local function banding_mask_row(mask_num, form)
+  return string.format([[     <rdf:li
+      darktable:mask_num="%d"
+      darktable:mask_id="%s"
+      darktable:mask_type="%s"
+      darktable:mask_name="%s"
+      darktable:mask_version="6"
+      darktable:mask_points="%s"
+      darktable:mask_nb="%s"
+      darktable:mask_src="0000000000000000"/>]],
+    mask_num, form.id, form.type, form.name, form.points, form.nb)
+end
+
+-- Our exposure instance in an XMP: { prio, active (its effective entry below
+-- history_end is enabled), params, blend } of its latest entry, or nil.
+local function banding_instance(xmp_content)
+  local history_end = tonumber(xmp_content:match('darktable:history_end="(%d+)"')) or 999
+  local latest, last = nil, nil
+  for i, e in ipairs(scan_history_entries(xmp_content)) do
+    if e.operation == "exposure" and is_banding_entry(e.text) then
+      if not last or e.num > last.num then last = e end
+      if e.num < history_end and (not latest or e.num > latest.num) then latest = e end
+    end
+  end
+  local ref = latest or last
+  if not ref then return nil end
+  return {
+    prio = tonumber(ref.text:match('darktable:multi_priority="(%d+)"')) or 0,
+    active = latest ~= nil and latest.enabled,
+    params = ref.text:match('darktable:params="([^"]*)"'),
+    blend = ref.text:match('darktable:blendop_params="([^"]*)"'),
+  }
+end
+
+-- The masks snapshot of a new history step `new_num`: darktable's masks_history
+-- is CUMULATIVE (each step lists every form active from it on; a row naming no
+-- step is dropped), so the forms of the latest snapshot before it are carried
+-- forward — e.g. a retouch's brushes —, without our earlier forms (the new
+-- exposure entry uses only the new ones), and ours appended. Returns the rows.
+local function banding_snapshot_rows(xmp_content, new_num, forms)
+  local steps = {}
+  for i, e in ipairs(scan_history_entries(xmp_content)) do steps[e.num] = true end
+  local prev = -1
+  for m in xmp_content:gmatch('darktable:mask_num="(%d+)"') do
+    m = tonumber(m)
+    if m < new_num and m > prev and steps[m] then prev = m end
+  end
+  local rows = {}
+  if prev >= 0 then
+    local masks = xmp_content:match("<darktable:masks_history>(.-)</darktable:masks_history>") or ""
+    for li in masks:gmatch("<rdf:li.-/>") do
+      if tonumber(li:match('darktable:mask_num="(%d+)"') or "") == prev
+         and not is_banding_row(li) then
+        rows[#rows + 1] = "     " .. li:gsub('darktable:mask_num="%d+"',
+          string.format('darktable:mask_num="%d"', new_num), 1)
+      end
+    end
+  end
+  for i, form in ipairs(forms) do
+    rows[#rows + 1] = banding_mask_row(new_num, form)
+  end
+  return rows, prev
+end
+
+-- Apply a frame's scanner-banding fix (parse_banding_results' entry) to its
+-- image: a NEW history entry of our exposure instance (its multi_priority kept
+-- across runs; a first one takes the next free priority >= 1 and is registered
+-- in iop_order_list — the base exposure instance stays the user's), with the
+-- masks snapshot of that step; NOBAND turns an active instance of ours off (a
+-- new disabled entry). The mask was drawn for a scanner file of w x h: an image
+-- of another size is skipped. Returns "applied" / "off" / "none" (nothing to do)
+-- / "size", or false, error.
+local function apply_banding(image, band)
+  local ok, outcome, detail = pcall(function()
+    local xmp_content, xmp_path = read_xmp(image)
+    if not xmp_path or not xmp_content then
+      error("No XMP sidecar for " .. image.filename)
+    end
+    local inst = banding_instance(xmp_content)
+    if band.none then
+      if not (inst and inst.active) then return "none" end
+      local new_num
+      xmp_content, new_num = insert_history_entry(xmp_content, function(num)
+        return create_banding_module_xml(num, inst.prio, inst.params, inst.blend, false)
+      end)
+      dlog.msg(dlog.info, "apply_banding", string.format(
+        "%s: no banding fix this time - our exposure instance turned off (num=%d)",
+        image.filename, new_num))
+      finalize_xmp(image, xmp_path, xmp_content, "apply_banding")
+      return "off"
+    end
+    local w, h = tonumber(image.width) or 0, tonumber(image.height) or 0
+    if w > 0 and h > 0 and (w ~= band.w or h ~= band.h) then
+      return "size", string.format("%dx%d in darktable, the mask is for %dx%d", w, h,
+                                   band.w, band.h)
+    end
+    local prio = inst and inst.prio or
+                 (math.max(dtu.find_max_multi_priority(xmp_content, "exposure"), 0) + 1)
+    local new_num
+    xmp_content, new_num = insert_history_entry(xmp_content, function(num)
+      return create_banding_module_xml(num, prio, band.exposure, band.blend, true)
+    end)
+    local rows, carried_from = banding_snapshot_rows(xmp_content, new_num, band.forms)
+    local with_masks, why = dtu.insert_masks_rows(xmp_content, rows)
+    if not with_masks then error("Could not add the mask: " .. tostring(why)) end
+    xmp_content = with_masks
+    local listed, note = true, nil
+    if prio > 0 then
+      local changed
+      xmp_content, changed, note = dtu.add_instance_to_iop_order(xmp_content, "exposure", prio)
+      listed = changed or note == nil       -- nil note: the pair was already there
+    end
+    if not listed then error("Could not register our exposure instance: " .. tostring(note)) end
+    dlog.msg(dlog.info, "apply_banding", string.format(
+      "%s: banding fix %.4f EV, %d form(s) (+%d carried from step %d), exposure " ..
+      "instance %d, num=%d", image.filename, band.ev, #band.forms,
+      #rows - #band.forms, carried_from, prio, new_num))
+    finalize_xmp(image, xmp_path, xmp_content, "apply_banding")
+    return "applied"
+  end)
+  if not ok then
+    dlog.msg(dlog.error, "apply_banding", string.format("Failed: %s", tostring(outcome)))
+    return false, tostring(outcome)
+  end
+  return outcome, detail
+end
+
 -- Apply one frame's results (applied_results.txt line) to its image: vignette
 -- (lens) first - it precedes negadoctor in the pipe and the negadoctor params
--- assume vignette-corrected input -, then the orientation, the crop (in the
+-- assume vignette-corrected input -, then the orientation, the scanner-banding
+-- fix (`banding` = parse_banding_results' table, nil = none; its mask was drawn
+-- for the flip the frame shows after the orientation), the crop (in the
 -- oriented frame) and negadoctor, each as a NEW history item. Counts into
 -- `stats`.
-local function apply_frame_results(image, result_data, vignette, stats)
+local function apply_frame_results(image, result_data, vignette, stats, banding)
   if vignette and vignette.params then
     local lens_outcome, lens_err = apply_lens_in_place(image, vignette)
     if lens_outcome == "applied" then
@@ -969,6 +1229,24 @@ local function apply_frame_results(image, result_data, vignette, stats)
       orient_err or "Unknown error"))
   end
 
+  local band = banding and banding[result_data.filename]
+  if band then
+    local b_outcome, b_detail = apply_banding(image, band)
+    if b_outcome == "applied" then
+      stats.band_fixed = (stats.band_fixed or 0) + 1
+    elseif b_outcome == "off" then
+      stats.band_off = (stats.band_off or 0) + 1
+    elseif b_outcome == "size" then
+      stats.band_skipped = (stats.band_skipped or 0) + 1
+      dt.print(string.format(
+        _("  Warning: %s - scanner banding fix NOT applied (%s)"), image.filename, b_detail))
+    elseif b_outcome == false then
+      stats.band_skipped = (stats.band_skipped or 0) + 1
+      dt.print(string.format(_("  Warning: scanner banding fix failed: %s"),
+        b_detail or "Unknown error"))
+    end
+  end
+
   -- crop (user annotation, else auto content border) as a new history item -
   -- only in the frame it was mapped into
   if result_data.crop and (orient == "none" or orient == "kept" or orient == "turned") then
@@ -992,15 +1270,24 @@ local function apply_frame_results(image, result_data, vignette, stats)
   end
 end
 
+-- The scanner-banding part of an apply summary ("" when the roll had none).
+local function banding_summary(banding, stats)
+  if not banding then return "" end
+  return string.format(_("; scanner banding: %d fixed, %d turned off, %d NOT fixed"),
+    stats.band_fixed or 0, stats.band_off or 0, stats.band_skipped or 0)
+end
+
 -- Remove all history entries whose operation is in `opset` (a set like
 -- { negadoctor = true, crop = true, lens = true }; a value may instead be a
 -- function(entry_text) -> bool that picks WHICH entries of that operation go,
 -- e.g. flip = dt_flip.is_marked) from an image's history, for clean re-runs
 -- of the apply flow (which writes negadoctor + crop + lens + our flip entries).
 -- Renumbers the surviving entries and fixes history_end accordingly.
+-- `cleanup` (optional) = function(xmp_content, removed_entries) -> xmp_content,
+-- run after the renumbering (e.g. drop_banding_leftovers).
 -- Returns outcome ("removed", "none" or false), a per-operation count table,
 -- and error_msg.
-local function remove_modules_in_place(image, opset)
+local function remove_modules_in_place(image, opset, cleanup)
   dlog.msg(dlog.info, "remove_modules_in_place", "Called for " .. image.filename)
 
   local outcome = nil
@@ -1080,6 +1367,9 @@ local function remove_modules_in_place(image, opset)
     local masks_moved, masks_dropped
     xmp_content, masks_moved, masks_dropped =
       dtu.renumber_masks_history(xmp_content, new_num_of, removed_nums)
+    if cleanup then
+      xmp_content = cleanup(xmp_content, removed)
+    end
 
     dlog.msg(dlog.info, "remove_modules_in_place",
       string.format("Removed %d entr%s, history_end %d -> %d (mask rows: %d renumbered, %d dropped)",
@@ -1146,6 +1436,7 @@ local function export_and_detect(images, debug_ui_mode, annotate_apply)
     -- this run's (e.g. if the UI crashes before writing new ones).
     os.remove(export_dir .. "/close_choices.txt")
     os.remove(export_dir .. "/applied_results.txt")
+    os.remove(export_dir .. "/" .. BANDING_RESULTS)
     -- applied_state.txt is only rewritten below when some frame is still
     -- inverted; after a Remove a stale copy would re-seed the removed look.
     os.remove(export_dir .. "/applied_state.txt")
@@ -1464,13 +1755,15 @@ local function export_and_edit()
   if do_apply then
     local stats = { applied = 0, failed = 0, cropped = 0, crop_failed = 0,
                     lens_applied = 0, lens_kept = 0, turned = 0, orient_skipped = 0 }
+    -- scanner rolls only (the UI writes it with applied_results.txt)
+    local banding = parse_banding_results(export_dir .. "/" .. BANDING_RESULTS)
 
     for idx, result_data in ipairs(applied_results) do
     if result_data.status == "success" then
       local original_image = filename_to_image[result_data.filename]
       if original_image then
         dt.print(string.format(_("Applying annotated negadoctor to %s..."), original_image.filename))
-        apply_frame_results(original_image, result_data, vignette, stats)
+        apply_frame_results(original_image, result_data, vignette, stats, banding)
       else
         stats.failed = stats.failed + 1
         dt.print(string.format(_("Warning: Could not find original image for %s"), result_data.filename))
@@ -1479,11 +1772,12 @@ local function export_and_edit()
   end
 
     dt.print(string.format(
-      _("Applied: %d negadoctor, %d cropped, %d turned, %d failed; lens: %d applied, %d kept%s"),
+      _("Applied: %d negadoctor, %d cropped, %d turned, %d failed; lens: %d applied, %d kept%s%s"),
       stats.applied, stats.cropped, stats.turned, stats.failed + stats.crop_failed,
       stats.lens_applied, stats.lens_kept,
       stats.orient_skipped > 0 and string.format(
-        _("; %d NOT turned/cropped (orientation changed in darktable)"), stats.orient_skipped) or ""))
+        _("; %d NOT turned/cropped (orientation changed in darktable)"), stats.orient_skipped) or "",
+      banding_summary(banding, stats)))
   end
 
   if do_delete then
@@ -1565,13 +1859,14 @@ local function export_apply_from_folder()
   local stats = { applied = 0, failed = 0, cropped = 0, crop_failed = 0,
                   lens_applied = 0, lens_kept = 0, turned = 0, orient_skipped = 0,
                   skipped = 0 }
+  local banding = parse_banding_results(chosen_dir .. "/" .. BANDING_RESULTS)
 
   for idx, result_data in ipairs(applied_results) do
     if result_data.status == "success" then
       local original_image = filename_to_image[result_data.filename]
       if original_image then
         dt.print(string.format(_("Applying saved annotations to %s..."), original_image.filename))
-        apply_frame_results(original_image, result_data, vignette, stats)
+        apply_frame_results(original_image, result_data, vignette, stats, banding)
       else
         -- a frame in the folder that isn't in the current selection
         stats.skipped = stats.skipped + 1
@@ -1580,11 +1875,12 @@ local function export_apply_from_folder()
   end
 
   dt.print(string.format(
-    _("Apply-from-folder complete: %d negadoctor, %d cropped, %d turned, %d failed; lens: %d applied, %d kept; %d not selected%s"),
+    _("Apply-from-folder complete: %d negadoctor, %d cropped, %d turned, %d failed; lens: %d applied, %d kept; %d not selected%s%s"),
     stats.applied, stats.cropped, stats.turned, stats.failed + stats.crop_failed,
     stats.lens_applied, stats.lens_kept, stats.skipped,
     stats.orient_skipped > 0 and string.format(
-      _("; %d NOT turned/cropped (orientation changed in darktable)"), stats.orient_skipped) or ""))
+      _("; %d NOT turned/cropped (orientation changed in darktable)"), stats.orient_skipped) or "",
+    banding_summary(banding, stats)))
 end
 
 -- Mode 4: remove the apply-flow modules (negadoctor + crop + lens/vignette)
@@ -1592,9 +1888,34 @@ end
 -- crop and lens entries too, so a manually-set crop or lens distortion/TCA
 -- correction would also be removed (re-apply it afterwards if needed). Of the
 -- flip (orientation) entries only OURS go (marked by dt_flip), so the frame
--- returns to the orientation it had before auto_negadoctor turned it.
+-- returns to the orientation it had before auto_negadoctor turned it; of the
+-- exposure entries only our scanner-banding instance (multi_name BANDING_NAME),
+-- with its drawn forms.
 local REMOVE_OPS = { negadoctor = true, crop = true, lens = true,
-                     flip = nflip.is_marked }
+                     flip = nflip.is_marked, exposure = is_banding_entry }
+
+-- After our banding exposure entries were removed (remove_modules_in_place's
+-- cleanup): our forms carried into later masks snapshots go too (a retouch
+-- applied after ours carried them), and the iop_order_list pair of each
+-- instance of ours that no entry uses any more.
+local function drop_banding_leftovers(xmp_content, removed)
+  xmp_content = dtu.drop_masks_rows(xmp_content, is_banding_row)
+  local used = {}
+  for i, e in ipairs(scan_history_entries(xmp_content)) do
+    if e.operation == "exposure" then
+      used[tonumber(e.text:match('darktable:multi_priority="(%d+)"')) or 0] = true
+    end
+  end
+  for i, e in ipairs(removed) do
+    if e.operation == "exposure" then
+      local prio = tonumber(e.text:match('darktable:multi_priority="(%d+)"')) or 0
+      if not used[prio] then
+        xmp_content = dtu.remove_instance_from_iop_order(xmp_content, "exposure", prio)
+      end
+    end
+  end
+  return xmp_content
+end
 
 local function remove_negadoctor_selected()
   dlog.log_level(dlog.info)
@@ -1608,9 +1929,10 @@ local function remove_negadoctor_selected()
   end
 
   local stats = { removed = 0, none = 0, failed = 0,
-                  negadoctor = 0, crop = 0, lens = 0, flip = 0 }
+                  negadoctor = 0, crop = 0, lens = 0, flip = 0, exposure = 0 }
   for i, image in ipairs(images) do
-    local outcome, counts, error_msg = remove_modules_in_place(image, REMOVE_OPS)
+    local outcome, counts, error_msg = remove_modules_in_place(image, REMOVE_OPS,
+                                                               drop_banding_leftovers)
     if outcome == "removed" then
       stats.removed = stats.removed + 1
       for op, n in pairs(counts or {}) do
@@ -1626,9 +1948,9 @@ local function remove_negadoctor_selected()
   end
 
   dt.print(string.format(
-    _("Remove: %d frame(s) cleaned, %d had none, %d failed (entries: %d negadoctor, %d crop, %d lens, %d orientation)"),
+    _("Remove: %d frame(s) cleaned, %d had none, %d failed (entries: %d negadoctor, %d crop, %d lens, %d orientation, %d banding)"),
     stats.removed, stats.none, stats.failed,
-    stats.negadoctor, stats.crop, stats.lens, stats.flip))
+    stats.negadoctor, stats.crop, stats.lens, stats.flip, stats.exposure))
 end
 
 -- ===================================================================
@@ -1709,7 +2031,7 @@ dt.gui.libs.image.register_action(
     "AutoNegadoctor_Remove",
     _("Remove negadoctor + crop + vignette from history"),
     function() remove_negadoctor_selected() end,
-    _("Strip negadoctor, crop and lens/vignette entries (and the orientation entries auto negadoctor added) from the selected images' history for a fresh run (also removes a manual crop or lens correction)")
+    _("Strip negadoctor, crop and lens/vignette entries (and the orientation entries and scanner banding fix auto negadoctor added) from the selected images' history for a fresh run (also removes a manual crop or lens correction)")
 )
 
 dt.register_event(

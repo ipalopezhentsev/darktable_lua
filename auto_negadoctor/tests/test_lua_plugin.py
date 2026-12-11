@@ -18,8 +18,26 @@ debug UI would). Fixture-free; SKIPPED when lua54.dll isn't installed.
 common/dt_flip.lua itself (codes, state, neutralize, the entry) and the rendered
 pictures are proven by tests/test_orientation.py (incl. darktable-cli).
 
+Scanner banding (specs/12_scanner_banding.md), the same way:
+  * common/dt_utils.lua's masks_history helpers: insert_masks_rows /
+    drop_masks_rows are exact byte inverses (empty `<rdf:Seq/>`, no section, a
+    populated one); add / remove_instance_from_iop_order (the v4 template is
+    expanded when the XMP has no explicit list);
+  * apply (banding_results.txt): ONE exposure instance named
+    "auto_negadoctor banding" per frame, above the user's own exposure
+    instances, listed in iop_order_list; its masks_history snapshot carries the
+    forms of earlier steps (a retouch's) + ours; a re-run REPLACES ours (same
+    instance, no stale forms); a frame whose size differs from the scanner file
+    the mask was drawn for gets nothing (warning); NOBAND = a disabled entry;
+  * applying does not force a re-export (the fingerprint drops our entries +
+    rows) and the fresh analysis export sees our instance disabled;
+  * Remove strips our entries, forms and iop pair only; Apply From Folder
+    applies the folder's banding_results.txt;
+  * darktable-cli renders the XMP the Lua wrote: the stripe is gone.
+
 Run: uv run python tests/test_lua_plugin.py
 """
+import os
 import re
 import shutil
 import struct
@@ -27,13 +45,18 @@ import sys
 import tempfile
 from pathlib import Path
 
+import cv2
+import numpy as np
+
 TESTS_DIR = Path(__file__).resolve().parent
 PKG = TESTS_DIR.parent
 sys.path.insert(0, str(PKG))
 sys.path.insert(0, str(TESTS_DIR))
 sys.path.insert(2, str(PKG.parent))        # the repo root: common/
+import banding  # noqa: E402
 from common import orientation as ori  # noqa: E402
-from test_orientation import (FAILURES, LUA_DLL, Lua, _flip_hex, _li,  # noqa: E402
+from test_banding import COLORIN_LIN2020, _band, _render, stripe  # noqa: E402
+from test_orientation import (DT_CLI, FAILURES, LUA_DLL, Lua, _flip_hex, _li,  # noqa: E402
                               check, xmp_doc)
 
 PLUGIN = PKG / "auto_negadoctor.lua"
@@ -42,7 +65,7 @@ PARAMS = "0" * 152                         # a 76-byte negadoctor blob
 TURN = ori.compose(1, ori.CW)              # the user's preset FLIP_Y, turned CW
 
 STUBS = r"""
-T = { prints = {}, logs = {}, exports = {}, actions = {}, popen = {} }
+T = { prints = {}, logs = {}, exports = {}, actions = {}, popen = {}, sizes = {} }
 local function slurp(p)
   local f = io.open(p, "r")
   if not f then return nil end
@@ -112,8 +135,9 @@ io.popen = function(cmd)
            close = function() return true, "exit", 0 end }
 end
 function T.image(stem, sidecar)
+  local size = T.sizes[stem] or { 6000, 4000 }
   local im = { filename = stem .. ".NEF", path = RAWS, sidecar = sidecar,
-               width = 6000, height = 4000, exif_exposure = 0.01, exif_aperture = 8,
+               width = size[1], height = size[2], exif_exposure = 0.01, exif_aperture = 8,
                exif_iso = 100, exif_focal_length = 60, exif_model = "D750",
                exif_lens = "lens" }
   function im:apply_sidecar(p) end
@@ -173,6 +197,11 @@ class Plugin:
             self.lua.set("STEM", s)
             self.lua.set("SIDECAR", str(self.xmp_path(s)).replace("\\", "/"))
             self.lua.run("T.selection[#T.selection + 1] = T.image(STEM, SIDECAR) return 'ok'")
+
+    def size(self, stem, w, h):
+        """The image size darktable reports for `stem` (default 6000 x 4000)."""
+        self.lua.set("STEM", stem)
+        self.lua.run(f"T.sizes[STEM] = {{{int(w)}, {int(h)}}} return 'ok'")
 
     def files(self, mapping):
         self.lua.run("T.files = {} return 'ok'")
@@ -366,6 +395,312 @@ def test_remove_moves_masks(tmp):
           and [e[0] for e in _entries(xn, "rawprepare")] == [0], xn[-400:])
 
 
+# ---------------------------------------------------------------------------
+# Scanner banding (specs/12_scanner_banding.md)
+# ---------------------------------------------------------------------------
+
+def _attrs(li):
+    return dict(re.findall(r'darktable:(\w+)="([^"]*)"', li))
+
+
+def _hist(xmp):
+    sec = re.search(r"<darktable:history>(.*?)</darktable:history>", xmp, re.S)[1]
+    return [_attrs(li) for li in re.findall(r"<rdf:li\b.*?/>", sec, re.S)]
+
+
+def _ours(xmp):
+    """Our banding exposure entries, by num."""
+    return sorted((e for e in _hist(xmp) if e["operation"] == "exposure"
+                   and e["multi_name"] == banding.MULTI_NAME), key=lambda e: int(e["num"]))
+
+
+def _mrows(xmp, num=None):
+    m = re.search(r"<darktable:masks_history>(.*?)</darktable:masks_history>", xmp, re.S)
+    rows = [_attrs(li) for li in re.findall(r"<rdf:li\b.*?/>", m[1], re.S)] if m else []
+    return [r for r in rows if num is None or int(r["mask_num"]) == int(num)]
+
+
+def _forms(rows):
+    return {(r["mask_id"], r["mask_type"], r["mask_nb"], r["mask_name"], r["mask_points"])
+            for r in rows}
+
+
+def _des_forms(des):
+    return {(str(fid), str(typ), str(nb), name, hexs) for fid, typ, nb, name, hexs in des["forms"]}
+
+
+def _iop(xmp):
+    m = re.search(r'darktable:iop_order_list="([^"]*)"', xmp)
+    if not m:
+        return None
+    t = m[1].split(",")
+    return list(zip(t[0::2], map(int, t[1::2])))
+
+
+def _exposure_pairs(xmp):
+    return [p for p in (_iop(xmp) or []) if p[0] == "exposure"]
+
+
+def _v4_template():
+    lua = (PKG.parent / "common" / "dt_utils.lua").read_text(encoding="utf-8")
+    return re.search(r'\["4"\] = "([^"]+)"', lua)[1]
+
+
+def _band_design(w=6000, h=4000, seed=1, u=0.674):
+    band = dict(_band(n=w, pos=u * w), w=w, h=h)
+    return banding.design([band], flip_code=0, seed=seed)
+
+
+def _band_text(designs):
+    """banding_results.txt for {stem: design | None}."""
+    return "".join(line + "\n" for stem, des in designs.items()
+                   for line in banding.results_lines(stem, des))
+
+
+def _apply_files(stems, banding_text=None):
+    files = {
+        "negadoctor_results.txt": "".join(f"OK|{s}|params={PARAMS}\n" for s in stems),
+        "close_choices.txt": "apply=1\ndelete_temp=0\n",
+        "applied_results.txt": "".join(f"OK|{s}|params={PARAMS}|crop=none\n" for s in stems),
+    }
+    if banding_text is not None:
+        files[banding.RESULTS_FILENAME] = banding_text
+    return files
+
+
+def test_dt_utils_masks(tmp):
+    """common/dt_utils.lua's masks_history + pipe-order helpers: insert and drop
+    are exact inverses (an export fingerprint of the rest stays the same)."""
+    print("dt_utils: masks rows + iop_order instances")
+    p = Plugin(tmp)
+    p.lua.run("DTU = require('dt_utils') return 'ok'")
+    base = xmp_doc([_li(0, "colorin", "00", modv=7)])
+    populated = base.replace("<rdf:Seq/>", "<rdf:Seq>\n" + _row(0, 111) + "\n    </rdf:Seq>", 1)
+    no_section = re.sub(r"\s*<darktable:masks_history>.*?</darktable:masks_history>", "",
+                        base, flags=re.S)
+    rows = [_row(0, 901), _row(0, 902)]
+    p.lua.set("R1", rows[0])
+    p.lua.set("R2", rows[1])
+    for tag, doc in (("<rdf:Seq/>", base), ("populated", populated), ("no section", no_section)):
+        p.lua.set("X", doc)
+        added = p.lua.run("return (DTU.insert_masks_rows(X, { R1, R2 }))")
+        got = sorted(int(r["mask_id"]) for r in _mrows(added))
+        want = sorted([901, 902] + ([111] if tag == "populated" else []))
+        check(f"insert_masks_rows ({tag}): the rows land in masks_history", got == want, got)
+        p.lua.set("Y", added)
+        back = p.lua.run("return (DTU.drop_masks_rows(Y, function(li) "
+                         "return li:find('mask_id=\"90', 1, true) ~= nil end))")
+        if tag == "no section":
+            check("... dropped again: an empty <rdf:Seq/> section is left",
+                  "<rdf:Seq/>" in back and not _mrows(back))
+        else:
+            check(f"... dropped again: byte for byte the original ({tag})", back == doc)
+    p.lua.set("X", base)
+    added, changed = p.lua.run(
+        "local x, c = DTU.add_instance_to_iop_order(X, 'exposure', 1) "
+        "return x .. '\\0' .. tostring(c)").split("\0")
+    pairs = _exposure_pairs(added)
+    check("add_instance_to_iop_order: built-in order v4 expanded, exposure,1 after exposure,0",
+          changed == "true" and pairs == [("exposure", 0), ("exposure", 1)]
+          and len(_iop(added)) == len(_v4_template().split(",")) // 2 + 1, pairs)
+    p.lua.set("Y", added)
+    again = p.lua.run("local x, c = DTU.add_instance_to_iop_order(Y, 'exposure', 1) "
+                      "return tostring(c)")
+    check("... a second time: already listed, unchanged", again == "false")
+    removed = p.lua.run("return (DTU.remove_instance_from_iop_order(Y, 'exposure', 1))")
+    base0 = p.lua.run("return (DTU.remove_instance_from_iop_order(Y, 'exposure', 0))")
+    check("remove_instance_from_iop_order: exposure,1 gone, the base instance never",
+          _exposure_pairs(removed) == [("exposure", 0)] and base0 == added)
+
+
+def test_banding_lua(tmp):
+    """The scanner-banding fix through the plugin (lua54.dll, darktable stubbed)."""
+    print("scanner banding through auto_negadoctor.lua")
+    p = Plugin(tmp)
+    # every os.time() a second later: two fresh exports within one real second
+    # would otherwise get the same temp folder name
+    p.lua.run("local t0, k = os.time, 0 "
+              "os.time = function(...) if select('#', ...) > 0 then return t0(...) end "
+              "k = k + 1 return t0() + k end return 'ok'")
+    colorin = _li(0, "colorin", "00", modv=7)
+    user_exp = banding.exposure_params_hex(0.3)
+    q_masks = "<rdf:Seq>\n" + _row(1, 111) + "\n" + _row(1, 112) + "\n    </rdf:Seq>"
+    u_iop = _v4_template().replace("exposure,0", "exposure,0,exposure,1", 1)
+    originals = {
+        "P": xmp_doc([colorin]),                                      # nothing yet
+        "Q": xmp_doc([colorin, _li(1, "retouch", "00", modv=3)]).replace(
+            "<rdf:Seq/>", q_masks, 1),                                # a retouch's forms
+        "S": xmp_doc([colorin]),                                      # another size
+        "U": xmp_doc([colorin, _li(1, "exposure", user_exp, modv=7),  # two exposures of yours
+                      _li(2, "exposure", user_exp, modv=7, name="mine").replace(
+                          'multi_priority="0"', 'multi_priority="1"')]).replace(
+            'darktable:iop_order_version="4">',
+            f'darktable:iop_order_version="4"\n   darktable:iop_order_list="{u_iop}">', 1),
+        "R": xmp_doc([colorin]),                                      # NOBAND, never fixed
+    }
+    for stem, x in originals.items():
+        p.write_xmp(stem, x)
+    p.size("S", 5000, 3000)
+    p.select(list(originals))
+    d1 = {s: _band_design(seed=i + 1) for i, s in enumerate("PQSU")}
+    p.files(_apply_files(originals, _band_text({**d1, "R": None})))
+    p.action("AutoNegadoctor")
+    out = p.prints()
+
+    xp = p.xmp("P")
+    ours = _ours(xp)
+    check("P: ONE exposure entry of ours, enabled, a new instance (priority 1)",
+          len(ours) == 1 and ours[0]["enabled"] == "1" and ours[0]["multi_priority"] == "1"
+          and ours[0]["modversion"] == "7" and ours[0]["multi_name_hand_edited"] == "1",
+          ours)
+    check("P: its params + blend (the mask's group) as designed",
+          ours and ours[0]["params"] == d1["P"]["exposure"]
+          and ours[0]["blendop_params"] == d1["P"]["blend"])
+    check("P: registered in the pipe order (built-in v4 expanded): exposure,0 then ,1",
+          _exposure_pairs(xp) == [("exposure", 0), ("exposure", 1)], _exposure_pairs(xp))
+    check("P: the step's masks snapshot = exactly the designed forms",
+          ours and _forms(_mrows(xp, ours[0]["num"])) == _des_forms(d1["P"])
+          and len(_mrows(xp)) == len(d1["P"]["forms"]))
+    xq = p.xmp("Q")
+    oq = _ours(xq)
+    snap = _forms(_mrows(xq, oq[0]["num"])) if oq else set()
+    retouch_forms = _forms(_mrows(xq, 1))
+    check("Q: our snapshot carries the retouch's forms forward + ours",
+          oq and snap == retouch_forms | _des_forms(d1["Q"])
+          and {f[0] for f in retouch_forms} == {"111", "112"}, len(snap))
+    check("Q: the retouch step's own snapshot untouched", len(_mrows(xq, 1)) == 2)
+    check("S: another size than the mask was drawn for -> not applied, told",
+          not _ours(p.xmp("S")) and "S.NEF - scanner banding fix NOT applied" in out,
+          out[-400:])
+    xu = p.xmp("U")
+    ou = _ours(xu)
+    check("U: your exposure instances 0 + 1 kept; ours is instance 2, listed after them",
+          len(ou) == 1 and ou[0]["multi_priority"] == "2"
+          and _exposure_pairs(xu) == [("exposure", 0), ("exposure", 1), ("exposure", 2)]
+          and sum(e["operation"] == "exposure" for e in _hist(xu)) == 3, _exposure_pairs(xu))
+    check("R: NOBAND and never fixed -> no entry", not _ours(p.xmp("R")))
+    check("summary counts the banding", "scanner banding: 3 fixed, 0 turned off, 1 NOT fixed"
+          in out, out[-300:])
+
+    # re-run on the same selection: the fix must not force a fresh export; P gets
+    # a new design, Q none any more
+    d2 = _band_design(seed=99, u=0.676)
+    p.files(_apply_files(originals, _band_text({"P": d2, "Q": None})))
+    p.action("AutoNegadoctor")
+    out = p.prints()
+    check("re-run reuses the export (our banding doesn't change the fingerprint)",
+          "Reusing the existing export" in out and not p.exported(), out[:300])
+    xp = p.xmp("P")
+    ours = _ours(xp)
+    check("P: a new entry of the SAME instance (1), the pipe order unchanged",
+          len(ours) == 2 and {e["multi_priority"] for e in ours} == {"1"}
+          and ours[-1]["params"] == d2["exposure"]
+          and _exposure_pairs(xp) == [("exposure", 0), ("exposure", 1)], _exposure_pairs(xp))
+    check("P: its snapshot holds the new forms only (the old ones not carried)",
+          _forms(_mrows(xp, ours[-1]["num"])) == _des_forms(d2))
+    oq = _ours(p.xmp("Q"))
+    check("Q: NOBAND -> our instance turned off by a new entry (no new forms)",
+          len(oq) == 2 and oq[-1]["enabled"] == "0" and oq[-1]["multi_priority"] == "1"
+          and not _mrows(p.xmp("Q"), oq[-1]["num"]))
+    check("summary: 1 fixed, 1 turned off", "scanner banding: 1 fixed, 1 turned off" in out,
+          out[-300:])
+
+    # a FRESH export (another set of frames) renders without our fix
+    before = p.xmp("P")
+    p.select(["P", "U"])
+    p.files({"negadoctor_results.txt": f"OK|P|params={PARAMS}\nOK|U|params={PARAMS}\n",
+             "close_choices.txt": "apply=0\ndelete_temp=0\n"})
+    p.action("AutoNegadoctor")
+    seen = p.exported()
+    check("the analysis export sees our banding exposure DISABLED (every entry)",
+          sorted(seen) == ["P.NEF", "U.NEF"]
+          and all(e["enabled"] == "0" for x in seen.values() for e in _ours(x))
+          and all(_ours(x) for x in seen.values()))
+    check("... your own exposure instances stay on",
+          all(e["enabled"] == "1" for e in _hist(seen["U.NEF"])
+              if e["operation"] == "exposure" and e["multi_name"] != banding.MULTI_NAME))
+    check("... and P's XMP is restored byte for byte", p.xmp("P") == before)
+
+    # Remove: our entries, forms and pipe-order pair go; the retouch's stay
+    p.select(["P", "Q", "U"])
+    p.action("AutoNegadoctor_Remove")
+    out = p.prints()
+    xp, xq, xu = p.xmp("P"), p.xmp("Q"), p.xmp("U")
+    check("Remove: no entry of ours left", not (_ours(xp) or _ours(xq) or _ours(xu)))
+    check("Remove: no form of ours left in any snapshot",
+          not any(r["mask_name"].startswith(banding.MULTI_NAME)
+                  for x in (xp, xq, xu) for r in _mrows(x)))
+    check("Remove: our pipe-order pair gone, yours kept",
+          _exposure_pairs(xp) == [("exposure", 0)]
+          and _exposure_pairs(xu) == [("exposure", 0), ("exposure", 1)],
+          (_exposure_pairs(xp), _exposure_pairs(xu)))
+    check("Remove: the retouch's forms stay with its step only",
+          {int(r["mask_num"]) for r in _mrows(xq)} == {1}
+          and _forms(_mrows(xq)) == retouch_forms
+          and [e["operation"] for e in _hist(xq)] == ["colorin", "retouch"])
+    check("Remove reports the banding entries", "5 banding" in out, out)
+
+    # Apply From Folder applies it too
+    chosen = tmp / "chosen"
+    chosen.mkdir()
+    (chosen / "negadoctor_results.txt").write_text(f"OK|P|params={PARAMS}\n")
+    (chosen / "applied_results.txt").write_text(f"OK|P|params={PARAMS}|crop=none\n")
+    (chosen / banding.RESULTS_FILENAME).write_text(_band_text({"P": d1["P"]}))
+    p.lua.set("CHOSEN", str(chosen).replace("\\", "/"))
+    p.lua.run("T.chosen_dir = CHOSEN return 'ok'")
+    p.select(["P"])
+    p.action("AutoNegadoctor_Apply_From_Folder")
+    ours = _ours(p.xmp("P"))
+    check("Apply From Folder: the fix applied", len(ours) == 1
+          and ours[0]["params"] == d1["P"]["exposure"]
+          and "scanner banding: 1 fixed" in p.prints(), p.prints()[-300:])
+
+
+def test_banding_darktable(tmp):
+    """What the Lua writes, rendered by darktable-cli: a stripe flattened, with
+    your own exposure instance in front of ours."""
+    print("scanner banding: the Lua's XMP rendered by darktable-cli")
+    if not DT_CLI.is_file() or os.environ.get("NEGA_SKIP_DARKTABLE_CLI") == "1":
+        print("  SKIP: darktable-cli not found (or NEGA_SKIP_DARKTABLE_CLI=1)")
+        return
+    n, h, pos = 2400, 400, 1617.3
+    j = np.arange(n)
+    img = np.tile((0.4 * (1.0 + stripe((j - pos) / n)))[None, :, None], (h, 1, 3))
+    src = tmp / "stripe.tif"
+    cv2.imwrite(str(src), np.round(img * 65535).astype(np.uint16))
+    band = dict(_band(n=n, pos=pos), w=n, h=h)
+    jj = np.arange(band["j0"], band["j0"] + len(band["gain"]))
+    band["gain"] = list(1.0 / (1.0 + stripe((jj - pos) / n)))
+    des = banding.design([band], flip_code=0, seed=4)
+
+    p = Plugin(tmp)
+    p.write_xmp("Z", xmp_doc([_li(0, "colorin", COLORIN_LIN2020, modv=7),
+                              _li(1, "exposure", banding.exposure_params_hex(0.3), modv=7)],
+                             source="stripe.tif"))
+    p.size("Z", n, h)
+    p.select(["Z"])
+    p.files(_apply_files(["Z"], _band_text({"Z": des})))
+    p.action("AutoNegadoctor")
+    xmp = p.xmp("Z")
+    # the test's negadoctor params are zeros: render without the inversion
+    xmp = re.sub(r'(darktable:operation="negadoctor"\s+darktable:enabled=")1"', r'\g<1>0"', xmp)
+    check("the Lua wrote our instance (priority 1) behind yours",
+          [e["multi_priority"] for e in _ours(xmp)] == ["1"])
+
+    def flatness(text, tag):
+        out = _render(src, text, tmp, tag)
+        if out is None:
+            return None
+        prof = np.median(out.mean(axis=2), axis=0)
+        return float(np.abs(prof / np.median(prof) - 1).max())
+    off = re.sub(r'(darktable:operation="exposure"\s+darktable:enabled=")1("(?:(?!/>).)*'
+                 + re.escape(banding.MULTI_NAME) + ')', r'\g<1>0\2', xmp, flags=re.S)
+    before, after = flatness(off, "off"), flatness(xmp, "on")
+    check("darktable renders it: the stripe (7%) flattened to < 0.4%",
+          before is not None and after is not None and before > 0.05 and after < 0.004,
+          f"without our instance {before}, with it {after}")
+
+
 def main():
     if not LUA_DLL.is_file():
         print(f"SKIP: {LUA_DLL} not found")
@@ -375,6 +710,12 @@ def main():
         test_plugin(tmp)
         (tmp / "masks").mkdir()
         test_remove_moves_masks(tmp / "masks")
+        (tmp / "dtu").mkdir()
+        test_dt_utils_masks(tmp / "dtu")
+        (tmp / "band").mkdir()
+        test_banding_lua(tmp / "band")
+        (tmp / "band_dt").mkdir()
+        test_banding_darktable(tmp / "band_dt")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print()

@@ -56,7 +56,9 @@ def _instance(name):
 
 
 def _iop_list(extra_prios):
-    lua = (PKG / "auto_retouch.lua").read_text(encoding="utf-8")
+    # darktable's built-in pipe order, as the Lua side synthesizes it (the
+    # template moved to common/dt_utils.lua on 2026-12-11)
+    lua = (REPO / "common" / "dt_utils.lua").read_text(encoding="utf-8")
     tpl = re.search(r'\["4"\] = "([^"]+)"', lua)[1]
     add = "".join(f",retouch,{p}" for p in extra_prios)
     return tpl.replace("retouch,0", "retouch,0" + add, 1)

@@ -13,6 +13,7 @@ Usage: uv run python auto_negadoctor/tests/smoke_debug_ui.py
 import atexit
 import copy
 import json
+import math
 import os
 import queue
 import shutil
@@ -863,6 +864,59 @@ def main():
             assert app.vignette_on == before, "vignette toggle not reversible"
         step("vignette_toggle", vignette_toggle)
 
+        # K: the scanner-banding fix (specs/12). A camera roll is never looked
+        # at, so K says so and changes nothing; a scanner roll (injected here)
+        # toggles the view, and the close hand-off writes banding_results.txt
+        # — which the real close must REMOVE again once no frame has a band.
+        def banding_toggle():
+            import banding as bd
+            assert app._banding_roll() is None, "a camera roll carries a banding summary"
+            assert app._dispatch_key(FakeKey("k")), "K is not bound"
+            assert app.banding_on and not app.banding_btn.isVisible()
+            img0 = app.images[app.current_idx]
+            ew, eh = img0["width"], img0["height"]
+            axis = "x" if ew >= eh else "y"
+            n, m = 2 * max(ew, eh), 2 * min(ew, eh)     # a scanner file 2x the export
+            j0 = int(0.67 * n)
+            gain = [0.97, 0.94, 0.93, 0.93, 0.93, 0.93, 0.94, 0.97]
+            band = {"axis": axis, "n": n, "w": n if axis == "x" else m,
+                    "h": m if axis == "x" else n, "pos": j0 + 3.5, "amp": 1.0,
+                    "fit_residual": 0.0, "j0": j0, "gain": gain,
+                    "ev": math.log2(min(gain)), "sign": 1, "fold": 0.33,
+                    "export_mirrored": False}
+            roll = {"bands": [{"fold": 0.33, "sign": 1, "support": len(app.images)}],
+                    "frames": len(app.images), "corrected": 1, "healed": [],
+                    "skipped": {}}
+            for d in app.images:
+                d["banding_roll"] = roll
+            img0["banding"] = [band]
+            try:
+                app._update_banding_btn()
+                assert app.banding_btn.isVisible(), "no banding button on a scanner roll"
+                assert "fixed" in app._banding_status(img0)[0], app._banding_status(img0)
+                app._toggle_banding()
+                assert not app.banding_on and app._neg_cache_key is None
+                assert "NOT CORRECTED" in app._banding_status(img0)[0]
+                app._toggle_banding()
+                assert app.banding_on
+                app._write_banding_results(app.images)
+                lines = (session / bd.RESULTS_FILENAME).read_text().splitlines()
+                heads = [l.split("|")[0] for l in lines if not l.startswith("FORM|")]
+                assert heads.count("BAND") == 1 and \
+                    heads.count("NOBAND") == len(app.images) - 1, heads
+                bl = next(l for l in lines if l.startswith("BAND|"))
+                assert bl.split("|")[1] == img0["stem"], bl
+                nf = int(dict(f.split("=", 1) for f in bl.split("|")[2:])["forms"])
+                assert sum(l.startswith(f"FORM|{img0['stem']}|") for l in lines) == nf
+            finally:
+                for d in app.images:
+                    d.pop("banding_roll", None)
+                    d.pop("banding", None)
+                app.banding_on = True
+                app._neg_cache_key = None
+                app._update_banding_btn()
+        step("banding_toggle", banding_toggle)
+
         # R: cycle fitted(session) -> GT(annotation) -> live(preset) review
         # source. Not a review session here, so R is a no-op; then inject a
         # 3-source review payload and verify the cycle + the button text.
@@ -1576,6 +1630,13 @@ def main():
             assert "apply=1" in txt, f"expected apply=1, got: {txt!r}"
             assert "delete_temp=0" in txt, f"expected delete_temp=0, got: {txt!r}"
         step("verify_close_choices", verify_close_choices)
+
+        # a camera roll: no banding hand-off (banding_toggle's file was removed)
+        def verify_no_banding_results():
+            import banding as bd
+            assert not (session / bd.RESULTS_FILENAME).exists(), \
+                "a stale banding_results.txt survived the close of a camera roll"
+        step("verify_no_banding_results", verify_no_banding_results)
 
         QtCore.QTimer.singleShot(0, bw_phase)
 

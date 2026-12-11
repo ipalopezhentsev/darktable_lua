@@ -283,6 +283,194 @@ function M.renumber_masks_history(xmp_content, new_num_of, removed)
   return xmp_content:sub(1, s - 1) .. section .. xmp_content:sub(e + 1), moved, dropped
 end
 
+--[[
+Add masks_history rows (each a complete `     <rdf:li .../>` string). They go
+after the section's last row — each as "\n" .. row, before the whitespace that
+closes the list — so drop_masks_rows of exactly those rows gives the section back
+BYTE FOR BYTE (an export fingerprint of the rest stays the same). darktable's
+empty `<rdf:Seq/>` is expanded; a missing section is created before
+<darktable:history>. Returns the new content, or nil plus why.
+]]
+function M.insert_masks_rows(xmp_content, rows)
+  if #rows == 0 then return xmp_content end
+  local block = "\n" .. table.concat(rows, "\n")
+  local sec = xmp_content:find("<darktable:masks_history>", 1, true)
+  if not sec then
+    local hist = xmp_content:find("<darktable:history>", 1, true)
+    if not hist then return nil, "no <darktable:history> in the XMP" end
+    return xmp_content:sub(1, hist - 1) .. "<darktable:masks_history>\n    <rdf:Seq>"
+      .. block .. "\n    </rdf:Seq>\n   </darktable:masks_history>\n   "
+      .. xmp_content:sub(hist)
+  end
+  local sec_end = xmp_content:find("</darktable:masks_history>", sec, true)
+  if not sec_end then return nil, "unterminated masks_history" end
+  local es, ee = xmp_content:find("<rdf:Seq/>", sec, true)
+  if es and es < sec_end then
+    return xmp_content:sub(1, es - 1) .. "<rdf:Seq>" .. block .. "\n    </rdf:Seq>"
+      .. xmp_content:sub(ee + 1)
+  end
+  local oe = select(2, xmp_content:find("<rdf:Seq>", sec, true))
+  local close = xmp_content:find("</rdf:Seq>", sec, true)
+  if not oe or not close or close > sec_end then
+    return nil, "masks_history has no rdf:Seq"
+  end
+  local pos = close                  -- back over the whitespace before </rdf:Seq>
+  while pos > oe + 1 and xmp_content:sub(pos - 1, pos - 1):match("%s") do
+    pos = pos - 1
+  end
+  return xmp_content:sub(1, pos - 1) .. block .. xmp_content:sub(pos)
+end
+
+-- Remove the masks_history rows `pred(row_text)` picks (each with the whitespace
+-- before it — the inverse of insert_masks_rows); an emptied list becomes
+-- darktable's <rdf:Seq/>. Returns the new content and the rows removed.
+function M.drop_masks_rows(xmp_content, pred)
+  local s, e = xmp_content:find("<darktable:masks_history>.-</darktable:masks_history>")
+  if not s then return xmp_content, 0 end
+  local dropped = 0
+  local section = xmp_content:sub(s, e):gsub("(%s*)(<rdf:li.-/>)", function(ws, li)
+    if pred(li) then
+      dropped = dropped + 1
+      return ""
+    end
+    return nil
+  end)
+  if dropped == 0 then return xmp_content, 0 end
+  if not section:find("<rdf:li", 1, true) then
+    section = section:gsub("<rdf:Seq>%s*</rdf:Seq>", "<rdf:Seq/>")
+  end
+  return xmp_content:sub(1, s - 1) .. section .. xmp_content:sub(e + 1), dropped
+end
+
+-- ===================================================================
+-- Module instances: multi_priority + darktable's pipe-order list
+-- (shared by auto_retouch's retouch instances and auto_negadoctor's banding
+-- exposure instance; moved here from auto_retouch.lua 2026-12-11)
+-- ===================================================================
+
+-- Highest multi_priority among an operation's history entries, -1 when the
+-- operation has none (so a caller can start at 0). XMP entries span several
+-- lines; Lua's '.' matches newlines, so '<rdf:li%s.-/>' spans one entry.
+function M.find_max_multi_priority(xmp_content, operation)
+  local max_priority = -1
+  for entry in xmp_content:gmatch('<rdf:li%s.-/>') do
+    if entry:match('darktable:operation="([^"]+)"') == operation then
+      local priority = tonumber(entry:match('darktable:multi_priority="(%d+)"')) or 0
+      if priority > max_priority then
+        max_priority = priority
+      end
+    end
+  end
+  return max_priority
+end
+
+-- Canonical built-in module pipe order, keyed by darktable:iop_order_version.
+-- Images using a built-in order store only the version number (no explicit
+-- iop_order_list), but a second module instance cannot be placed without an
+-- explicit list. These templates were captured verbatim from darktable-written
+-- sidecars; each lists every module once at priority 0. The duplicate is added
+-- by add_instance_to_iop_order. If darktable ever writes a new version number,
+-- add its template here (capture by manually duplicating a module in darkroom).
+M.IOP_ORDER_TEMPLATES = {
+  ["4"] = "rawprepare,0,invert,0,temperature,0,rasterfile,0,highlights,0,cacorrect,0,hotpixels,0,rawdenoise,0,demosaic,0,denoiseprofile,0,bilateral,0,rotatepixels,0,scalepixels,0,lens,0,cacorrectrgb,0,hazeremoval,0,ashift,0,flip,0,enlargecanvas,0,overlay,0,clipping,0,liquify,0,spots,0,retouch,0,exposure,0,mask_manager,0,tonemap,0,toneequal,0,crop,0,graduatednd,0,profile_gamma,0,equalizer,0,colorin,0,channelmixerrgb,0,diffuse,0,censorize,0,negadoctor,0,blurs,0,primaries,0,nlmeans,0,colorchecker,0,defringe,0,atrous,0,lowpass,0,highpass,0,sharpen,0,colortransfer,0,colormapping,0,channelmixer,0,basicadj,0,colorbalance,0,colorequal,0,colorbalancergb,0,rgbcurve,0,rgblevels,0,basecurve,0,filmic,0,sigmoid,0,agx,0,filmicrgb,0,lut3d,0,colisa,0,tonecurve,0,levels,0,shadhi,0,zonesystem,0,globaltonemap,0,relight,0,bilat,0,colorcorrection,0,colorcontrast,0,velvia,0,vibrance,0,colorzones,0,bloom,0,colorize,0,lowlight,0,monochrome,0,grain,0,soften,0,splittoning,0,vignette,0,colorreconstruct,0,finalscale,0,colorout,0,clahe,0,overexposed,0,rawoverexposed,0,dither,0,borders,0,watermark,0,gamma,0",
+}
+
+local function iop_tokens(list)
+  local tokens = {}
+  for tok in (list .. ","):gmatch("([^,]*),") do
+    tokens[#tokens + 1] = tok
+  end
+  return tokens
+end
+
+local function set_iop_list(xmp_content, tokens, inject)
+  local safe_list = table.concat(tokens, ","):gsub("%%", "%%%%")  -- gsub repl metachars
+  if inject then
+    -- No attribute existed: add one right after iop_order_version, matching the
+    -- 3-space indentation darktable uses for sibling attributes. %1 keeps the
+    -- captured version number.
+    local repl = 'darktable:iop_order_version="%1"\n'
+      .. '   darktable:iop_order_list="' .. safe_list .. '"'
+    return (xmp_content:gsub('darktable:iop_order_version="(%d+)"', repl, 1))
+  end
+  return (xmp_content:gsub('darktable:iop_order_list="[^"]*"',
+                           'darktable:iop_order_list="' .. safe_list .. '"', 1))
+end
+
+--[[
+Register a new module instance in darktable's pipe-order list
+  darktable:iop_order_list="op,priority,op,priority,..."
+A new instance (multi_priority > 0) MUST appear there or darktable silently
+drops its history entry and the instance never shows up. The base instance
+(priority already present, typically 0) needs no change. When the image uses a
+built-in order (no iop_order_list), the full list is synthesized from
+IOP_ORDER_TEMPLATES so the new instance can be placed — right after the
+operation's last instance (adjacent in pipe order).
+Returns the (possibly unchanged) content, whether it changed, and a note for the
+caller's log (nil when there is nothing to say; an error when `modified` is
+false for a priority that needed adding).
+]]
+function M.add_instance_to_iop_order(xmp_content, operation, multi_priority)
+  local list = xmp_content:match('darktable:iop_order_list="([^"]*)"')
+  local need_inject = false
+  if not list then
+    local version = xmp_content:match('darktable:iop_order_version="(%d+)"')
+    local template = version and M.IOP_ORDER_TEMPLATES[version]
+    if not template then
+      return xmp_content, false, string.format(
+        "No iop_order_list and no template for iop_order_version=%s; cannot add "
+        .. "instance (capture this version's order from a manual duplicate and add "
+        .. "it to IOP_ORDER_TEMPLATES)", tostring(version))
+    end
+    list = template
+    need_inject = true
+  end
+
+  local tokens = iop_tokens(list)
+  -- the last entry for this operation; note if our exact pair already exists
+  local last_idx, already = nil, false
+  for i = 1, #tokens - 1, 2 do
+    if tokens[i] == operation then
+      last_idx = i
+      if tonumber(tokens[i + 1]) == multi_priority then already = true end
+    end
+  end
+  if already then
+    return xmp_content, false, nil       -- e.g. base priority 0 already listed
+  end
+  if not last_idx then
+    return xmp_content, false, string.format(
+      "Operation %s absent from iop_order_list; not inserting", operation)
+  end
+  -- last_idx is the name token; +2/+3 land just past its pair
+  table.insert(tokens, last_idx + 2, operation)
+  table.insert(tokens, last_idx + 3, tostring(multi_priority))
+  return set_iop_list(xmp_content, tokens, need_inject), true, string.format(
+    "%s %s,%d in iop_order_list",
+    need_inject and "Created list with" or "Inserted", operation, multi_priority)
+end
+
+-- Drop the pair `operation,multi_priority` from an explicit iop_order_list (an
+-- instance whose history entries were all removed). Priority 0 — the base
+-- instance, in every built-in order — always stays. Returns the content and
+-- whether it changed.
+function M.remove_instance_from_iop_order(xmp_content, operation, multi_priority)
+  if multi_priority == 0 then return xmp_content, false end
+  local list = xmp_content:match('darktable:iop_order_list="([^"]*)"')
+  if not list then return xmp_content, false end
+  local tokens, kept, changed = iop_tokens(list), {}, false
+  for i = 1, #tokens - 1, 2 do
+    if tokens[i] == operation and tonumber(tokens[i + 1]) == multi_priority then
+      changed = true
+    else
+      kept[#kept + 1] = tokens[i]
+      kept[#kept + 1] = tokens[i + 1]
+    end
+  end
+  if not changed then return xmp_content, false end
+  return set_iop_list(xmp_content, kept, false), true
+end
+
 -- ===================================================================
 -- Export reuse: pipeline fingerprints + a source->export-dir index
 -- ===================================================================

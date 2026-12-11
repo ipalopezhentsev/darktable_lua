@@ -1158,15 +1158,18 @@ class NegadoctorDebugUI(DebugUIBase):
         pipeline loader (full TIFF precision) WITH the roll's vignette
         correction applied (unless the user toggled it OFF with N), so patch RGB
         sampling and live re-renders stay consistent with the pipeline analysis.
-        The cache key includes the vignette toggle + the review source so a
-        toggle reloads."""
+        A scanner roll's banding fix likewise (unless toggled OFF with K). The
+        cache key includes both toggles + the review source so a toggle
+        reloads."""
         # A worker thread (close-time apply/report) installs its OWN loader so it
         # never touches the single-slot cache the GUI thread owns.
         loader = getattr(self._neg_tls, "loader", None)
         if loader is not None:
             return loader(img_dict)
         vig = img_dict.get("vignette") if getattr(self, "vignette_on", True) else None
+        bands = img_dict.get("banding") if getattr(self, "banding_on", True) else None
         key = (img_dict["stem"], bool(getattr(self, "vignette_on", True)),
+               bool(getattr(self, "banding_on", True)),
                getattr(self, "review_source", None))
         if getattr(self, "_neg_cache_key", None) == key:
             return self._neg_cache
@@ -1175,7 +1178,7 @@ class NegadoctorDebugUI(DebugUIBase):
         if path and Path(path).exists():
             import auto_negadoctor
             try:
-                lin = auto_negadoctor.load_frame(path, vig)[1]
+                lin = auto_negadoctor.load_frame(path, vig, bands)[1]
             except Exception:
                 lin = None
         self._neg_cache_key = key
@@ -1186,17 +1189,19 @@ class NegadoctorDebugUI(DebugUIBase):
     _neg_tls = threading.local()
 
     @contextlib.contextmanager
-    def _private_neg_loader(self, vignette=None):
+    def _private_neg_loader(self, vignette=None, banding=None):
         """Within this block, _neg_lin on the CURRENT thread loads negatives
         independently (one-frame memo per thread) instead of using the GUI
         thread's cache — so close-time work can run on worker threads, in
-        parallel, without racing the GUI. `vignette`: None = the view's choice
-        (the N toggle); True = always corrected — the apply-back and the record
-        of what a frame shows use that, as darktable applies the correction
-        whatever the view shows."""
+        parallel, without racing the GUI. `vignette` / `banding`: None = the
+        view's choice (the N / K toggle); True = always corrected — the
+        apply-back and the record of what a frame shows use that, as darktable
+        applies both corrections whatever the view shows."""
         import auto_negadoctor
         vig_on = (bool(getattr(self, "vignette_on", True)) if vignette is None
                   else bool(vignette))
+        band_on = (bool(getattr(self, "banding_on", True)) if banding is None
+                   else bool(banding))
         memo = {}
 
         def load(img_dict):
@@ -1208,7 +1213,8 @@ class NegadoctorDebugUI(DebugUIBase):
                 if path and Path(path).exists():
                     try:
                         lin = auto_negadoctor.load_frame(
-                            path, img_dict.get("vignette") if vig_on else None)[1]
+                            path, img_dict.get("vignette") if vig_on else None,
+                            img_dict.get("banding") if band_on else None)[1]
                     except Exception:
                         lin = None
                 memo[stem] = lin
@@ -1223,9 +1229,10 @@ class NegadoctorDebugUI(DebugUIBase):
 
     def close_work_context(self):
         """Base hook: the close worker thread must not use the GUI's cache. The
-        vignette correction is ON there: what is applied to darktable (which
-        applies the correction) must not depend on the N view toggle."""
-        return self._private_neg_loader(vignette=True)
+        vignette correction + the banding fix are ON there: what is applied to
+        darktable (which applies both) must not depend on the N / K view
+        toggles."""
+        return self._private_neg_loader(vignette=True, banding=True)
 
     def _invert_pil(self, lin, params):
         """sRGB PIL inversion of a linear negative for the given params
@@ -1258,7 +1265,8 @@ class NegadoctorDebugUI(DebugUIBase):
         params = img_dict.get("params")
         if not path or not Path(path).exists() or not params:
             raise FileNotFoundError("no source negative")
-        lin = auto_negadoctor.load_frame(path, img_dict.get("vignette"))[1]
+        lin = auto_negadoctor.load_frame(path, img_dict.get("vignette"),
+                                         img_dict.get("banding"))[1]
         h, w = lin.shape[:2]
         longest = max(h, w)
         if longest > self._THUMB_RENDER_MAX:
@@ -1505,7 +1513,7 @@ class NegadoctorDebugUI(DebugUIBase):
         todo = [img for img in self.images if img.get("params")]
 
         def one(img):
-            with self._private_neg_loader(vignette=True):
+            with self._private_neg_loader(vignette=True, banding=True):
                 return self._corrected_params(img) or img["params"]
 
         finals = {}
@@ -1544,6 +1552,45 @@ class NegadoctorDebugUI(DebugUIBase):
         path.write_text("\n".join(lines) + ("\n" if lines else ""),
                         encoding="utf-8")
         print(f"Applied results written to: {path} ({len(lines)} frame(s))")
+        self._write_banding_results(todo)
+
+    def _shown_flip_code(self, img_dict):
+        """The flip code (0..7) darktable will show this frame with after the
+        apply — the frame darktable draws our banding mask in (exposure runs
+        after its flip) — or None when not known."""
+        st = self._orient_states().get(img_dict["stem"]) or {}
+        flip, _turn = self._apply_flip(img_dict)
+        if flip is None or flip[0] == st.get("now"):
+            return st.get("now_code")
+        return flip[0]
+
+    def _write_banding_results(self, images):
+        """banding_results.txt (specs/12) for the Lua apply: per frame of a
+        scanner roll, our exposure instance + its drawn mask (banding.design, in
+        the frame darktable will show: _shown_flip_code), or NOBAND (the Lua
+        side then removes an earlier fix of ours). Written only when the roll was
+        looked at (a scanner roll); otherwise a stale file is removed, so darktable
+        is never given another session's fix."""
+        import banding
+        path = Path(self.handoff_dir()) / banding.RESULTS_FILENAME
+        if not any(img.get("banding_roll") is not None for img in images):
+            path.unlink(missing_ok=True)
+            return
+        lines, fixed = [], 0
+        for img in images:
+            des = None
+            if img.get("banding"):
+                try:
+                    des = banding.design(img["banding"],
+                                         flip_code=self._shown_flip_code(img))
+                except Exception as e:   # pragma: no cover - defensive
+                    print(f"  {img['stem']}: banding design failed ({e}); no fix")
+                    des = None
+            fixed += des is not None
+            lines += banding.results_lines(img["stem"], des)
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        print(f"Banding results written to: {path} ({fixed} of {len(images)} "
+              "frame(s) fixed)")
 
     def _on_close(self):
         # Flush the active preset into the session one last time before the base
@@ -1716,6 +1763,7 @@ class NegadoctorDebugUI(DebugUIBase):
         self._neg_cache_key = None
         self._neg_cache = None
         self.vignette_on = True        # N: apply the roll vignette correction
+        self.banding_on = True         # K: apply the scanner-banding fix (specs/12)
         # Calibration review: frames carry review={fitted, gt?, live} payloads + a
         # review_kind. R cycles them into img_dict (reusing every render path),
         # FITTED -> GT -> live -> FITTED. PERSISTS across frames. "live" is the
@@ -1940,6 +1988,9 @@ class NegadoctorDebugUI(DebugUIBase):
         "  V           inverted preview / raw negative\n"
         "  X           corrected render / algorithm default\n"
         "  N           vignette correction on / off\n"
+        "  K           scanner banding fix on / off in the view (film-scanner\n"
+        "              rolls: a stripe at the same place of every frame;\n"
+        "              darktable gets the fix on apply either way)\n"
         "  R           review source: fitted / GT / live (review sessions)\n"
         "  M           cycle analysis-crop view (tint / hide rejected)\n"
         "  T           histogram on / off\n"
@@ -1974,6 +2025,9 @@ class NegadoctorDebugUI(DebugUIBase):
         self._mv_vignette = Var(self.vignette_on)
         self.menu_check(view, "Vignette correction", self._mv_vignette,
                         self._toggle_vignette, "N")
+        self._mv_banding = Var(self.banding_on)
+        self.menu_check(view, "Scanner banding fix (film-scanner rolls)",
+                        self._mv_banding, self._toggle_banding, "K")
         view.addSeparator()
         # Three-state views are RADIO submenus — the bullet shows the current
         # state. The keys (M cycles the crop view, R cycles the review source)
@@ -2106,6 +2160,12 @@ class NegadoctorDebugUI(DebugUIBase):
         self.vignette_btn = btn("Vignette ✓", self._toggle_vignette,
                                 tip="Apply or remove the roll vignette correction "
                                     "in the preview, before/after (N)")
+        self.banding_btn = btn("Banding fix ✓", self._toggle_banding,
+                               tip="A film scanner's fixed stripes (same place in "
+                                   "every frame): show the frame with or without "
+                                   "their correction, before/after (K). darktable "
+                                   "gets the fix on apply either way.")
+        self._update_banding_btn()
         self.review_btn = btn("Source —", self._toggle_review_source,
                               tip="Cycle the calibration-review source: fitted / "
                                   "GT / live (R; review sessions only)")
@@ -2737,7 +2797,7 @@ class NegadoctorDebugUI(DebugUIBase):
             return {}
 
         def one(img):
-            with self._private_neg_loader(vignette=True):
+            with self._private_neg_loader(vignette=True, banding=True):
                 return self._corrected_params(img) or copy.deepcopy(img["params"])
 
         def work():
@@ -2792,12 +2852,12 @@ class NegadoctorDebugUI(DebugUIBase):
             if img_dict["stem"] in self._repredict_failed:
                 return None
             return cache[img_dict["stem"]]
-        if (getattr(self, "vignette_on", True)
+        if (getattr(self, "vignette_on", True) and getattr(self, "banding_on", True)
                 and getattr(self._neg_tls, "loader", None) is None
                 and threading.current_thread() is threading.main_thread()):
             p = self._corrected_params(img_dict)
         else:
-            with self._private_neg_loader(vignette=True):
+            with self._private_neg_loader(vignette=True, banding=True):
                 p = self._corrected_params(img_dict)
         if img_dict["stem"] in self._repredict_failed:
             return None      # not the approved picture: its model can't be loaded
@@ -3983,6 +4043,8 @@ class NegadoctorDebugUI(DebugUIBase):
         self.bind_key("<D>", lambda e: self._toggle_snapshot_compare())
         self.bind_key("<n>", lambda e: self._toggle_vignette())
         self.bind_key("<N>", lambda e: self._toggle_vignette())
+        self.bind_key("<k>", lambda e: self._toggle_banding())
+        self.bind_key("<K>", lambda e: self._toggle_banding())
         self.bind_key("<r>", lambda e: self._toggle_review_source())
         self.bind_key("<R>", lambda e: self._toggle_review_source())
         self.bind_key("<m>", lambda e: self._cycle_mask_view())
@@ -4103,6 +4165,23 @@ class NegadoctorDebugUI(DebugUIBase):
         v = img_dict.get("vignette")
         d.append(f"vignette: s={v['strength']:.2f} r={v['radius']:.2f} "
                  f"st={v['steepness']:.2f}" if v else "vignette: none")
+        br = img_dict.get("banding_roll")
+        if br is not None:
+            # a film scanner's fixed stripes (specs/12): where the roll has them,
+            # and this frame's measurement
+            if not br.get("bands"):
+                d.append("scanner banding: none found on this roll")
+            else:
+                d.append("scanner banding: " + ", ".join(
+                    f"stripe at {b['fold']:.1%} of the long side (either end), in "
+                    f"{b['support']}/{br.get('frames', '?')} frames"
+                    for b in br["bands"])
+                    + f"; fixed on {br.get('corrected', 0)} frame(s)")
+            for b in img_dict.get("banding") or []:
+                d.append(f"  this frame: centre {b['pos'] / b['n']:.2%} of the "
+                         f"scan's {'width' if b['axis'] == 'x' else 'height'}, "
+                         f"{abs(2.0 ** -float(b['ev']) - 1.0):.1%} at its peak "
+                         f"(strength {b['amp']:.2f}× the roll's)")
         t = img_dict.get("processing_time_s")
         if t is not None:
             d.append(f"processed in {t:.2f}s")
@@ -5207,10 +5286,72 @@ class NegadoctorDebugUI(DebugUIBase):
         if not hasattr(self, "vignette_btn"):
             return
         on = self.vignette_on
-        widget_config(self.vignette_btn, 
+        widget_config(self.vignette_btn,
             text="Vignette ✓" if on else "Vignette ✗",
             fg="white" if on else "#ffb060")
         self._set_menu_var("_mv_vignette", on)
+
+    def _banding_roll(self):
+        """The scanner-banding summary of the roll shown (a scanner roll's
+        session carries it — `banding_roll`), or None (a camera roll, or a
+        session from before 2026-12-11)."""
+        for img in getattr(self, "images", None) or []:
+            if img.get("banding_roll") is not None:
+                return img["banding_roll"]
+        return None
+
+    def _toggle_banding(self):
+        """K: show the frames with / without the scanner-banding fix (before/
+        after). Reloads the negative (the fix is baked into the linear buffer).
+        Only the view: the apply always writes the fix to darktable."""
+        roll = self._banding_roll()
+        if not roll or not roll.get("bands"):
+            self._update_banding_btn()       # snap the menu checkmark back
+            self._set_info_text("No scanner banding on this roll"
+                                + (" (a camera scan: not looked for)."
+                                   if roll is None else "."))
+            return
+        self.banding_on = not self.banding_on
+        self._neg_cache_key = None
+        self._update_banding_btn()
+        self._set_info_text("Scanner banding fix "
+                            f"{'ON' if self.banding_on else 'OFF'} in the view "
+                            "(darktable gets it on apply either way).")
+        self._schedule_live_render(delay_ms=10)
+        self._update_canvas_status()
+
+    def _update_banding_btn(self):
+        if not hasattr(self, "banding_btn"):
+            return
+        roll = self._banding_roll()
+        has = bool(roll and roll.get("bands"))
+        on = self.banding_on and has
+        self.banding_btn.setVisible(has)
+        widget_config(self.banding_btn,
+                      text="Banding fix ✓" if on else "Banding fix ✗",
+                      fg="white" if on else "#ffb060")
+        self._set_menu_var("_mv_banding", on)
+
+    def _banding_status(self, img_dict):
+        """(text, colour) for the status strip on a scanner roll with bands,
+        else None."""
+        roll = img_dict.get("banding_roll")
+        if not roll or not roll.get("bands"):
+            return None
+        bands = img_dict.get("banding") or []
+        if not bands:
+            why = ("the scanner healed on this frame"
+                   if img_dict["stem"] in (roll.get("healed") or [])
+                   else (roll.get("skipped") or {}).get(img_dict["stem"])
+                   or "not found on this frame")
+            return (f"scanner banding: no fix here ({why})", "#aaaaaa")
+        strength = max(abs(2.0 ** -float(b["ev"]) - 1.0) for b in bands)
+        if not self.banding_on:
+            return (f"SCANNER BANDING NOT CORRECTED in the view (K) — "
+                    f"darktable gets the fix on apply", "#ffb060")
+        return (f"scanner banding fixed ({len(bands)} stripe"
+                f"{'s' if len(bands) > 1 else ''}, up to {strength:.1%}; K: before)",
+                "#88ccaa")
 
     def _frame_review_sources(self, img):
         """The review sources available for THIS frame, in cycle order. GT is
@@ -5726,6 +5867,7 @@ class NegadoctorDebugUI(DebugUIBase):
         if not hasattr(self, "canvas_status"):
             return
         self._update_film_base_btn()
+        self._update_banding_btn()
         img_dict = self.images[self.current_idx]
         ann = self.annotations[img_dict["stem"]]
         fb = img_dict.get("film_base") or {}
@@ -5791,6 +5933,10 @@ class NegadoctorDebugUI(DebugUIBase):
                               f"{conf:.0%}){no_info}", "#88ccaa"))
         elif turn:
             parts.append((f"{ori.describe(turn)} (darktable's orientation)", "#88aacc"))
+
+        band = self._banding_status(img_dict)
+        if band is not None:
+            parts.append(band)
 
         if self.mask_view == 1:
             parts.append(("ANALYSIS CROP: red = rejected (drag to correct)",

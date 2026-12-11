@@ -70,6 +70,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # folder, so `import auto_negadoctor` keeps finding this module
 sys.path.insert(1, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import nega_model as nm
+import banding as _banding
 from common import orientation as ori
 import tuning as _tuning
 
@@ -130,11 +131,13 @@ def _proc_workers(n):
 
 def _get_loaded(fr):
     """(enc_f, lin) for a frame — loaded once and reused across stages (all of
-    which call load_frame with the same vignette), unless NEGA_FRAME_CACHE=0."""
+    which call load_frame with the same vignette + scanner-banding fix: the fix
+    is known only after stage A, which then corrects the cached buffer itself —
+    scanner_banding), unless NEGA_FRAME_CACHE=0."""
     cached = fr.get("_loaded")
     if cached is not None:
         return cached
-    loaded = load_frame(fr["path"], fr.get("vignette"))
+    loaded = load_frame(fr["path"], fr.get("vignette"), fr.get("banding"))
     if _FRAME_CACHE:
         fr["_loaded"] = loaded
     return loaded
@@ -1250,13 +1253,18 @@ def lin_rec2020_from_export(rgb, icc):
         return rgb.astype(np.float32)
 
 
-def load_frame(path, vignette=None):
+def load_frame(path, vignette=None, banding=None):
     """Load an export -> (enc_f float32 RGB [0,1], lin float32 linear Rec2020).
 
     vignette: roll-wide correction params; when given, lin is multiplied by
     the darktable manual-vignette correction field (corners brightened) so
     ALL downstream analysis sees vignette-corrected data. enc_f (clipping
     detection on stored values) stays uncorrected.
+
+    banding: the frame's scanner bands (a session's / frame's "banding" list,
+    banding.analyse_roll + "export_mirrored"); when given, lin is multiplied
+    by their correction too — what darktable's exposure instance of ours does
+    before negadoctor (banding.apply_lin).
 
     enc_f holds the stored-encoding values (for clipping detection):
       - .tif/.tiff: the Lua export. We color-manage it to linear Rec2020 D65
@@ -1270,6 +1278,8 @@ def load_frame(path, vignette=None):
         if vignette and vignette.get("strength", 0.0) > 0.0:
             field = _vignette_field_cached(lin.shape[0], lin.shape[1], vignette)
             lin = lin * field[:, :, None]
+        if banding:
+            lin = _banding.apply_lin(lin, banding)
         return enc_f, lin
 
     ext = Path(path).suffix.lower()
@@ -1330,6 +1340,10 @@ def process_roll_prefix(image_paths, exif_by_stem, progress=None,
     if bw_mode not in BW_MODES:
         bw_mode = "auto"
     bw_active = (bw_mode == "on")
+    # a camera scan (some frame's EXIF has a shutter time) vs anything else (a
+    # film scanner): decides the vignette fallback and whether scanner banding
+    # is looked for
+    camera = camera_scan(image_paths, exif_by_stem)
 
     # ---- Stage 0: roll-wide vignette estimation (uncorrected frames) ----
     # ticks per decoded frame (weighted) so the bar doesn't sit then jump
@@ -1345,8 +1359,7 @@ def process_roll_prefix(image_paths, exif_by_stem, progress=None,
         # No usable fit: a camera scan falls back to the rig's default
         # correction rather than leaving the corners uncorrected (over-bright in
         # the inversion); anything else (a film scanner) gets none.
-        vig, vig_info, line = vignette_fallback(
-            vig_info, camera_scan(image_paths, exif_by_stem))
+        vig, vig_info, line = vignette_fallback(vig_info, camera)
         print(line)
 
     # the preset's film_base stage names the NN model (specs/10) that picks the
@@ -1396,6 +1409,10 @@ def process_roll_prefix(image_paths, exif_by_stem, progress=None,
                 # typically the unexposed rebate / the divider strip between two
                 # frames, OUTSIDE the content crop (stage B1)
                 fr["_fbn"] = _fbn.frame_pixels(lin, factor)
+            if not camera:
+                # a film scanner's fixed stripes: this export's candidates
+                # (the roll decides after stage A — scanner_banding)
+                fr["_band_profile"] = _banding.frame_profile(lin)
             # picker percentiles need the frame's Dmin (content masking) and
             # are computed in stage B1 once the global base is known
         except Exception as e:
@@ -1405,6 +1422,12 @@ def process_roll_prefix(image_paths, exif_by_stem, progress=None,
 
     frames = _map_frames(stage_a, paths, workers,
                          on_done=lambda: prog.tick(_PROG_W_A))
+    # Scanner banding (specs/12): found on the exports, measured on the scanner
+    # files, and corrected from here on (the crop and the inversion see the
+    # negative darktable will invert: our exposure instance runs before
+    # negadoctor). The film base above used the uncorrected pixels — the
+    # stripes are ~0.5% of a frame.
+    band_roll = scanner_banding(frames) if not camera else None
 
     # ---- Global film base ----
     good = [f for f in frames if not f["error"]]
@@ -1456,7 +1479,100 @@ def process_roll_prefix(image_paths, exif_by_stem, progress=None,
     return {"vig": vig, "vig_info": vig_info, "frames": frames,
             "winner_stem": winner_stem, "winner_rgb": winner_rgb,
             "winner_factor": winner_factor, "winner_rect": winner_rect,
-            "bw": bw_active, "base_nn": base_nn, "film_type": film_type}
+            "bw": bw_active, "base_nn": base_nn, "film_type": film_type,
+            "banding": band_roll}
+
+
+# The scanner files' part of the banding analysis (reading every frame's source
+# again, ~3 s a roll) depends only on the exports' candidates and the files, so
+# a re-analysis of the same roll (a preset / film-base switch in the debug UI)
+# reuses it. Keyed by every candidate + each source's path, size and mtime.
+_BANDING_CACHE = {}
+_BANDING_CACHE_LOCK = threading.Lock()
+_BANDING_CACHE_MAX = 4
+
+
+def _file_sig(path):
+    try:
+        st = os.stat(path)
+        return (str(path), st.st_size, st.st_mtime_ns)
+    except OSError:
+        return (str(path), None, None)
+
+
+def scanner_banding(frames, workers=None):
+    """A film scanner's fixed stripes on this roll (banding.py, specs/12):
+    takes each frame's `_band_profile` (stage A), lets the roll decide where the
+    bands are, measures each frame's band on its scanner file (source_paths.txt
+    next to the exports) and, for the frames that need a correction, sets
+    fr["banding"] (the band dicts + "export_mirrored": whether the export runs
+    the band's normal the other way — its base orientation, orientation_state.txt,
+    else where the export shows it) and corrects the cached decode. Returns the
+    roll's summary {"bands", "frames", "corrected", "healed", "skipped"} (bands
+    [] = none found), or None when no frame could be profiled."""
+    good = [f for f in frames if not f["error"]]
+    profiles = {f["stem"]: f.get("_band_profile") for f in good}
+    for f in frames:
+        f.pop("_band_profile", None)
+    if not any(profiles.values()):
+        return None
+    dirs = sorted({str(Path(f["path"]).parent) for f in good})
+    stem_to_src = {}
+    for d in dirs:
+        stem_to_src.update(parse_source_paths(os.path.join(d, "source_paths.txt")))
+    sources, missing = {}, {}
+    for s in profiles:
+        p = stem_to_src.get(s)
+        if p and os.path.isfile(p):
+            sources[s] = p
+        else:
+            missing[s] = (f"scanner file not found: {p}" if p
+                          else "no scanner file (source_paths.txt)")
+    key = repr((sorted((s, None if p is None else
+                        [(round(u, 6), round(a, 6)) for u, a in p["peaks"]])
+                       for s, p in profiles.items()),
+                sorted((s, _file_sig(p)) for s, p in sources.items())))
+    with _BANDING_CACHE_LOCK:
+        hit = _BANDING_CACHE.get(key)
+    if hit is None:
+        per, info = _banding.analyse_roll(
+            profiles, sources, workers=workers or _proc_workers(len(sources) or 1))
+        with _BANDING_CACHE_LOCK:
+            while len(_BANDING_CACHE) >= _BANDING_CACHE_MAX:
+                _BANDING_CACHE.pop(next(iter(_BANDING_CACHE)))
+            _BANDING_CACHE[key] = (per, info)
+    else:
+        per, info = hit
+        print(f"Scanner banding: {len(info['bands'])} band(s), corrected on "
+              f"{info['corrected']} frame(s) (scanner files unchanged since the "
+              "last analysis)")
+    per = json.loads(json.dumps(per))           # private copies (export_mirrored)
+    state_file = ori.find_state_file(*dirs)    # None: no orientation recorded
+    states = ori.load_states(state_file, stem_to_src) if state_file else {}
+    for f in good:
+        bands = per.get(f["stem"])
+        if not bands:
+            continue
+        base_code = (states.get(f["stem"]) or {}).get("base_code")
+        peaks = (profiles.get(f["stem"]) or {}).get("peaks") or []
+        for b in bands:
+            near = [u for u, _a in peaks
+                    if abs(_banding._fold(u) - b["fold"]) <= _banding.CONSENSUS_TOL_FRAC]
+            b["export_mirrored"] = _banding.export_mirrored(
+                b, export_u=near[0] if near else None, base_code=base_code)
+        f["banding"] = bands
+        if f.get("_loaded") is not None:
+            enc, lin = f["_loaded"]
+            f["_loaded"] = (enc, _banding.apply_lin(lin, bands))
+    healed = sorted({s for b in info["bands"] for s, m in b["frames"].items()
+                     if m["need"] < _banding.MIN_GAIN})
+    skipped = dict(info["skipped"])
+    if info["bands"]:
+        skipped.update({s: why for s, why in missing.items() if s in skipped})
+    return {"bands": [{k: v for k, v in b.items() if k != "frames"}
+                      for b in info["bands"]],
+            "frames": info["frames"], "corrected": info["corrected"],
+            "healed": healed, "skipped": skipped}
 
 
 def _nn_film_base(cfg, frames, bw, cells=None):
@@ -1759,6 +1875,9 @@ def process_roll(image_paths, exif_by_stem, progress=None,
     }
     if prep.get("base_nn"):
         roll["base_nn"] = prep["base_nn"]
+    if prep.get("banding") is not None:
+        # a scanner roll's banding summary (the frames carry their own bands)
+        roll["banding"] = prep["banding"]
     if override is not None:
         roll["base_override"] = {"source_stem": override.get("source_stem"),
                                  "winner_rgb": list(winner_rgb),
@@ -1961,6 +2080,14 @@ def frame_session_dict(fr, roll, wall_time_s=None):
     # to the export — {quarters, turn, p, conf, flag, model_ref} or {error}
     if fr.get("orientation_nn") is not None:
         data["orientation_nn"] = fr["orientation_nn"]
+    # Scanner banding (specs/12): the roll was looked at (a scanner roll) —
+    # its summary — and this frame's bands, when it gets a correction (the
+    # debug UI's preview applies them; on apply they become our exposure
+    # instance + drawn mask in darktable)
+    if roll and roll.get("banding") is not None:
+        data["banding_roll"] = roll["banding"]
+    if fr.get("banding"):
+        data["banding"] = fr["banding"]
     # calibration review payloads (live vs fitted), if the caller attached
     # them — the debug UI's R toggle swaps between them.
     if fr.get("review") is not None:
@@ -2078,7 +2205,8 @@ def neutralize_bw_frames(images):
 
     def one(im):
         try:
-            lin = load_frame(im["negative_path"], im.get("vignette"))[1]
+            lin = load_frame(im["negative_path"], im.get("vignette"),
+                             im.get("banding"))[1]
         except Exception:
             return None
         p, a, k = bw_neutral_params(im["params"], lin, im["border"])

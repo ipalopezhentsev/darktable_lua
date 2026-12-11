@@ -525,7 +525,9 @@ is unchanged; only the launch point moved.
   "Orientation"). Lua reads `close_choices.txt`; if apply, it applies per frame
   (`apply_frame_results`, shared with Apply From Folder): vignette
   (`apply_lens_in_place`), orientation (`apply_orientation`: a marked flip entry
-  when the frame must turn), crop (`apply_crop_new_item`, crop module modversion
+  when the frame must turn), the scanner-banding fix of a film-scanner roll
+  (`apply_banding`, from `banding_results.txt`; see "Scanner banding"), crop
+  (`apply_crop_new_item`, crop module modversion
   3, 4 LE floats + 8 zero bytes — positions in the frame AFTER the flip, which
   Python maps by the turn; skipped with a warning when the frame was re-oriented
   in darktable since the export) and negadoctor (`apply_negadoctor_new_item` —
@@ -562,9 +564,11 @@ is unchanged; only the launch point moved.
   clean re-run after algorithm changes. Generalized over `remove_modules_in_place
   (image, opset)` with `REMOVE_OPS = {negadoctor, crop, lens, flip}`, where flip
   takes only OUR flip entries (`dt_flip.is_marked`: multi_name
-  "auto_negadoctor" — the preset's flip and your own darkroom turns stay); an
-  opset value may be a predicate over the entry. Reports per-op counts
-  ("N orientation"). **masks_history moves with the history (fixed
+  "auto_negadoctor" — the preset's flip and your own darkroom turns stay) and
+  exposure takes only OUR scanner-banding instance (multi_name
+  "auto_negadoctor banding"; its forms and iop_order pair go with it,
+  `drop_banding_leftovers`); an opset value may be a predicate over the entry.
+  Reports per-op counts ("N orientation", "N banding"). **masks_history moves with the history (fixed
   2026-12-09):** darktable attaches a masks_history row to the step whose num
   equals its `mask_num` and DROPS a row naming no step, so renumbering history
   alone left every later retouch (auto_retouch's dust healing, hand-drawn
@@ -588,7 +592,9 @@ the SAME selection right after a kept session no longer re-exports: every fresh
 export writes `export_fingerprints.txt` (`stem|<fnv64>` of the frame's pipeline
 = `dt_utils.pipeline_signature` over the XMP — the effective history entry per
 module instance below history_end, minus negadoctor/crop/lens when they get
-disabled for the clean export, plus masks_history — salted with
+disabled for the clean export, plus masks_history; our scanner-banding
+exposure entries and their masks rows are left out (`xmp_without_banding`) —
+salted with
 `EXPORT_SETTINGS_SIG` = width/format/ICC + a version to bump when the export
 recipe changes) and indexes `source raw path -> export dir` in
 `%TEMP%/darktable_autonegadoctor_index.txt` (`dt_utils.record_export`). `dt_utils.find_reusable_export` reuses that
@@ -1054,6 +1060,66 @@ bright scene areas of the pseudo-base's colour as rebate). Tests:
 `test_vignette.test_near_size_frames_pooled` /
 `test_fallback_camera_vs_scanner`.
 
+**Scanner banding (spec 12, 2026-12-11; `banding.py`, full record
+`specs/12_scanner_banding.md`).** 2208-1's scanner leaves one stripe at the same
+place of its sensor on every frame. It sits at 67.4% of the long side, ~0.55%
+of it wide, and is 3.7–8.4% brighter in the negative: a dark line of up to
+−17 / 255 levels in the positive. It is a GAIN (the same at every brightness;
+R ≈ G, B 2–15% stronger), so one masked exposure removes it. Only rolls that
+are not camera scans (`camera_scan`) are looked at.
+- **Found** on the exports: a peak at the same folded position in ≥ 40% of the
+  frames (`roll_consensus`). It is then **measured** on the scanner files
+  (`source_paths.txt`, full resolution): the roll's aligned template, each
+  frame's own position + strength. A frame needing < 1% gets nothing
+  ("healed"); a file of another shape, or smaller than its export, is skipped
+  (`source_mismatch`).
+- **Only the smooth rows judge the band** (`_clean_rows` + `relocate`, the
+  same day): row groups whose background beside the band is smooth, then the
+  band is looked for again on them. Before, a median over all rows let the
+  scene beside the band pull the position off it: raw0011 (trees) by 0.16%
+  and raw0014 (a wall edge) by 0.07% of the long side. That left a two-tone
+  line in a sky and on a wall: up to 12 levels in the positive. Now raw0011
+  is ≤ 3, and raw0014 is ≤ 5, which is the wall edge itself. See spec 12,
+  "A busy scene beside the band".
+- `auto_negadoctor.scanner_banding` runs after stage A. It is cached across
+  re-analyses (`_BANDING_CACHE`) and corrects the cached decodes
+  (`banding.apply_lin`: darktable's lanczos3 export resampling at its real
+  scale, `export_scale`). So the NN crop + inversion never see the band, and
+  neither does any later `load_frame(path, vignette, banding)`.
+- The session carries `banding` (per frame, source px + `export_mirrored`) and
+  `banding_roll`.
+- **darktable fix:** ONE exposure instance per frame, multi_name
+  `auto_negadoctor banding`:
+  - runs after flip, before input colour: the file's own values;
+  - EV = log2 of the extreme gain;
+  - a drawn mask = a SUM group of path rectangles, 12 levels, pixel-exact at
+    full resolution in darktable's rasterizer for the flip the frame will
+    show (`_shown_flip_code`), ~0.3–0.5% off at reduced scales.
+- **Hand-off:** the debug UI writes `banding_results.txt` on close with apply,
+  for scanner rolls only (`BAND|stem|ev|w|h|exposure|blend|forms=N` + N
+  `FORM|…` lines, or `NOBAND|stem`); otherwise a stale one is deleted.
+- **Lua** (`apply_banding`, after the orientation, before the crop):
+  - our instance sits above the user's exposure instances, which are never
+    touched;
+  - the masks_history snapshot carries the earlier step's forms (a retouch's);
+  - the instance is registered in `iop_order_list` (the v4 template is
+    expanded);
+  - a re-run reuses our instance;
+  - NOBAND adds a disabled entry;
+  - an image whose size isn't the drawn file's is skipped with a warning;
+  - the clean export disables ours;
+  - the fingerprint ignores ours (`xmp_without_banding`), so applying never
+    forces a re-export;
+  - Remove strips our entries, forms and iop pair.
+- **Verified** on temp copies of 5 real frames through the Lua apply +
+  darktable-cli 5.6.2: in the positive, R −16 / G −11 / B −7 levels → within
+  ±2 in every channel.
+- Debug UI: **K** (View menu, toolbar "Banding fix ✓", shown only when a roll
+  has bands) = with / without the fix in the view; the status strip and info
+  panel say what was found.
+- Not yet: the calibration loaders load frames without bands (no scanner GT
+  roll).
+
 ### Testing approach
 
 Same two obligations as auto_retouch: RUN after changes, EXTEND for new
@@ -1178,6 +1244,9 @@ behavior (and self-test non-trivial checkers).
   back into the export frame).
 - `tests/test_orientation.py` + `tests/test_lua_plugin.py` — see "Orientation";
   `tests/test_orientation_nn.py` — see "NN orientation (spec 11)".
+- `tests/test_banding.py` (synthetic scanner roll + darktable-cli) and the
+  banding parts of `tests/test_lua_plugin.py` / `smoke_debug_ui.py`
+  (`banding_toggle`) — see "Scanner banding" and `specs/12_scanner_banding.md`.
 - `tests/test_nega_torch.py` — the differentiable render + loss of the NN mode
   (spec 07): torch == numpy render/colorout (f64 ~1e-15, f32 <2e-5), batched
   params, sorted-W1 == binned histogram EMD, NaN-free gradients at every kink,

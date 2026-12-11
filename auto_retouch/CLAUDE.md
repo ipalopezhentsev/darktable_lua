@@ -611,7 +611,13 @@ Film dust:
      from both the import decode and the apply-back — identified by their
      `multi_name` label, passed to Python via `source_xmp.txt`). The temp folder is
      **KEPT by default** (it becomes calibration ground truth) — deleted only if the
-     user ticks "delete temp" in the finish dialog.
+     user ticks "delete temp" in the finish dialog. The XMP helpers this apply uses
+     for the new instance — `find_max_multi_priority`, the v4 `IOP_ORDER_TEMPLATES`,
+     `add_instance_to_iop_order` and the masks_history insertion
+     (`insert_masks_rows`) — live in `common/dt_utils.lua` since 2026-12-11
+     (auto_negadoctor's scanner-banding instance uses them too);
+     `auto_retouch.lua` keeps thin logging wrappers. `test_remove_retouch` reads
+     the template from there.
   - **The decoder** (`import_retouch.decode_xmp_masks`) is the inverse of
     `generate_xmp_data_for_spots`: it unions the active form ids of every enabled
     non-sensor retouch instance (clone/heal algos 1/2; consecutive applications
