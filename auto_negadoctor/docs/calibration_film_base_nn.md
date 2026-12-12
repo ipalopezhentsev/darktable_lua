@@ -51,9 +51,34 @@ frame**. The debug UI opens the roll on it, marks it ★ in the thumbnail strip,
 and its toolbar's **★ Film base** button (or **G**) jumps back to it.
 
 A B&W roll (detected from the bright pixels' colour) goes through the same
-model in a B&W mode: the learned colour correction is averaged over the channels,
-so it adds no tint. Your override (*Set global film base from this frame*)
-still wins.
+model in a B&W mode: one correction on every channel, so it adds no tint. That
+correction is the B&W rolls' own when they trained the model (`train_bw`), else
+the colour correction averaged over the channels. Your override (*Set global
+film base from this frame*) still wins.
+
+## B&W rolls in the check (since 2026-12-12)
+
+Every B&W roll with an approved base is **scored** in the model's B&W mode and
+counts in the verdict; the report marks them (B&W) and adds a colour / B&W split
+under the verdict. Before that the trainer left B&W rolls out entirely.
+
+- `train_bw` = 0 (default): only the colour rolls train the network, so every
+  model is held out on the B&W rolls.
+- `train_bw` = 1 (config `film_base_nn_cv_bw`): the B&W rolls train it too (in
+  leave-one-roll-out each one is left out of its own fold) and B&W rolls get
+  their own constant correction.
+- `train_bw` = 2 (config `film_base_nn_cv_bw_sep`): a SEPARATE B&W network,
+  trained on the B&W rolls only and run only on B&W rolls; the colour network
+  is the same as with 0. Both live in one model folder.
+
+Tried on 2026-12-12 (13 rolls held out): with `train_bw` = 0 all 5 B&W rolls are
+right (worst 0.016 D). With `train_bw` = 1 two of them went wrong, one by 0.26 D:
+it picked light leaking past the film. The colour rolls got worse too (median
+0.0042 → 0.0078 D). The network tells leaks from the base by their neutral
+colour; on B&W film the base is neutral too, so training on it blunts that.
+With `train_bw` = 2 the colour rolls stay exactly as with 0, but the B&W network
+got two of the five B&W rolls wrong (0.09 and 0.56 D off): four B&W rolls per
+fold are too few to learn it. So the default stays 0.
 
 ## Ground truth: your approved bases
 

@@ -173,6 +173,38 @@ def test_model_io(tmp):
     check("winner_rgb = rgb_norm x the winner's factor",
           np.allclose(r1["winner_rgb"], np.asarray(r1["rgb_norm"]) * r1["winner_factor"]))
     check("a model folder path resolves to itself", fbn.resolve_model_dir(d) == d)
+    cells = fbn.roll_cells(pix)
+    raw = m.predict_cells(cells, bias=False)[0]
+    check("no B&W bias: B&W mode = the colour bias's channel mean",
+          m.bias_bw is None
+          and np.allclose(m.predict_cells(cells, bw=True)[0], raw - m.bias.mean()))
+    mb = fbn.FilmBaseModel(dict(m.meta, bias_bw=0.0123), m.weights)
+    mb.save(Path(tmp) / "fb_model_bw")
+    mb2 = fbn.FilmBaseModel.load(Path(tmp) / "fb_model_bw")
+    check("a B&W bias (train_bw) survives save/load and is B&W mode's one "
+          "correction on every channel; colour mode keeps its per-channel bias",
+          mb2.bias_bw == 0.0123
+          and np.allclose(mb2.predict_cells(cells, bw=True)[0], raw - 0.0123,
+                          atol=1e-6)
+          and np.allclose(mb2.predict_cells(cells)[0], raw - m.bias, atol=1e-6))
+    from film_base_nn_train import combine
+    sub = random_model(hidden=(4,), members=1, seed=9, radius=0.02)
+    sub = fbn.FilmBaseModel(dict(sub.meta, bias_bw=-0.004), sub.weights)
+    cm = combine(m, sub)
+    cm.save(Path(tmp) / "fb_model_sep")
+    cm2 = fbn.FilmBaseModel.load(Path(tmp) / "fb_model_sep")
+    check("a separate B&W network (train_bw 2) survives save/load; B&W mode runs "
+          "it (its own net, radius + bias), colour mode the colour network",
+          cm2.bw_model is not None
+          and np.allclose(cm2.predict_cells(cells, bw=True)[0],
+                          sub.predict_cells(cells, bw=True)[0], atol=1e-5)
+          and not np.allclose(sub.predict_cells(cells, bw=True)[0],
+                              m.predict_cells(cells, bw=True)[0], atol=1e-5)
+          and np.allclose(cm2.predict_cells(cells)[0], m.predict_cells(cells)[0],
+                          atol=1e-5)
+          and np.allclose(cm2.predict_roll(pix, stems, facs, bw=True)["rgb_norm"],
+                          sub.predict_roll(pix, stems, facs, bw=True)["rgb_norm"],
+                          rtol=1e-4))
     for bad, why in (({"kind": "crop_nn"}, "kind"), ({"feature_version": 99}, "version")):
         try:
             fbn.FilmBaseModel(dict(m.meta, **bad), m.weights)
@@ -415,6 +447,129 @@ def test_end_to_end(tmp):
         rc.CALIB_DIR, fbn.CALIB_DIR = o_dir, o_calib
 
 
+def _run_synth_session(ds, fit, tmp, sub):
+    """A film_base_nn session through the shared runner on the synthetic
+    datasets `ds` (results.json, session folder)."""
+    import film_base_nn_dataset
+    import run_calibration as rc
+    o_load, o_dir, o_disc, o_calib = (film_base_nn_dataset.load_roll, rc.CALIB_DIR,
+                                      rc.discover_kind_rolls, fbn.CALIB_DIR)
+    film_base_nn_dataset.load_roll = lambda roll, preset, log=print: ds[roll["id"]]
+    rc.CALIB_DIR = fbn.CALIB_DIR = Path(tmp) / sub
+    rc.discover_kind_rolls = lambda kind, roll_ids=None: [{"id": r} for r in ds]
+    try:
+        session = rc.run_session({"kind": "film_base_nn", "rolls": list(ds),
+                                  "fit": fit})
+        return json.loads((session / "results.json").read_text()), session
+    finally:
+        film_base_nn_dataset.load_roll = o_load
+        rc.discover_kind_rolls = o_disc
+        rc.CALIB_DIR, fbn.CALIB_DIR = o_dir, o_calib
+
+
+def test_bw_rolls(tmp):
+    print("B&W rolls in a film_base_nn session (scored in B&W mode; train_bw):")
+    if not _has_torch():
+        return
+    ds = _synth_datasets()
+    grey = [0.9, 0.88, 0.86]          # a faintly tinted B&W scan
+    pix, stems, facs = synth_roll(np.asarray(grey), n=5, seed=40)
+    c = fbn.roll_cells(pix)
+    ds["B1"] = dict({k: c[k] for k in ("X", "m", "cnt", "pair_cell", "pair_frame",
+                                       "pair_cnt")},
+                    roll="B1", bw=True, stems=stems, factors=facs,
+                    gt={"source": "override", "stem": "F0"}, gt_norm=grey,
+                    gt_how="stored", analytical_stem="F0", analytical_norm=grey)
+    fit = {"method": "train", "cross_validate": True, "cv_final_fit": True,
+           "epochs": 60, "ensemble": 1, "hidden": "8"}
+    res, session = _run_synth_session(ds, dict(fit), tmp, "cal_bw0")
+    agg, folds = res["aggregate"], res["film_base_nn"]["folds"]
+    meta = json.loads((session / "model" / fbn.META_FILE).read_text())
+    check("train_bw=0: the B&W roll is SCORED (B&W mode) and in the verdict's count",
+          agg["n_rolls"] == 5 and agg["bw_n_rolls"] == 1
+          and agg["colour_n_rolls"] == 4 and res["per_roll"]["B1"]["bw"] is True,
+          json.dumps({k: agg.get(k) for k in ("n_rolls", "bw_n_rolls")}))
+    check("...but not trained on: the model's rolls are the colour ones, no B&W bias",
+          sorted(meta["trained_on_rolls"]) == sorted(BASES)
+          and meta.get("bias_bw") is None and meta.get("train_bw") == 0,
+          meta.get("trained_on_rolls"))
+    b1 = [f for f in folds if f["roll"] == "B1"]
+    check("...its fold model is kept: the model of all colour rolls (held out)",
+          len(b1) == 1 and (session / b1[0]["fold_model"] / fbn.META_FILE).is_file()
+          and sorted(fbn.model_meta(session / b1[0]["fold_model"])
+                     ["trained_on_rolls"]) == sorted(BASES))
+    final = fbn.FilmBaseModel.load(session / "model")
+    want = final.predict_cells(ds["B1"], bw=True)[0]
+    check("...and it is scored by B&W mode (its record = the final model's B&W "
+          "prediction)", np.allclose(np.log10(b1[0]["nn_norm"]), want, atol=1e-3))
+    res1, s1 = _run_synth_session(ds, dict(fit, train_bw=1), tmp, "cal_bw1")
+    meta1 = json.loads((s1 / "model" / fbn.META_FILE).read_text())
+    f1 = {f["roll"]: f for f in res1["film_base_nn"]["folds"]}
+    check("train_bw=1: the B&W roll trains the model too, with its own B&W bias",
+          "B1" in meta1["trained_on_rolls"] and meta1.get("train_bw") == 1
+          and isinstance(meta1.get("bias_bw"), float), meta1.get("bias_bw"))
+    check("...and its own fold leaves it out",
+          "B1" not in fbn.model_meta(s1 / f1["B1"]["fold_model"])["trained_on_rolls"]
+          and len(f1) == 5)
+    fm1 = fbn.FilmBaseModel.load(s1 / "model")
+    want_bias = np.median([fm1.predict_cells(ds[r], bias=False)[0]
+                           - np.log10(np.asarray(ds[r]["gt_norm"])) for r in BASES],
+                          axis=0)
+    check("...the colour bias is still the colour rolls' (B&W residuals excluded)",
+          np.allclose(meta1["bias"], want_bias, atol=1e-5)
+          and "train_bw=1" in res1["method_desc"], meta1["bias"])
+
+    # train_bw=2: a SEPARATE B&W network (needs >= 2 B&W rolls to cross-validate)
+    grey2 = [0.8, 0.79, 0.78]
+    pix, stems, facs = synth_roll(np.asarray(grey2), n=5, seed=41)
+    c = fbn.roll_cells(pix)
+    ds["B2"] = dict({k: c[k] for k in ("X", "m", "cnt", "pair_cell", "pair_frame",
+                                       "pair_cnt")},
+                    roll="B2", bw=True, stems=stems, factors=facs,
+                    gt={"source": "override", "stem": "F0"}, gt_norm=grey2,
+                    gt_how="stored", analytical_stem="F0", analytical_norm=grey2)
+    res0b, s0b = _run_synth_session(ds, dict(fit), tmp, "cal_bw0b")
+    res2, s2 = _run_synth_session(ds, dict(fit, train_bw=2), tmp, "cal_bw2")
+    m2 = fbn.FilmBaseModel.load(s2 / "model")
+    m0 = fbn.FilmBaseModel.load(s0b / "model")
+    meta2 = m2.meta
+    check("train_bw=2: the final model carries a separate B&W network, trained on "
+          "the B&W rolls only",
+          m2.bw_model is not None and "bw_net" in meta2 and meta2["train_bw"] == 2
+          and sorted(meta2["trained_on_rolls"]) == sorted(list(BASES) + ["B1", "B2"])
+          and isinstance(m2.bw_model.bias_bw, float), meta2.get("trained_on_rolls"))
+    check("...its colour network is train_bw=0's (same rolls, deterministic): colour "
+          "rolls predict the same",
+          all(np.allclose(m2.predict_cells(ds[r])[0], m0.predict_cells(ds[r])[0],
+                          atol=1e-6) for r in BASES))
+    want_b = m2.bw_model.predict_cells(ds["B1"], bw=True)[0]
+    check("...and B&W mode runs the B&W network",
+          np.allclose(m2.predict_cells(ds["B1"], bw=True)[0], want_b))
+    f2 = {f["roll"]: f for f in res2["film_base_nn"]["folds"]}
+    fb1 = fbn.FilmBaseModel.load(s2 / f2["B1"]["fold_model"])
+    check("...a B&W roll's fold: the B&W network trained WITHOUT it (the other "
+          "B&W roll), the colour network on all colour rolls",
+          sorted(fb1.meta["trained_on_rolls"]) == sorted(list(BASES) + ["B2"])
+          and fb1.bw_model is not None, fb1.meta["trained_on_rolls"])
+    fr1 = fbn.FilmBaseModel.load(s2 / f2["R1"]["fold_model"])
+    check("...a colour roll's fold: the colour network without it, the B&W network "
+          "on both B&W rolls",
+          sorted(fr1.meta["trained_on_rolls"]) == ["B1", "B2", "R2", "R3", "R4"]
+          and fr1.bw_model is not None, fr1.meta["trained_on_rolls"])
+    check("...train_bw=2 with one B&W roll can't cross-validate (says why)",
+          _raises(lambda: _run_synth_session(
+              {k: v for k, v in ds.items() if k != "B2"}, dict(fit, train_bw=2),
+              tmp, "cal_bw2x"), "B&W"))
+
+
+def _raises(fn, text):
+    try:
+        fn()
+    except ValueError as e:
+        return text in str(e)
+    return False
+
+
 def _manager_adopt(session, tmp):
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6 import QtWidgets
@@ -490,6 +645,7 @@ def main():
         test_process_roll(tmp)
         test_discovery(tmp)
         test_end_to_end(tmp)
+        test_bw_rolls(tmp)
     print()
     if FAILURES:
         print(f"FAILED ({len(FAILURES)}): {', '.join(FAILURES)}")

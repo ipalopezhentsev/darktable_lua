@@ -1,0 +1,61 @@
+{
+  "_meta": {
+    "stage": "vignette",
+    "session": "2026-12-12_012529_vignette_13",
+    "created": "2026-12-12T01:24:32",
+    "rolls": [
+      "1905-1",
+      "2112-2201-1",
+      "2209-3",
+      "2305-1",
+      "2306-07-1",
+      "2308-10-1",
+      "2404-06-1",
+      "2406-07-1",
+      "2410-1",
+      "2506-1",
+      "2510-11-1",
+      "2511-12-1",
+      "2512-2601-1"
+    ],
+    "objective": {
+      "initial": 0.012,
+      "final": 0.012
+    },
+    "fitted": [
+      "BORDER_DARK_THR",
+      "BORDER_MAX_FRAC",
+      "BORDER_PAD_FRAC",
+      "VIG_BINS",
+      "VIG_DOWNSAMPLE_FRAC",
+      "VIG_INSET_FRAC",
+      "VIG_MIN_BIN_SAMPLES",
+      "VIG_MIN_STRENGTH",
+      "VIG_PEAK_CENTER_FRAC",
+      "VIG_PROFILE_PCT",
+      "VIG_TAIL_CUT_REL",
+      "VIG_TAIL_JUMP_MAX"
+    ],
+    "comment": "new B&W GT roll 2112-2201-1 (PrimeFilm XEs scanner); verdict mode, no adopt-all \u2014 retrain chain 12Dec2026, step 1 (vignette) on chain_10Dec2026_orient: check",
+    "base_preset": "chain_10Dec2026_orient",
+    "upstream": {}
+  },
+  "holder_mask": {
+    "BORDER_DARK_THR": 0.02,
+    "BORDER_PAD_FRAC": 0.004,
+    "BORDER_MAX_FRAC": 0.08
+  },
+  "envelope": {
+    "VIG_DOWNSAMPLE_FRAC": 0.003625,
+    "VIG_INSET_FRAC": 0.005625,
+    "VIG_BINS": 18,
+    "VIG_PROFILE_PCT": 98.77734375,
+    "VIG_MIN_BIN_SAMPLES": 25
+  },
+  "profile": {
+    "VIG_MIN_STRENGTH": 0.02,
+    "VIG_PEAK_CENTER_FRAC": 0.15,
+    "VIG_TAIL_CUT_REL": 0.97,
+    "VIG_TAIL_JUMP_MAX": 1.5
+  }
+}

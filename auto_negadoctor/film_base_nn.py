@@ -21,7 +21,11 @@ roll-relative numbers describe it, for example:
 A small MLP ensemble scores every cell. The base is then the score-weighted
 colour of the DENSEST scored cluster (mode-seeking: cells within MODE_RADIUS of
 the strongest cell). A learned per-channel BIAS (the training rolls' median
-residual) is subtracted last.
+residual) is subtracted last. A black & white roll runs the same network with ONE
+correction on every channel (no tint): the model's B&W bias when B&W rolls
+trained it (`train_bw`, meta `bias_bw`), else the colour bias's channel mean. A
+model may instead carry a SEPARATE B&W network (`train_bw` 2: meta `bw_net`,
+weights under BW_PREFIX), trained on B&W rolls only: B&W mode runs that.
 
 Training (tests/film_base_nn_train.py, torch) learns the cell scores from
 per-cell labels (within pos_d of the approved colour) plus the pooled colour's
@@ -50,6 +54,7 @@ STAGE_DIR = Path(__file__).resolve().parent / "presets" / "stages" / "film_base"
 CALIB_DIR = Path(__file__).resolve().parent / "tests" / "calibrations"
 META_FILE = "model.json"
 WEIGHTS_FILE = "weights.npz"
+BW_PREFIX = "bw."        # a separate B&W network's weights inside a model (bw_net)
 
 # ---------------------------------------------------------------------------
 # Per-frame pixels (canonical resolution) and roll-wide colour cells
@@ -282,8 +287,24 @@ class FilmBaseModel:
         self.n_hidden = len(meta.get("hidden") or [])
         self.radius = float(meta["mode_radius"])
         self.bias = np.asarray(meta.get("bias") or [0.0, 0.0, 0.0], np.float64)
+        # a B&W roll's own constant correction (one value, every channel): the
+        # B&W training rolls' median residual — models trained with B&W rolls
+        # (`train_bw`) only; None = the colour bias's channel mean
+        bb = meta.get("bias_bw")
+        self.bias_bw = None if bb is None else float(bb)
         self.mu = np.asarray(weights["mu"], np.float64)
         self.sd = np.asarray(weights["sd"], np.float64)
+        # a SEPARATE B&W network (train_bw 2: trained on B&W rolls only), kept
+        # in the same model: meta `bw_net` + its weights under BW_PREFIX. B&W
+        # mode runs it; None = B&W mode runs this (colour) network
+        self.bw_model = None
+        sub = meta.get("bw_net")
+        if sub:
+            sw = {k[len(BW_PREFIX):]: v for k, v in weights.items()
+                  if k.startswith(BW_PREFIX)}
+            self.bw_model = FilmBaseModel(
+                dict(sub, kind=MODEL_KIND, feature_version=meta.get("feature_version")),
+                sw, path)
 
     @property
     def name(self):
@@ -313,14 +334,21 @@ class FilmBaseModel:
     def predict_cells(self, cells, bias=True, bw=False):
         """(base log10 colour (3,), pooling weights p, near-mode mask) of a
         roll's cells (exposure-normalized, like the cells). bw=True (a black &
-        white roll): the learned bias is applied as its channel MEAN only — it is
-        the colour rolls' residual, and its per-channel split would tint a grey
-        base."""
+        white roll): one correction on every channel, so it adds no tint — the
+        model's B&W bias (`bias_bw`, learned on B&W rolls) when it has one, else
+        the colour bias's channel MEAN (the colour rolls' residual: its
+        per-channel split would tint a grey base). A model with a separate B&W
+        network (`bw_model`) runs THAT on a B&W roll."""
+        if bw and self.bw_model is not None:
+            return self.bw_model.predict_cells(cells, bias=bias, bw=True)
         p = cell_weights(self.scores(cells["X"]), cells["cnt"])
         col, near = pool_mode(cells["m"], p, self.radius)
         if not bias:
             return col, p, near
-        return col - (self.bias.mean() if bw else self.bias), p, near
+        if bw:
+            return col - (self.bias_bw if self.bias_bw is not None
+                          else self.bias.mean()), p, near
+        return col - self.bias, p, near
 
     def predict_roll(self, frames_pix, stems, factors, bw=False, cells=None):
         """The roll's film base from its frames' frame_pixels (`cells` =
@@ -461,6 +489,7 @@ TRAIN_DEFAULTS = {
     "pos_d": 0.015,
     "mode_radius": 0.01,
     "bias": 1,
+    "train_bw": 0,              # 0 colour only / 1 mixed / 2 separate B&W net
     "seed": 0,
     "device": "cpu",
     "model": "",                # evaluate: the model to score ("" = the baseline)
@@ -532,7 +561,17 @@ KNOB_DOCS = {
     "mode_radius": "The base = the weighted colour of the strongest cluster: cells "
                    "within this density (worst channel) of the best cell.",
     "bias": "1 = subtract the training rolls' median residual (a constant colour "
-            "correction, learned with the model). 0 = off.",
+            "correction, learned with the model: the colour rolls' per channel; "
+            "with train_bw also the B&W rolls' own, one value for every "
+            "channel). 0 = off.",
+    "train_bw": "How the black & white rolls take part in training. 0 (default) "
+                "= only the colour rolls train the network; B&W rolls run it in "
+                "its B&W mode. 1 = the B&W rolls train the same network too, with "
+                "their own constant correction (lost 2026-12-12). 2 = a SEPARATE "
+                "B&W network, trained on the B&W rolls only and run only on B&W "
+                "rolls (kept inside the same model); the colour network is as "
+                "with 0. Either way every B&W roll with an approved base is "
+                "SCORED (in B&W mode, held out) and counts in the verdict.",
     "seed": "Random seed of the first member (member k uses seed + k).",
     "device": "cpu (default — the network is tiny) / cuda / auto.",
     "model": "evaluate: the model to score — a name under presets/stages/"

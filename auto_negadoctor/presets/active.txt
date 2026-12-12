@@ -7,10 +7,13 @@
 #   chain_10Dec2026    -> presets/chain_10Dec2026.json
 #   chain_10Dec2026_orient -> presets/chain_10Dec2026_orient.json
 #                         (= chain_10Dec2026 + the NN orientation suggestion)
+#   chain_12Dec2026    -> presets/chain_12Dec2026.json
+#                         (= chain_10Dec2026_orient with the orientation model
+#                         retrained with B&W roll 2112-2201-1: nn_orient_12Dec2026)
 # (The "nn: NAME" entries of spec 07's NN models were removed 2026-12-05: such
 # an entry now stops the run with a message.)
 #
 # A --preset argument or the NEGA_PRESET environment variable overrides this
 # file. Calibration and the tests never read it.
 
-chain_10Dec2026_orient
+chain_12Dec2026

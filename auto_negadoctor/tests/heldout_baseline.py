@@ -227,6 +227,13 @@ def _fold_list(res, key, bw=False):
     return (res.get(key) or {}).get("folds") or []
 
 
+def recorded_fold_rolls(session_dir, key, bw=False):
+    """The rolls a recorded session has leave-one-roll-out fold records for
+    (key as in `recorded`) — what a refold of it must rebuild, and no more."""
+    return {f.get("roll") for f in _fold_list(_results(Path(session_dir)), key, bw)
+            if isinstance(f, dict) and f.get("roll")}
+
+
 def _sessions_of(model, key, bw=False):
     """The sessions `model` was trained in (a carried B&W prior: the session
     holding that prior's record, `bw_prior_session`)."""

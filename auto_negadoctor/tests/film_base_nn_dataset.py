@@ -37,9 +37,11 @@ import auto_negadoctor as an          # noqa: E402
 import film_base_nn as fbn            # noqa: E402
 import run_quality_tests as rqt       # noqa: E402
 
-DATASET_VERSION = 3          # 2: baseline = the base preset's own film base
+DATASET_VERSION = 4          # 2: baseline = the base preset's own film base
                              # 3: the base recorded from the screen (`shown`)
                              #    is the target as shown (same vignette)
+                             # 4: B&W rolls get their cells too (scored in B&W
+                             #    mode; `train_bw` trains on them)
 CACHE_DIR = TESTS_DIR / "nn_cache" / "film_base"
 UPSTREAM = ("vignette", "film_base")   # stages whose values shape the data
 ARRAYS = ("X", "m", "cnt", "pair_cell", "pair_frame", "pair_cnt")
@@ -101,12 +103,14 @@ def build_roll(roll, preset, log=print):
         if gt and fr["stem"] == gt["stem"]:
             gt_now, how = rqt.gt_film_base_now(gt, fr["exposure_factor"], lin,
                                                fr.get("vignette"))
-        if not pre["bw"]:
-            pix.append(fbn.frame_pixels(lin, fr["exposure_factor"]))
+        # colour AND B&W: production runs the model on both (B&W in its B&W
+        # mode, film_base_nn.predict_cells)
+        pix.append(fbn.frame_pixels(lin, fr["exposure_factor"]))
         stems.append(fr["stem"])
         factors.append(fr["exposure_factor"])
         fr.pop("_loaded", None)
-    out = {"roll": roll["id"], "bw": bool(pre["bw"]), "stems": stems,
+    out = {"roll": roll["id"], "bw": bool(pre["bw"]),
+           "film_type": pre.get("film_type"), "stems": stems,
            "factors": factors, "gt": gt, "gt_norm": gt_now, "gt_how": how,
            "baseline_stem": pre["winner_stem"],
            "baseline_norm": ([float(v) / pre["winner_factor"]

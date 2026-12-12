@@ -1,0 +1,46 @@
+{
+  "kind": "inversion_nn_direct",
+  "rolls": [
+    "1905-1",
+    "2112-2201-1",
+    "2209-3",
+    "2305-1",
+    "2306-07-1",
+    "2308-10-1",
+    "2404-06-1",
+    "2406-07-1",
+    "2410-1",
+    "2506-1",
+    "2510-11-1",
+    "2511-12-1",
+    "2512-2601-1"
+  ],
+  "comment": "new B&W GT roll 2112-2201-1 (PrimeFilm XEs scanner); verdict mode, no adopt-all; resumed at crop on chain_10Dec2026_orient (vignette kept: vignette_13; film base retrain film_base_nn_10 = byte-identical weights to nn_base_10Dec2026, kept) \u2014 retrain chain 12Dec2026, step 5 (inversion) on chain_10Dec2026_orient",
+  "fit": {
+    "method": "train",
+    "cross_validate": true,
+    "cv_final_fit": true,
+    "base_preset": "chain_10Dec2026_orient",
+    "epochs": 60,
+    "ensemble": 5,
+    "hidden": "",
+    "shrink": 1.0,
+    "tone_mode": "anchored",
+    "wb_gray": 1,
+    "jitter_views": 4,
+    "params": {}
+  },
+  "base_preset": "chain_10Dec2026_orient",
+  "base_stages": {
+    "vignette": "vignette_05Dec2026",
+    "film_base": "nn_base_10Dec2026",
+    "crop": "nn_crop_bw_10Dec2026",
+    "inversion": "nn_direct_10Dec2026",
+    "orientation": "nn_orient_10Dec2026"
+  },
+  "stage": "inversion",
+  "metric": "histogram_emd_total of the DIRECT NN's render (params predicted from the negative alone) vs your edit's render, picture vs picture over your crop; with cross-validation every frame is scored by a model that never saw its roll",
+  "created": "2026-12-12T04:56:06",
+  "git_commit": "18af9b4",
+  "command_line": "C:\\Users\\ilyap\\AppData\\Local\\darktable\\lua\\ilya\\auto_negadoctor\\tests\\run_calibration.py --config C:\\Users\\ilyap\\AppData\\Local\\darktable\\lua\\ilya\\auto_negadoctor\\tests\\calibrations\\configs\\inversion_nn_direct_cv_nn_base.json --base-preset chain_10Dec2026_orient --comment new B&W GT roll 2112-2201-1 (PrimeFilm XEs scanner); verdict mode, no adopt-all; resumed at crop on chain_10Dec2026_orient (vignette kept: vignette_13; film base retrain film_base_nn_10 = byte-identical weights to nn_base_10Dec2026, kept) \u2014 retrain chain 12Dec2026, step 5 (inversion) on chain_10Dec2026_orient"
+}

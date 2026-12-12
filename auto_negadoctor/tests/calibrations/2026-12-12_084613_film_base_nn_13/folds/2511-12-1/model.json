@@ -1,0 +1,73 @@
+{
+  "kind": "film_base_nn",
+  "feature_version": 1,
+  "members": 5,
+  "hidden": [
+    16
+  ],
+  "mode_radius": 0.01,
+  "bias": [
+    0.007132414128662834,
+    0.005353232276775977,
+    0.008782858950768357
+  ],
+  "feature_names": [
+    "log_frac_brighter",
+    "log_frac_brighter_similar_colour",
+    "rg_vs_ref",
+    "gb_vs_ref",
+    "log_mass",
+    "log_mass_nbhd",
+    "log_texture",
+    "log2_frames_nbhd",
+    "log2_frames",
+    "level_vs_anchor",
+    "rg",
+    "gb",
+    "min_chroma"
+  ],
+  "bw_net": {
+    "members": 5,
+    "hidden": [
+      16
+    ],
+    "mode_radius": 0.01,
+    "bias": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "bias_bw": 0.009677030040491955,
+    "feature_names": [
+      "log_frac_brighter",
+      "log_frac_brighter_similar_colour",
+      "rg_vs_ref",
+      "gb_vs_ref",
+      "log_mass",
+      "log_mass_nbhd",
+      "log_texture",
+      "log2_frames_nbhd",
+      "log2_frames",
+      "level_vs_anchor",
+      "rg",
+      "gb",
+      "min_chroma"
+    ]
+  },
+  "fold_held_out": "2511-12-1",
+  "base_preset": "chain_12Dec2026",
+  "trained_on_rolls": [
+    "2305-1",
+    "2404-06-1",
+    "2406-07-1",
+    "2410-1",
+    "2506-1",
+    "2510-11-1",
+    "2512-2601-1",
+    "1905-1",
+    "2112-2201-1",
+    "2209-3",
+    "2306-07-1",
+    "2308-10-1"
+  ]
+}

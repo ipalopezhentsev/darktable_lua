@@ -1,0 +1,35 @@
+{
+  "kind": "crop_nn",
+  "feature_version": 1,
+  "arch": {
+    "channels": 32,
+    "dilations": [
+      1,
+      2,
+      4,
+      8,
+      16,
+      32,
+      1
+    ],
+    "groups": 4,
+    "inputs": 83
+  },
+  "members": 5,
+  "quantile": 0.8333333333333334,
+  "wide_guard": true,
+  "wide_guard_min_p": 0.05,
+  "mono": false,
+  "containment_weight": 5.0,
+  "fold_held_out": "2512-2601-1",
+  "base_preset": "chain_10Dec2026_orient",
+  "trained_on_rolls": [
+    "2305-1",
+    "2404-06-1",
+    "2406-07-1",
+    "2410-1",
+    "2506-1",
+    "2510-11-1",
+    "2511-12-1"
+  ]
+}

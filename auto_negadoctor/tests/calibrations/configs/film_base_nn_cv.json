@@ -6,7 +6,7 @@
     "method": "train",
     "cross_validate": true,
     "cv_final_fit": true,
-    "base_preset": "chain_10Dec2026_orient",
+    "base_preset": "chain_12Dec2026",
     "hidden": "16",
     "ensemble": 5,
     "mode_radius": 0.01,

@@ -321,3 +321,44 @@ So the NN doesn't override a search that already works.
 Then re-run `film_base_nn_cv`. After adopting a new film base model, retrain
 `crop_nn_cv` and `inversion_nn_direct_cv` on it (their `*_nn_base` configs show
 how).
+
+## B&W rolls in the check, and in training (2026-12-12)
+
+The user asked how a B&W roll's base is chosen. The model runs on B&W rolls in
+its B&W mode (one correction on every channel), but until now the trainer
+dropped them: not trained on, NOT SCORED. No verdict had ever looked at the B&W
+mode, and the four hand-set B&W bases taught the model nothing.
+
+- **Scored (always):** every B&W roll with an approved base is scored in B&W mode
+  and counts in the verdict; the report splits colour / B&W. Dataset version 4
+  builds their cells (production's input).
+- **Trained (knob `train_bw`, default 0):** 1 = the B&W rolls train the network
+  too; B&W mode then gets its own one-value correction (`bias_bw`), and the
+  colour bias stays the colour rolls'. 2 (the user's follow-up) = a SEPARATE
+  B&W network trained on the B&W rolls only and run only on B&W rolls, kept in
+  the same model (meta `bw_net`); the colour network is the one of 0.
+
+Held out on the 13 GT rolls (worst-channel D; right within 0.02):
+
+| roll | `train_bw` 0 (= today's model) | `train_bw` 1 (mixed) | `train_bw` 2 (separate) |
+|---|---|---|---|
+| 1905-1 (B&W) | 0.0022 | 0.0021 | **0.0880** ✗ |
+| 2112-2201-1 (B&W) | 0.0000 | 0.0039 | 0.0029 |
+| 2209-3 (B&W) | 0.0158 | **0.2604** ✗ | **0.5618** ✗ |
+| 2306-07-1 (B&W) | 0.0149 | 0.0245 ✗ | 0.0136 |
+| 2308-10-1 (B&W) | 0.0087 | 0.0093 | 0.0084 |
+| colour median (8 rolls) | 0.0042 | 0.0078 | 0.0042 (identical to 0) |
+| colour wrong | 1 (2510-11-1, 0.0244) | 1 (0.0221) | 1 (0.0244) |
+
+`train_bw` 2 = session `2026-12-12_084613_film_base_nn_13` (DO NOT ADOPT, wrong
+1 → 3): 2209-3's pick is 0.56 D brighter than the base (light past the film),
+1905-1's 0.09 D denser. Four B&W rolls per fold are too few to learn leaks vs
+base, while the colour-trained network (8 rolls) transfers to B&W well.
+
+Sessions `2026-12-12_081438_film_base_nn_11` (0; its colour numbers equal
+`film_base_nn_10`'s exactly) and `2026-12-12_082206_film_base_nn_12` (1: DO NOT
+ADOPT, wrong 1 → 3). With B&W training, 2209-3's pick is 0.25 D BRIGHTER than
+the base, i.e. light past the film. The colour network rejects bright NEUTRAL
+patches (backlight leaks; a colour base is orange), and on B&W film the base
+is neutral too, so B&W training blunts that signal for both film types (colour
+2305-1 0.0012 → 0.0173). `train_bw` stays 0; nothing adopted.

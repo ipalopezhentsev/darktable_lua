@@ -322,9 +322,10 @@ rolls: byte-identical params vs before on 4 GT rolls (NN preset) + 1 (analytical
 default).
 
 What differs for B&W (`bw=True`, resolved from `prep["bw"]`):
-- **Film base = the NN film base in its B&W mode** (`predict_cells(bw=True)`: the
-  learned per-channel bias applied as its MEAN only — the colour rolls' residual
-  must not tint a grey base). On 2306-07-1 the colour-trained model landed
+- **Film base = the NN film base in its B&W mode** (`predict_cells(bw=True)`: one
+  correction on every channel — the model's `bias_bw` when B&W rolls trained it
+  (`train_bw`, 2026-12-12), else the learned per-channel bias's MEAN — the colour
+  rolls' residual must not tint a grey base). On 2306-07-1 the colour-trained model landed
   0.007 D from the user's hand-set base (a thin left divider strip, DSC_0004
   override); the removed grey search (the brightest region) was 0.059 D off.
   No model: the roll fails, like colour. NOTE for B&W the base never changes the final
@@ -2086,6 +2087,44 @@ the base sits / how big it is is never asked.
   `tests/nn_cache/film_base/`), `tests/film_base_nn_train.py`. Configs
   `film_base_nn_cv`, `film_base_nn_evaluate`. Manager number 2; help =
   `film_base_nn.METHOD_DOCS` / … + `docs/calibration_film_base_nn.md`.
+- **B&W rolls in the trainer (2026-12-12, user):** until then the trainer
+  DROPPED B&W rolls — not trained on and not scored, so no verdict ever looked
+  at the B&W mode and the hand-set B&W bases taught nothing. Now every B&W roll
+  with an approved base is SCORED in the model's B&W mode and counts in the
+  verdict (the report splits colour / B&W: aggregate `colour_*` / `bw_*`;
+  dataset version 4 builds their cells, exactly production's). Knob `train_bw`
+  (default 0): 0 = only the colour rolls train it (every model is held out on
+  the B&W rolls: their fold model = the model of all colour rolls, which is
+  also the final model); 1 = the B&W rolls train it too and B&W mode gets its
+  own one-value correction, model meta `bias_bw` = the B&W training rolls'
+  median channel-mean residual (the colour `bias` stays the colour rolls';
+  without `bias_bw` B&W mode uses the colour bias's mean — older models). A
+  refold scores only the rolls its session recorded folds for (sessions before
+  this had no B&W folds). Config `film_base_nn_cv_bw` = `film_base_nn_cv` +
+  `train_bw` 1.
+  - **Result (13 rolls held out, base `chain_12Dec2026`):** `train_bw`=0
+    (session `2026-12-12_081438_film_base_nn_11`) reproduces the colour numbers
+    of `film_base_nn_10` exactly; the B&W rolls in B&W mode: 1905-1 0.0022,
+    2112-2201-1 0.0000, 2209-3 0.0158, 2306-07-1 0.0149, 2308-10-1 0.0087 D —
+    all right (0.02 D). `train_bw`=1 (`2026-12-12_082206_film_base_nn_12`)
+    LOST: wrong 1 → 3, B&W 2209-3 0.0158 → **0.2604** D (it picked a patch
+    0.25 D BRIGHTER than the base — light past the film) and 2306-07-1 → 0.0245;
+    colour median 0.0042 → 0.0078 (2305-1 0.0012 → 0.0173). Why: the colour
+    network rejects neutral bright patches (backlight leaks; a colour base is
+    orange), and on B&W the base is neutral too, so B&W training takes that
+    signal away from both film types. Kept `train_bw` 0; nothing adopted.
+  - **`train_bw` 2 = a SEPARATE B&W network** (user's follow-up, same day): the
+    colour network as with 0, plus a second network trained on the B&W rolls
+    only and run only on B&W rolls, both in ONE model (meta `bw_net`, weights
+    under `film_base_nn.BW_PREFIX`; `FilmBaseModel.bw_model`; trainer
+    `_Networks` / `combine`; config `film_base_nn_cv_bw_sep`; a B&W roll's fold
+    = the B&W network without it + the colour network on all colour rolls).
+    Session `2026-12-12_084613_film_base_nn_13`: colour rolls IDENTICAL to
+    `train_bw` 0, B&W LOST: 1905-1 0.0022 → 0.0880 (a denser patch), 2209-3
+    0.0158 → **0.5618** (0.56 D brighter: light past the film), 2306-07-1
+    0.0149 → 0.0136, 2308-10-1 0.0087 → 0.0084, 2112-2201-1 0 → 0.0029; wrong
+    0 → 2. Four B&W rolls per fold are too few to learn leaks vs base; the
+    colour-trained network, learned on 8 rolls, transfers better.
 - **Evidence (session `2026-12-01_020118_film_base_nn_01`, 8 rolls held out):**
   wrong rolls 1 → 0 (2410-1 0.198 → 0.009 D), median 0.0045 → 0.0041 D, max 0.198
   → 0.009; on 6 rolls the target IS the analytical's pick (it can only tie there).
@@ -2535,6 +2574,61 @@ the orientation model took its place, see "NN orientation (spec 11)".)
   0.0449 → 0.0416, 2209-3 0.0216 → 0.0227, 2306-07-1 0.0135 → 0.0131,
   2308-10-1 0.0229 → 0.0222).
 
+### Retrain chain 12Dec2026 (new B&W GT roll 2112-2201-1, 2026-12-12)
+
+**2112-2201-1** is the first FILM-SCANNER ground-truth roll: B&W, PrimeFilm XEs
+(no shutter time in the EXIF), 37 frames in 28 sizes — 27 landscape ~1999x1340,
+10 portrait ~1999x2970 — no scanner band (`banding_roll.bands` = [], so the
+loaders' band-free frames are what the screen showed), session
+`gt_2026-12-12_0102` (crop + film base + look + orientation; film base approved
+on raw0013's bottom 0.24% strip). The user: retrain everything with it, but "don't
+apply blindly if the new model is worse - report and ask", so the chain ran in
+VERDICT mode (no `adopt_all`). Final chain `2026-12-12_051619_retrain_chain_13`
+(resumed at crop, 223 min):
+- **vignette** kept (`vignette_13`): the scanner roll fits (0.10 / 0 / 0.175,
+  corner falloff 3.4%; its 27 landscape frames pooled, the portraits are another
+  size).
+- **film base** (`film_base_nn_10`): the trainer learns from + scores the 8 COLOUR
+  rolls only, so the retrain's weights are BYTE-IDENTICAL to
+  `nn_base_10Dec2026`. The verdict still said ADOPT (a tie passes). Adopting
+  it renames the stage, and a stage digest holds the model's NAME. So the old
+  crop no longer matched its upstream, and a lost crop verdict (sure: the colour
+  crop's data didn't change) would have STOPPED the chain before the steps the
+  new roll changes. That first chain was stopped at the crop, the duplicate
+  (`nn_base_12Dec2026` + `chain_12Dec2026_2_film_base`) removed, and the chain
+  resumed at crop on `chain_10Dec2026_orient`. The two sessions stay as history.
+- **colour crop** (`crop_nn_23`) not adopted: 4/8, 2.2350 vs 2.2116 (+1%) — a
+  re-run on unchanged data (colour rolls only, same film base; GPU noise ±0.002
+  per roll vs crop_nn_21).
+- **mono crop** (`crop_nn_24`) NOT adopted: 3/5 (needs 4), total 4.3471 → 3.8681
+  (−11%). Held-out vs held-out (crop_nn_22's folds): 1905-1 1.498 → 1.219 (median
+  worst-edge error 1.85% → 0.75%, but slips past the edge on 25 frames vs 1, 17 of
+  them > 0.3% of the area, worst 1.84%); 2209-3 1.039 → 0.772 (better on every
+  measure); 2112-2201-1 0.814 → 0.789 (its baseline is fair: the base never saw
+  it); 2306-07-1 0.465 → 0.514; 2308-10-1 0.533 → 0.574. Left to the user.
+- **inversion** (`inversion_nn_direct_23`) not adopted: colour 5/8, every roll
+  within ±0.0000 of its § baseline (unchanged data). The B&W prior with the
+  scanner roll LOST on all 4 camera B&W rolls (§: 1905-1 0.0416 → 0.0452, 2209-3
+  0.0227 → 0.0237, 2306-07-1 0.0131 → 0.0140, 2308-10-1 0.0222 → 0.0241; the
+  scanner roll itself 0.0037 both — held out, its prior IS the current one). The
+  scanner roll's look pulls the 5-roll mean away from the camera rolls; the
+  current prior was carried.
+- **orientation** (`orientation_nn_02`) ADOPTED: wrong 5 → 3 of 485 (§ on every
+  old roll), fixed 3, newly wrong 1 (2406-07-1 DSC_0010, flagged, 0.63); misses
+  1905-1 Dslr0108, 2406-07-1 DSC_0010, 2511-12-1 DSC_0028; the new roll 0/37
+  wrong → `nn_orient_12Dec2026` → preset **`chain_12Dec2026`** (=
+  `chain_10Dec2026_orient` with that orientation stage).
+- **Activated 2026-12-12** (only a winning step changed; the user's rule:
+  apply what's better): `presets/active.txt`, `default.json`, the 12 configs'
+  base preset. Production check on temp copies (2112-2201-1 + 2406-07-1): 37/37
+  each, `negadoctor_results.txt` byte-identical to `chain_10Dec2026_orient`'s,
+  suggestions 37/37 = the approved turn under both (in-sample). Revert =
+  `chain_10Dec2026_orient` in active.txt.
+- **What a B&W-only GT roll reaches:** the mono crop, the B&W prior and the
+  orientation. The film base, colour crop and colour inversion never see B&W
+  rolls, so their retrains only reproduce themselves; `--start-at crop_bw` saves
+  ~1 h 45 then. The scanner roll's approved film base trains nothing.
+
 ### Kept fold models + refold (2026-12-10) — `tests/heldout_baseline.py`
 
 The user, on chain 10Dec2026's 0/8 inversion verdict: "if gt changed, who cares
@@ -2721,6 +2815,10 @@ matter decides (a prior against 180° is fine). Full record:
   2406-07-1 + 1905-1, in-sample): every suggestion = the approved turn, params
   byte-identical with and without the model, +0.01–0.04 s a frame
   (`_PROG_W_ORIENT` 0.25 joins B2's progress weight when a model is named).
+  **Retrained 2026-12-12** with the 13th roll (2112-2201-1):
+  `nn_orient_12Dec2026` (session `2026-12-12_051619_orientation_nn_02`, 5 → 3
+  wrong of 485 held out) in preset `chain_12Dec2026`, active since — see
+  "Retrain chain 12Dec2026".
 - **Experiment** (`tests/orientation_nn_experiment.py`,
   `orientation_nn_finetune.py`, both torch): never turn 37; small CNN from
   scratch 27; EfficientNet-B0 / RegNet / ResNet18 frozen 7–15; ConvNeXt-tiny or

@@ -1,0 +1,16 @@
+{
+  "kind": "film_base_nn",
+  "rolls": [],
+  "comment": "EXPERIMENT, LOST 2026-12-12 (session 2026-12-12_084613_film_base_nn_13: colour identical to train_bw=0, B&W wrong 0 -> 2: 1905-1 0.002 -> 0.088, 2209-3 0.016 -> 0.562 D). NN film base with a SEPARATE B&W network (train_bw=2): the colour network trains on the colour rolls only (as film_base_nn_cv), a second network on the B&W rolls only, run only on B&W rolls; both in one model. Leave-one-roll-out verdict over colour + B&W rolls vs the base preset's own film base + the final model.",
+  "fit": {
+    "method": "train",
+    "cross_validate": true,
+    "cv_final_fit": true,
+    "base_preset": "chain_12Dec2026",
+    "hidden": "16",
+    "ensemble": 5,
+    "mode_radius": 0.01,
+    "bias": 1,
+    "train_bw": 2
+  }
+}

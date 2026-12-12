@@ -5,6 +5,6 @@
   "fit": {
     "method": "evaluate",
     "model": "",
-    "base_preset": "chain_10Dec2026_orient"
+    "base_preset": "chain_12Dec2026"
   }
 }
