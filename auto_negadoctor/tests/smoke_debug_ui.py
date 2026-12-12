@@ -1190,19 +1190,19 @@ def main():
             fits(app._wheel_wrap.parentWidget().height(), "real pane")
         step("wheel_resize", wheel_resize)
 
-        # Pane reflow: on a wide window the height-fit image leaves horizontal
-        # slack; reflow must hand it to the item panel (not leave pillarbox).
-        def pane_reflow():
+        # No pane reflow (user, 2026-12-12): a wide window / tall frame leaves
+        # horizontal slack beside the height-fit image, but the right panel
+        # keeps its width (the same for portrait and landscape frames).
+        def pane_no_reflow():
+            before = app.paned.sizes()[2]
             app.root.resize(2200, 760)
             qapp.processEvents()
             app._reflow_panes()
             qapp.processEvents()
             iw = app.paned.sizes()[2]
-            item_min = app.scaled(app.ITEM_PANEL_WIDTH)
-            item_max = int(sum(app.paned.sizes()) * app.REFLOW_ITEM_MAX_FRAC)
-            assert item_min - 2 <= iw <= item_max + 2, \
-                f"item pane width {iw} outside [{item_min}, {item_max}]"
-        step("pane_reflow", pane_reflow)
+            assert abs(iw - before) <= 2, \
+                f"item pane width changed {before} -> {iw}"
+        step("pane_no_reflow", pane_no_reflow)
 
         # View toggles
         step("view_negative", lambda: app._toggle_view())

@@ -426,7 +426,9 @@ class NegadoctorDebugUI(DebugUIBase):
     WINDOW_TITLE = "Auto Negadoctor Debug UI"
     HAS_ITEM_PANEL_FOOTER = True   # color wheels live below the item table
     ITEM_PANEL_WIDTH = 360         # wider so the color wheels have room to grow
-    REFLOW_TO_IMAGE = True         # give pillarbox width to the wheels/table
+    # No reflow (user, 2026-12-12): a portrait frame must not widen the right
+    # panel — it keeps the landscape width, so a zoomed-in image has the room.
+    REFLOW_TO_IMAGE = False
     SHOW_BOTTOM_BUTTONS = False    # all actions are on the menu bar + toolbar
 
     # Annotate-and-apply flow (Lua AutoNegadoctor_Annotate_Apply): when set, the
