@@ -405,12 +405,16 @@ drops its history entry and the instance never shows up. The base instance
 (priority already present, typically 0) needs no change. When the image uses a
 built-in order (no iop_order_list), the full list is synthesized from
 IOP_ORDER_TEMPLATES so the new instance can be placed — right after the
-operation's last instance (adjacent in pipe order).
+operation's last instance (adjacent in pipe order), or, when `after_op` +
+`after_prio` are given, right after that pair (e.g. an exposure instance placed
+right after a rasterfile instance it reads the raster mask of; an error when
+that pair isn't listed).
 Returns the (possibly unchanged) content, whether it changed, and a note for the
 caller's log (nil when there is nothing to say; an error when `modified` is
 false for a priority that needed adding).
 ]]
-function M.add_instance_to_iop_order(xmp_content, operation, multi_priority)
+function M.add_instance_to_iop_order(xmp_content, operation, multi_priority,
+                                     after_op, after_prio)
   local list = xmp_content:match('darktable:iop_order_list="([^"]*)"')
   local need_inject = false
   if not list then
@@ -427,19 +431,28 @@ function M.add_instance_to_iop_order(xmp_content, operation, multi_priority)
   end
 
   local tokens = iop_tokens(list)
-  -- the last entry for this operation; note if our exact pair already exists
+  -- the last entry for this operation (or the anchor pair); note if our exact
+  -- pair already exists
   local last_idx, already = nil, false
   for i = 1, #tokens - 1, 2 do
-    if tokens[i] == operation then
+    if after_op then
+      if tokens[i] == after_op and tonumber(tokens[i + 1]) == after_prio then
+        last_idx = i
+      end
+    elseif tokens[i] == operation then
       last_idx = i
-      if tonumber(tokens[i + 1]) == multi_priority then already = true end
+    end
+    if tokens[i] == operation and tonumber(tokens[i + 1]) == multi_priority then
+      already = true
     end
   end
   if already then
     return xmp_content, false, nil       -- e.g. base priority 0 already listed
   end
   if not last_idx then
-    return xmp_content, false, string.format(
+    return xmp_content, false, after_op and string.format(
+      "%s,%s absent from iop_order_list; not inserting %s,%d", after_op,
+      tostring(after_prio), operation, multi_priority) or string.format(
       "Operation %s absent from iop_order_list; not inserting", operation)
   end
   -- last_idx is the name token; +2/+3 land just past its pair

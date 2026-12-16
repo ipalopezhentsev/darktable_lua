@@ -162,6 +162,17 @@ def check_roll(roll):
     if no_debug:
         problems.append(f"annotations without their *_debug_nega.json beside them: "
                         f"{_short(no_debug)}")
+    # a film-scanner roll's look approved under an older scanner-banding fix than
+    # today's: calibration decodes its frames with today's (specs/12)
+    import banding_pattern
+    old_band = sorted(s for s, b in rqt.gt_shown_banding(fixtures).items()
+                      if s in stems and b["version"] != banding_pattern.VERSION)
+    if old_band and "look" in kinds:
+        problems.append(
+            f"the look of {_short(old_band)} was approved with an older scanner-"
+            "banding fix than today's (calibration decodes the frames with "
+            "today's): open the session in the debug UI, Ground truth -> Update "
+            "scanner banding fix, then Save as new")
     for ref, gone in sorted(_missing_models(fixtures, looks).items()):
         problems.append(
             f"inversion model {ref!r} can't be loaded, and the look of "

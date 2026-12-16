@@ -333,13 +333,16 @@ def run(args):
                                    args.clusters, args.context, args.max_frames)
         ds, roll = by_roll[held], rolls[held]
         vig = _shown_vignettes(rqt, roll)
+        # a film-scanner roll: the banding fix your picture was shown with
+        bands = {s: b["bands"] for s, b in rqt.gt_shown_banding(roll["fixtures"]).items()}
         k_of = {data.stems[i]: k for k, i in enumerate(te)}
         for sh in sheets:
             columns = []
             for s in sh["stems"]:
                 k = k_of[s]
                 i, j = te[k], ds["stems"].index(s)
-                lin = an.load_frame(str(roll["dir"] / f"{s}.tif"), vig.get(s))[1]
+                lin = an.load_frame(str(roll["dir"] / f"{s}.tif"), vig.get(s),
+                                    bands.get(s))[1]
                 h, w = lin.shape[:2]
                 l, t, r, b = (int(v) for v in ds["score_border"][j])
                 crop = np.ascontiguousarray(lin[t:h - b, l:w - r])

@@ -149,6 +149,12 @@ WB_CH_COLORS = ("#ff8888", "#88dd88", "#88bbff")
 CROP_NAME = "crop"
 CROP_KEY = "8"
 
+# A film-scanner roll's faint column pattern (banding_pattern.py, specs/12
+# "Faint bands"): your strength of its correction per frame, 0 .. 200% (the
+# toolbar slider; the wheel over it steps PATTERN_STRENGTH_STEP).
+PATTERN_STRENGTH_MAX = 2.0
+PATTERN_STRENGTH_STEP = 0.05
+
 # Snapshot: the per-frame annotation fields captured by "Snapshot current
 # settings" (S) and put back by "Restore to snapshot" (Z). These are the whole
 # editable look — patch/print/wb corrections, crop and notes.
@@ -472,6 +478,9 @@ class NegadoctorDebugUI(DebugUIBase):
         # the session moves onto darktable's active preset (_rebase_off_gone_models)
         self._gone_refs = set()
         self._rebase_note = None
+        # the info text once "Update scanner banding fix" lands (_update_banding_fix)
+        self._banding_note = None
+        self._edits_at_open = {}           # _snapshot_edits
         # {stem: edit state}: frames whose saved `shown` record is kept (a GT
         # preset switch could not rebuild their picture exactly) — _record_kept
         self._keep_record = {}
@@ -502,6 +511,7 @@ class NegadoctorDebugUI(DebugUIBase):
         self._gt_frozen = (self._gt_frozen_kinds(self._gt_source or session_dir)
                            if session_dir and not self.run_mode else frozenset())
         super().__init__(session_dir)
+        self._snapshot_edits()
         # Run mode (Lua launches --run): the full UI is already built and shown
         # (empty); analyze the roll on a background thread and stream each frame
         # into the view as it finalizes, with the toolbar progress bar — the same
@@ -510,6 +520,10 @@ class NegadoctorDebugUI(DebugUIBase):
             self.after(150, self._start_initial_analysis)
         if self._gone_refs and self.alive:
             self.after(200, self._rebase_off_gone_models)
+        elif self._gt_source is not None and self.alive:
+            # a saved session with an older scanner-banding fix: say how to update
+            # (the move off a gone model above re-analyses anyway — today's fix)
+            self.after(400, self._note_banding_outdated)
         # Calibration review. If the session opened EMPTY (meta-only), build the
         # first roll IN-WINDOW now (same path as a roll switch) so the window
         # appears immediately instead of blocking before launch; prefetch of the
@@ -604,6 +618,119 @@ class NegadoctorDebugUI(DebugUIBase):
             target, base_override=ovr,
             message=f"Model {', '.join(gone)} is gone — moving this session onto "
                     f"'{target}' (your approved picture is kept)…")
+
+    # -- a saved ground-truth session's scanner-banding fix, brought up to date --
+    # (2026-12-16, the user, roll 2208-1: "when I open GT for it, I see the new
+    # algo is not applied … I want to open that GT and apply todays banding
+    # fixes for it and save the new GT and then participate in calibration".
+    # A session keeps the fix it was saved with — its frames' `banding` — so a
+    # newer fix (faint bands, offset columns) reaches it only by this update.)
+    def _scanner_sources(self):
+        """{stem: scanner file} (source_paths.txt next to the negatives) of a
+        film-scanner roll, or None for a camera scan (its EXIF has shutter
+        times; no banding analysis runs there)."""
+        import auto_negadoctor as an
+        paths = self._source_image_paths()
+        if not paths:
+            return None
+        exif = an.parse_exif_params(self._find_exif_params(paths))
+        if an.camera_scan(paths, exif):
+            return None
+        out = {}
+        for d in sorted({str(Path(p).parent) for p in paths}):
+            out.update(an.parse_source_paths(os.path.join(d, "source_paths.txt")))
+        return out
+
+    def _banding_outdated(self):
+        """Why this saved ground-truth session's scanner-banding fix is not
+        today's (a short text), or None: it is today's, the roll is a camera
+        scan, or the window is no saved session. Today's = the
+        banding_pattern.VERSION stamped into every frame's `banding_roll`
+        (since 2026-12-16)."""
+        if (self._gt_source is None or self.run_mode
+                or getattr(self, "review_mode", False) or not self.images):
+            return None
+        import banding_pattern
+        rolls = [im.get("banding_roll") for im in self.images]
+        if not any(r is not None for r in rolls):
+            if self._scanner_sources() is None:
+                return None
+            return "saved before the scanner-banding fix existed"
+        if all(r is None or r.get("version") == banding_pattern.VERSION for r in rolls):
+            return None
+        if any(b and not b[0].get("pattern")
+               for b in (im.get("banding") for im in self.images)):
+            return "an older fix: the main stripe only, no faint bands / offset columns"
+        return "an older version of the fix"
+
+    def _note_banding_outdated(self):
+        why = self._banding_outdated() if self.alive and not self._reanalyzing else None
+        if why:
+            self._set_info_text(
+                f"This session's scanner-banding fix is {why}. Ground truth → "
+                "Update scanner banding fix brings it to today's analysis: the "
+                "picture you approved (film base, crops, look) is kept, only the "
+                "bands go. Then Save as new to keep it (calibration reads the "
+                "saved sessions).")
+
+    def _confirm_update_banding(self, label):
+        """Ask before the (minute-long) re-analysis. True = go."""
+        r = QtWidgets.QMessageBox.question(
+            self.root, "Update scanner banding fix",
+            f"Re-run this session's analysis under preset '{label}' with today's "
+            "scanner-banding fix?\n\nThe picture you approved (film base, crops, "
+            "look) is kept as your overrides; only the bands go. The saved session "
+            "doesn't change until you Save as new.")
+        return r == QtWidgets.QMessageBox.StandardButton.Yes
+
+    def _update_banding_fix(self, confirm=True):
+        """Ground truth → Update scanner banding fix: re-runs the analysis under
+        the session's own preset — today's scanner-banding fix comes with it
+        (process_roll finds the scanner files through source_paths.txt next to
+        the roll's TIFFs) — exactly like a preset switch in a saved session: the
+        new analysis gives the AUTO values, and the picture you approved (film
+        base, crops, look) is kept as your overrides (_gt_capture /
+        _gt_materialize). Only the working copy changes (closing asks): Save as
+        new keeps it, and calibration then trains on the corrected frames."""
+        if self._reanalyzing or not self.images:
+            return
+        if self._gt_source is None:
+            self._set_info_text("Updating the scanner-banding fix is for a saved "
+                                "ground-truth session (a fresh run has today's).")
+            return
+        sources = self._scanner_sources()
+        if sources is None:
+            self._set_info_text("This roll is a camera scan: no scanner banding to "
+                                "update.")
+            return
+        missing = [im["stem"] for im in self.images
+                   if not (sources.get(im["stem"]) and Path(sources[im["stem"]]).is_file())]
+        if missing:
+            self._set_info_text(
+                f"Can't update the scanner-banding fix: {len(missing)} frame(s) have "
+                f"no scanner file ({', '.join(missing[:4])}"
+                f"{' …' if len(missing) > 4 else ''}; source_paths.txt next to the "
+                "roll's TIFFs names them). Their fix would be lost, so nothing ran.")
+            return
+        label = self._current_preset_label
+        ovr = self._override_for_analysis()
+        if self._gt_frozen & {"film_base", "look"}:
+            ovr = self._approved_base_override()
+            if ovr is None:
+                self._set_info_text(
+                    "Can't update the scanner-banding fix here: this ground-truth "
+                    "session's stored settings don't say which film base you "
+                    "approved, so the new analysis couldn't keep it.")
+                return
+        if confirm and not self._confirm_update_banding(label):
+            return
+        self._banding_note = (
+            "Scanner-banding fix updated to today's analysis (the main stripe, the "
+            "faint bands and the offset columns). Save as new to keep it.")
+        self._start_reanalysis(
+            label, base_override=ovr, intent="banding",
+            message="Updating the scanner-banding fix to today's analysis (your "
+                    "approved picture is kept)…")
 
     def _repair_missing_exif(self, images):
         """Self-heal a loaded base whose exif was lost (`missing_exif=True`) — e.g.
@@ -993,6 +1120,9 @@ class NegadoctorDebugUI(DebugUIBase):
             # your turn of the frame: a darktable flip code RELATIVE TO THE
             # EXPORT (orientation.py); None = darktable's own (_auto_turn)
             "orientation": None,
+            # a film-scanner roll's faint column pattern (banding_pattern.py):
+            # your strength of its correction (0..2); None = the analysis' 1.0
+            "banding_strength": None,
         }
 
     def serialize_annotations(self, stem):
@@ -1047,6 +1177,8 @@ class NegadoctorDebugUI(DebugUIBase):
         if ann.get("orientation") is not None and img_dict is not None:
             out["orientation"] = {"auto": self._auto_turn(img_dict),
                                   "corrected": int(ann["orientation"])}
+        if ann.get("banding_strength") is not None:
+            out["banding_strength"] = round(float(ann["banding_strength"]), 4)
         # what the frame SHOWS (params, crop, vignette, film base, its turn) —
         # calibration trains on exactly this picture (see _shown_record)
         if img_dict is not None and not getattr(self, "review_mode", False):
@@ -1117,6 +1249,14 @@ class NegadoctorDebugUI(DebugUIBase):
                     ann["orientation"] = code
             except (KeyError, ValueError, TypeError):
                 pass
+        k = data.get("banding_strength")
+        if k is not None:
+            try:
+                k = float(k)
+                if math.isfinite(k):
+                    ann["banding_strength"] = min(PATTERN_STRENGTH_MAX, max(0.0, k))
+            except (ValueError, TypeError):
+                pass
 
     # ------------------------------------------------------------------
     # Patch geometry helpers
@@ -1155,6 +1295,27 @@ class NegadoctorDebugUI(DebugUIBase):
     # Negative-space color access (live wb feedback for corrections)
     # ------------------------------------------------------------------
 
+    def _pattern_strength(self, img_dict):
+        """Your strength of the frame's faint-band correction (0..2; 1.0 = the
+        analysis' own), from the annotations."""
+        ann = (getattr(self, "annotations", None) or {}).get(img_dict["stem"]) or {}
+        v = ann.get("banding_strength")
+        return 1.0 if v is None else float(v)
+
+    def _frame_bands(self, img_dict):
+        """The frame's scanner-banding fix (img_dict["banding"]) with YOUR
+        strength of its faint pattern (a copy when it differs; the analysis'
+        dicts are never changed)."""
+        bands = img_dict.get("banding")
+        if not bands or not bands[0].get("pattern"):
+            return bands
+        k = self._pattern_strength(img_dict)
+        if k == float(bands[0]["pattern"].get("strength", 1.0)):
+            return bands
+        out = [dict(b) for b in bands]
+        out[0]["pattern"] = dict(out[0]["pattern"], strength=k)
+        return out
+
     def _neg_lin(self, img_dict):
         """Linearized negative of the current frame (cached). Uses the
         pipeline loader (full TIFF precision) WITH the roll's vignette
@@ -1169,9 +1330,10 @@ class NegadoctorDebugUI(DebugUIBase):
         if loader is not None:
             return loader(img_dict)
         vig = img_dict.get("vignette") if getattr(self, "vignette_on", True) else None
-        bands = img_dict.get("banding") if getattr(self, "banding_on", True) else None
+        bands = self._frame_bands(img_dict) if getattr(self, "banding_on", True) else None
         key = (img_dict["stem"], bool(getattr(self, "vignette_on", True)),
                bool(getattr(self, "banding_on", True)),
+               self._pattern_strength(img_dict),
                getattr(self, "review_source", None))
         if getattr(self, "_neg_cache_key", None) == key:
             return self._neg_cache
@@ -1216,7 +1378,7 @@ class NegadoctorDebugUI(DebugUIBase):
                     try:
                         lin = auto_negadoctor.load_frame(
                             path, img_dict.get("vignette") if vig_on else None,
-                            img_dict.get("banding") if band_on else None)[1]
+                            self._frame_bands(img_dict) if band_on else None)[1]
                     except Exception:
                         lin = None
                 memo[stem] = lin
@@ -1268,7 +1430,7 @@ class NegadoctorDebugUI(DebugUIBase):
         if not path or not Path(path).exists() or not params:
             raise FileNotFoundError("no source negative")
         lin = auto_negadoctor.load_frame(path, img_dict.get("vignette"),
-                                         img_dict.get("banding"))[1]
+                                         self._frame_bands(img_dict))[1]
         h, w = lin.shape[:2]
         longest = max(h, w)
         if longest > self._THUMB_RENDER_MAX:
@@ -1556,43 +1718,66 @@ class NegadoctorDebugUI(DebugUIBase):
         print(f"Applied results written to: {path} ({len(lines)} frame(s))")
         self._write_banding_results(todo)
 
-    def _shown_flip_code(self, img_dict):
-        """The flip code (0..7) darktable will show this frame with after the
-        apply — the frame darktable draws our banding mask in (exposure runs
-        after its flip) — or None when not known."""
-        st = self._orient_states().get(img_dict["stem"]) or {}
-        flip, _turn = self._apply_flip(img_dict)
-        if flip is None or flip[0] == st.get("now"):
-            return st.get("now_code")
-        return flip[0]
+    def _source_paths(self):
+        """{stem: the frame's source file} from the source_paths.txt of this
+        session (or of the saved session's roll folder); {} when there is none."""
+        import auto_negadoctor as an
+        for d in (self.session_dir, getattr(self, "_gt_source", None)):
+            if not d:
+                continue
+            for cand in (Path(d), Path(d).parent):
+                if (cand / "source_paths.txt").is_file():
+                    return an.parse_source_paths(str(cand / "source_paths.txt"))
+        return {}
+
+    def _banding_design(self, img, sources):
+        """banding_pattern.design of the frame's whole banding fix (its main
+        stripes + the faint bands and offset columns at your strength), its
+        mask file written next to the scanner file — or None (no bands, no
+        scanner file, or the file can't be written: darktable then gets no fix,
+        never one whose mask is missing)."""
+        import banding_pattern
+        bands = img.get("banding")
+        if not bands:
+            return None
+        src = sources.get(img["stem"])
+        if not src or not os.path.isfile(src):
+            print(f"  {img['stem']}: scanner banding not fixed — scanner file not "
+                  f"found ({src or 'no source_paths.txt entry'})")
+            return None
+        try:
+            des = banding_pattern.design(bands, src, self._pattern_strength(img))
+            if des is not None:
+                banding_pattern.write_pfm(des)
+            return des
+        except Exception as e:
+            print(f"  {img['stem']}: scanner banding not fixed ({e})")
+            return None
 
     def _write_banding_results(self, images):
         """banding_results.txt (specs/12) for the Lua apply: per frame of a
-        scanner roll, our exposure instance + its drawn mask (banding.design, in
-        the frame darktable will show: _shown_flip_code), or NOBAND (the Lua
-        side then removes an earlier fix of ours). Written only when the roll was
-        looked at (a scanner roll); otherwise a stale file is removed, so darktable
-        is never given another session's fix."""
+        scanner roll its whole banding fix — the main stripes, the faint bands
+        and offset columns at your strength — as ONE mask file next to the
+        scanner file + PATTERN (3 rasterfile + 3 exposure instances), or
+        NOPATTERN (the Lua side then turns earlier ones of ours off; either way
+        a frame's retired drawn instance goes off). Written only when the roll
+        was looked at (a scanner roll); otherwise a stale file is removed, so
+        darktable is never given another session's fix."""
         import banding
+        import banding_pattern
         path = Path(self.handoff_dir()) / banding.RESULTS_FILENAME
         if not any(img.get("banding_roll") is not None for img in images):
             path.unlink(missing_ok=True)
             return
+        sources = self._source_paths()
         lines, fixed = [], 0
         for img in images:
-            des = None
-            if img.get("banding"):
-                try:
-                    des = banding.design(img["banding"],
-                                         flip_code=self._shown_flip_code(img))
-                except Exception as e:   # pragma: no cover - defensive
-                    print(f"  {img['stem']}: banding design failed ({e}); no fix")
-                    des = None
+            des = self._banding_design(img, sources)
             fixed += des is not None
-            lines += banding.results_lines(img["stem"], des)
+            lines += banding_pattern.results_lines(img["stem"], des)
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         print(f"Banding results written to: {path} ({fixed} of {len(images)} "
-              "frame(s) fixed)")
+              f"frame(s) fixed)")
 
     def _on_close(self):
         # Flush the active preset into the session one last time before the base
@@ -2112,6 +2297,14 @@ class NegadoctorDebugUI(DebugUIBase):
         cmd(adj, "Snapshot current settings", self._take_snapshot, "S")
         cmd(adj, "Restore to snapshot", self._restore_snapshot, "Z")
         cmd(adj, "Compare with snapshot", self._toggle_snapshot_compare, "D")
+        adj.addSeparator()
+        faint = self.menu_cascade(adj, "Faint scanner bands (film-scanner rolls)")
+        cmd(faint, f"Stronger (+{PATTERN_STRENGTH_STEP:.0%})",
+            lambda: self._step_pattern_strength(1))
+        cmd(faint, f"Weaker (−{PATTERN_STRENGTH_STEP:.0%})",
+            lambda: self._step_pattern_strength(-1))
+        cmd(faint, "Back to 100% (the analysis' own)",
+            lambda: self._set_pattern_strength(1.0))
 
         # Ground truth: only a session with fresh exports (the darktable action)
         # has the TIFFs + EXIF a ground-truth roll needs.
@@ -2123,6 +2316,8 @@ class NegadoctorDebugUI(DebugUIBase):
             # darktable's Apply From Folder): read-only, this keeps your edits
             gt = self.menu_cascade(menubar, "Ground truth")
             cmd(gt, "Save as new ground-truth session…", self._save_as_new_gt_session)
+            cmd(gt, "Update scanner banding fix (film-scanner rolls)…",
+                self._update_banding_fix)
 
     def extend_help_menu(self, helpm):
         self.menu_command(helpm, "Marker legend…", self._show_legend)
@@ -2167,6 +2362,7 @@ class NegadoctorDebugUI(DebugUIBase):
                                    "every frame): show the frame with or without "
                                    "their correction, before/after (K). darktable "
                                    "gets the fix on apply either way.")
+        self._build_pattern_ctrl(row)
         self._update_banding_btn()
         self.review_btn = btn("Source —", self._toggle_review_source,
                               tip="Cycle the calibration-review source: fitted / "
@@ -2703,7 +2899,9 @@ class NegadoctorDebugUI(DebugUIBase):
         your overrides — X then shows the new preset's own look, and resetting
         an override falls back to it. `intent` "preset" = a preset switch (keeps
         film base, crops and look); "base" = you set / cleared the film base
-        yourself (keeps the crops; the look follows the new base)."""
+        yourself (keeps the crops; the look follows the new base); "banding" =
+        Update scanner banding fix (a preset switch whose look comes from the
+        saved records of the frames you haven't edited, _gt_capture)."""
         # the automatic move off a deleted model (_rebase_off_gone_models) is no
         # edit of yours: what it gives is where the working copy starts. Anything
         # you changed before it landed stays unsaved.
@@ -2740,11 +2938,15 @@ class NegadoctorDebugUI(DebugUIBase):
         if self._rebase_note:
             note = self._rebase_note + ("\n" + note if note else "")
             self._rebase_note = None
+        if self._banding_note:
+            note = self._banding_note + ("\n" + note if note else "")
+            self._banding_note = None
         self._session_switched = True
         self._persist_active_session(label, also=touched)
         if auto_move:
             self._add_gt_roll().set_baseline(self._gt_work)
             self._gt_force_dirty = self._gt_force_dirty or edited_before
+            self._snapshot_edits()
         self._after_reanalysis(label)
         if note:
             self._set_info_text(note)
@@ -2828,6 +3030,28 @@ class NegadoctorDebugUI(DebugUIBase):
         ann = self.annotations[stem]
         return json.dumps({k: ann.get(k) for k in SNAPSHOT_FIELDS if k != "patch_notes"},
                           sort_keys=True, default=str)
+
+    def _snapshot_edits(self):
+        """Remember your edits of every frame as the saved session holds them
+        (at open, after the automatic move off a gone model, after a Save as
+        new): a frame still the same at a banding update shows what you
+        approved only in its saved record (_gt_capture)."""
+        self._edits_at_open = ({s: self._edit_state(s) for s in self.annotations}
+                               if getattr(self, "_gt_source", None) is not None
+                               and getattr(self, "annotations", None) else {})
+
+    def _source_shown(self, stem):
+        """The `shown` record of a frame in the SAVED session (not the working
+        copy, where an auto-save writes what the screen shows now), or None."""
+        if getattr(self, "_gt_source", None) is None:
+            return None
+        try:
+            with open(self._gt_source / f"{stem}{self.ANNOTATION_SUFFIX}",
+                      encoding="utf-8") as fh:
+                rec = json.load(fh).get("shown")
+        except (OSError, ValueError, AttributeError):
+            return None
+        return rec if isinstance(rec, dict) else None
 
     def _record_kept(self, stem):
         """True while the frame's saved `shown` record must stay as it is: a GT
@@ -2954,22 +3178,35 @@ class NegadoctorDebugUI(DebugUIBase):
         neutralization (look approved; the params only on a preset switch — a film
         base you change yourself re-derives the look). Plus, on a preset switch with the film base or the look
         approved and no film base of yours set, the approved film base to pin as
-        your override (`pin`), so the new preset computes on it."""
+        your override (`pin`), so the new preset computes on it.
+
+        `intent` "banding" (Ground truth → Update scanner banding fix) is a
+        preset switch whose look comes from the SAVED session's record on every
+        frame you haven't edited in this window: today's code may re-derive a
+        corrected crop's look a little differently from what you approved
+        (2208-1, 2026-12-16: the main stripe's preview moved ~0.4 px with the
+        export_scale fix, so 36 of 38 re-runs of the NN differed slightly)."""
         frozen = self._gt_frozen
         look = "look" in frozen
+        switch = intent in ("preset", "banding")
         state = {"pin": None, "frames": {}}
-        if (intent == "preset" and frozen & {"film_base", "look"}
+        if (switch and frozen & {"film_base", "look"}
                 and not self.global_base_override):
             state["pin"] = self._approved_base_override()
         shown = {}
-        if look and intent == "preset":
+        if look and switch:
             # where the screen can't show the approved picture any more (its
             # model is gone), or a frame keeps its saved record, the record IS it
             for img in self.images:
-                if self._frame_model_gone(img) or self._record_kept(img["stem"]):
-                    rec = self._saved_shown(img["stem"])
-                    if rec and rec.get("params"):
-                        shown[img["stem"]] = copy.deepcopy(rec["params"])
+                s = img["stem"]
+                rec = None
+                if self._frame_model_gone(img) or self._record_kept(s):
+                    rec = self._saved_shown(s)
+                elif (intent == "banding" and s in self._edits_at_open
+                      and self._edits_at_open[s] == self._edit_state(s)):
+                    rec = self._source_shown(s)
+                if rec and rec.get("params"):
+                    shown[s] = copy.deepcopy(rec["params"])
             rest = [img for img in self.images if img["stem"] not in shown]
             if rest:
                 shown.update(self._shown_params_of(rest, "Reading your approved look"))
@@ -3456,6 +3693,7 @@ class NegadoctorDebugUI(DebugUIBase):
         self._gt_force_dirty = False
         self._session_switched = False      # the new session holds the preset
         self._gt_frozen = self._gt_frozen_kinds(self._gt_source)   # what IT approved
+        self._snapshot_edits()              # …and its records are what you saw now
         self._update_title()
 
     def _ask_unsaved_gt(self):
@@ -3644,6 +3882,7 @@ class NegadoctorDebugUI(DebugUIBase):
             self.preset_var.set(self._current_preset_label)
             self._base_reanalysis_pending = False   # don't loop on a failing run
             self._rebase_note = None
+            self._banding_note = None
             return
         # Memoize so a later switch back to this preset (+ film base) is instant
         # (see _preset_cache note in init_selection_state).
@@ -4184,6 +4423,31 @@ class NegadoctorDebugUI(DebugUIBase):
                          f"scan's {'width' if b['axis'] == 'x' else 'height'}, "
                          f"{abs(2.0 ** -float(b['ev']) - 1.0):.1%} at its peak "
                          f"(strength {b['amp']:.2f}× the roll's)")
+            pr = br.get("pattern") or {}
+            if br.get("bands") and pr:
+                trms = pr.get("template_rms")
+                d.append(f"faint bands: on {pr.get('corrected', 0)} frame(s)"
+                         + (f", the roll's pattern {'/'.join(f'{v:.2f}' for v in trms)}% "
+                            "RMS (R/G/B)" if trms else "")
+                         + (f" — {pr['note']}" if pr.get("note") else ""))
+                if pr.get("offsets"):
+                    d.append("offset columns (an amount added to one sensor column): "
+                             + ", ".join(f"{'RGB'[o['ch']]} at sensor {o['s']:+d} "
+                                         f"({o['a'] * 100:+.2f}% of full scale)"
+                                         for o in pr["offsets"]))
+            pat = self._frame_pattern(img_dict)
+            if pat is not None:
+                mix = pat.get("mix") or []
+                d.append(f"  this frame: {'/'.join(f'{v:.2f}' for v in pat['rms'])}% "
+                         "RMS (R/G/B)"
+                         + (f", mix near/roll {mix[1][0]:.2f}/{mix[1][1]:.2f} (G)"
+                            if len(mix) > 1 else "")
+                         + (f", {len(pat['offsets'])} offset column(s)"
+                            if pat.get("offsets") else "")
+                         + f"; your strength {self._pattern_strength(img_dict):.0%}")
+            elif img_dict.get("banding"):
+                why = (br.get("pattern") or {}).get("skipped", {}).get(img_dict["stem"])
+                d.append("  faint bands: none on this frame" + (f" ({why})" if why else ""))
         t = img_dict.get("processing_time_s")
         if t is not None:
             d.append(f"processed in {t:.2f}s")
@@ -5333,6 +5597,99 @@ class NegadoctorDebugUI(DebugUIBase):
                       text="Banding fix ✓" if on else "Banding fix ✗",
                       fg="white" if on else "#ffb060")
         self._set_menu_var("_mv_banding", on)
+        self._update_pattern_ctrl()
+
+    # ---- the faint column pattern's strength (banding_pattern.py) ----------
+
+    @staticmethod
+    def _frame_pattern(img_dict):
+        """The frame's faint-band pattern (banding_pattern.analyse_roll's dict,
+        riding in its first band), or None."""
+        bands = (img_dict or {}).get("banding") or []
+        return bands[0].get("pattern") if bands else None
+
+    def _build_pattern_ctrl(self, row):
+        """Toolbar: 'Faint bands [slider] 100%' — your strength of the frame's
+        faint-band correction, shown on frames that have one."""
+        box = QtWidgets.QWidget()
+        lay = QtWidgets.QHBoxLayout(box)
+        lay.setContentsMargins(4, 0, 4, 0)
+        lay.setSpacing(4)
+        lay.addWidget(label("Faint bands", fg="#cccccc"))
+        sl = FloatSlider(0.0, PATTERN_STRENGTH_MAX, PATTERN_STRENGTH_STEP,
+                         command=self._set_pattern_strength,
+                         on_wheel=lambda e: self._step_pattern_strength(
+                             1 if e.delta > 0 else -1))
+        sl.setFixedWidth(110)
+        sl.set(1.0)
+        lay.addWidget(sl)
+        val = label("100%", fg="white")
+        val.setMinimumWidth(36)
+        lay.addWidget(val)
+        self.attach_tooltip(
+            box, "The scanner's FAINT bands (the fine vertical stripes beside "
+                 "the main one, same place on every frame) and its offset "
+                 "columns (single sensor columns with an amount added, seen in "
+                 "dark areas): how strongly this frame's correction applies — "
+                 "0 = none (the main stripe stays fixed), 100% = as measured, up "
+                 "to 200%. The wheel over the slider steps 5%. Stored with your "
+                 "edits; darktable gets it on apply (Adjust → Faint scanner bands).")
+        row.add_left(box)
+        self.pattern_box, self.pattern_slider, self.pattern_val = box, sl, val
+
+    def _update_pattern_ctrl(self):
+        if not hasattr(self, "pattern_box"):
+            return
+        img = (self.images[self.current_idx]
+               if getattr(self, "images", None)
+               and 0 <= getattr(self, "current_idx", -1) < len(self.images) else None)
+        has = img is not None and self._frame_pattern(img) is not None
+        self.pattern_box.setVisible(bool(has))
+        if not has:
+            return
+        k = self._pattern_strength(img)
+        self.pattern_slider.set(k)
+        self.pattern_slider.setEnabled(bool(self.banding_on))
+        widget_config(self.pattern_val, text=f"{k:.0%}",
+                      fg="white" if abs(k - 1.0) < 1e-9 else "#ffd27f")
+
+    def _set_pattern_strength(self, k):
+        """Your strength of the current frame's faint-band correction (0..2;
+        1.0 = the analysis' own, stored as no edit)."""
+        if not getattr(self, "images", None):
+            return
+        img = self.images[self.current_idx]
+        if self._frame_pattern(img) is None:
+            self._set_info_text("No faint scanner bands on this frame"
+                                + ("" if self._banding_roll() else
+                                   " (not a film-scanner roll)") + ".")
+            self._update_pattern_ctrl()
+            return
+        step = PATTERN_STRENGTH_STEP
+        k = round(min(PATTERN_STRENGTH_MAX, max(0.0, float(k))) / step) * step
+        k = round(k, 4)
+        ann = self.annotations[img["stem"]]
+        new = None if abs(k - 1.0) < 1e-9 else k
+        if new == ann.get("banding_strength"):
+            self._update_pattern_ctrl()
+            return
+        ann["banding_strength"] = new
+        self._update_pattern_ctrl()
+        self._auto_save(img["stem"])
+        # the thumbnail follows on leaving the frame (_bake_corrected_thumb)
+        baked = getattr(self, "_corrected_thumbs", None)
+        if baked is None:
+            baked = self._corrected_thumbs = set()
+        baked.add(self.current_idx)
+        self._schedule_live_render(delay_ms=60)
+        self._update_canvas_status()
+
+    def _step_pattern_strength(self, direction):
+        if not getattr(self, "images", None):
+            return
+        img = self.images[self.current_idx]
+        self._set_pattern_strength(self._pattern_strength(img)
+                                   + direction * PATTERN_STRENGTH_STEP)
 
     def _banding_status(self, img_dict):
         """(text, colour) for the status strip on a scanner roll with bands,
@@ -5351,9 +5708,17 @@ class NegadoctorDebugUI(DebugUIBase):
         if not self.banding_on:
             return (f"SCANNER BANDING NOT CORRECTED in the view (K) — "
                     f"darktable gets the fix on apply", "#ffb060")
+        faint = ""
+        if self._frame_pattern(img_dict) is not None:
+            k = self._pattern_strength(img_dict)
+            faint = f" + faint bands {k:.0%}" if k > 0 else " (faint bands OFF)"
+        if self._banding_outdated():
+            return (f"scanner banding fixed ({len(bands)} stripe"
+                    f"{'s' if len(bands) > 1 else ''}{faint}) with an OLDER fix than "
+                    "today's — Ground truth → Update scanner banding fix", "#ffb060")
         return (f"scanner banding fixed ({len(bands)} stripe"
-                f"{'s' if len(bands) > 1 else ''}, up to {strength:.1%}; K: before)",
-                "#88ccaa")
+                f"{'s' if len(bands) > 1 else ''}, up to {strength:.1%}{faint}; "
+                f"K: before)", "#88ccaa")
 
     def _frame_review_sources(self, img):
         """The review sources available for THIS frame, in cycle order. GT is

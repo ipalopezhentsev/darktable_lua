@@ -23,6 +23,8 @@ import time
 import traceback
 from pathlib import Path
 
+import cv2
+import numpy as np
 from PySide6 import QtCore
 from PySide6.QtCore import Qt
 
@@ -48,9 +50,12 @@ def _roll_is_bw(roll):
 def build_session(bw=False):
     """Run the real pipeline on 3 test frames into a temp session dir.
     Uses the first annotated COLOUR roll's TIFF exports (real export format) —
-    or, with bw=True, the first black & white one (None when there is none)."""
+    or, with bw=True, the first black & white one (None when there is none).
+    A CAMERA roll: the steps expect one (no scanner banding, a holder around the
+    frame); the scanner rolls (2208-1 since 2026-12-13) are tested by
+    banding_toggle / banding_pattern_strength with a roll of their own."""
     rolls = [r for r in rqt.discover_rolls(gt=("crop", "look"))
-             if _roll_is_bw(r) == bw]
+             if _roll_is_bw(r) == bw and an.camera_scan(r["images"], r["exif"])]
     roll = rolls[0] if rolls else None
     if bw and roll is None:
         return None
@@ -867,9 +872,12 @@ def main():
         # K: the scanner-banding fix (specs/12). A camera roll is never looked
         # at, so K says so and changes nothing; a scanner roll (injected here)
         # toggles the view, and the close hand-off writes banding_results.txt
-        # — which the real close must REMOVE again once no frame has a band.
+        # (the main stripe's mask file next to the scanner file + PATTERN; a
+        # frame without its scanner file NOPATTERN) — which the real close must
+        # REMOVE again once no frame has a band.
         def banding_toggle():
             import banding as bd
+            import banding_pattern as bpat
             assert app._banding_roll() is None, "a camera roll carries a banding summary"
             assert app._dispatch_key(FakeKey("k")), "K is not bound"
             assert app.banding_on and not app.banding_btn.isVisible()
@@ -890,6 +898,11 @@ def main():
             for d in app.images:
                 d["banding_roll"] = roll
             img0["banding"] = [band]
+            scans = session / "scans"
+            scans.mkdir(exist_ok=True)
+            scan = scans / f"{img0['stem']}.tif"
+            sp = session / "source_paths.txt"
+            sp_before = sp.read_text(encoding="utf-8") if sp.exists() else None
             try:
                 app._update_banding_btn()
                 assert app.banding_btn.isVisible(), "no banding button on a scanner roll"
@@ -899,23 +912,142 @@ def main():
                 assert "NOT CORRECTED" in app._banding_status(img0)[0]
                 app._toggle_banding()
                 assert app.banding_on
+                # no scanner file: no fix (never one whose mask file is missing)
+                sp.write_text(f"{img0['stem']}|{scan}\n", encoding="utf-8")
                 app._write_banding_results(app.images)
                 lines = (session / bd.RESULTS_FILENAME).read_text().splitlines()
-                heads = [l.split("|")[0] for l in lines if not l.startswith("FORM|")]
-                assert heads.count("BAND") == 1 and \
-                    heads.count("NOBAND") == len(app.images) - 1, heads
-                bl = next(l for l in lines if l.startswith("BAND|"))
-                assert bl.split("|")[1] == img0["stem"], bl
-                nf = int(dict(f.split("=", 1) for f in bl.split("|")[2:])["forms"])
-                assert sum(l.startswith(f"FORM|{img0['stem']}|") for l in lines) == nf
+                assert lines == [f"NOPATTERN|{d['stem']}" for d in app.images], lines
+                # with it: the frame's PATTERN, its mask file = the main stripe's
+                scan.write_bytes(b"not read")
+                app._write_banding_results(app.images)
+                lines = (session / bd.RESULTS_FILENAME).read_text().splitlines()
+                heads = [l.split("|")[0] for l in lines]
+                assert heads.count("PATTERN") == 1 and \
+                    heads.count("NOPATTERN") == len(app.images) - 1, heads
+                pl = next(l for l in lines if l.startswith("PATTERN|"))
+                assert pl.split("|")[1] == img0["stem"], pl
+                pfm = dict(f.split("=", 1) for f in pl.split("|")[2:])["pfm"]
+                want = bpat.design([band], str(scan))
+                assert Path(pfm).parent == scans and \
+                    Path(pfm).read_bytes() == want["data"], "not the stripe's mask file"
+                assert not any(l.startswith(("BAND|", "FORM|", "NOBAND|")) for l in lines)
             finally:
                 for d in app.images:
                     d.pop("banding_roll", None)
                     d.pop("banding", None)
+                if sp_before is None:
+                    sp.unlink(missing_ok=True)
+                else:
+                    sp.write_text(sp_before, encoding="utf-8")
+                shutil.rmtree(scans, ignore_errors=True)
                 app.banding_on = True
                 app._neg_cache_key = None
                 app._update_banding_btn()
         step("banding_toggle", banding_toggle)
+
+        # The faint bands (banding_pattern.py): your strength per frame (toolbar
+        # slider, 0..200%) lands in the annotations, reaches the preview (the
+        # negative reloads) and the hand-off (PATTERN + a mask file next to the
+        # scanner file; 0% = NOPATTERN); the analysis' own dicts never change.
+        def banding_pattern_strength():
+            import banding as bd
+            import banding_pattern as bpat
+            img0 = app.images[app.current_idx]
+            stem = img0["stem"]
+            ew, eh = img0["width"], img0["height"]
+            axis = "x" if ew >= eh else "y"
+            n, m = 2 * max(ew, eh), 2 * min(ew, eh)
+            j0 = int(0.67 * n)
+            gain = [0.97, 0.94, 0.93, 0.93, 0.93, 0.93, 0.94, 0.97]
+            rng = np.random.default_rng(3)
+            e = cv2.GaussianBlur(rng.normal(0, 1, (3, n)), (31, 1), 0)
+            e = 0.004 * e / np.abs(e).max()
+            pat = {"version": bpat.VERSION, "n": n, "corr": bpat.encode_corr(e),
+                   "rms": [0.3, 0.3, 0.3], "mix": [[0.5, 0.5]] * 3, "unit": 1.0,
+                   "strength": 1.0}
+            band = {"axis": axis, "n": n, "w": n if axis == "x" else m,
+                    "h": m if axis == "x" else n, "pos": j0 + 3.5, "amp": 1.0,
+                    "fit_residual": 0.0, "j0": j0, "gain": gain,
+                    "ev": math.log2(min(gain)), "sign": 1, "fold": 0.33,
+                    "export_mirrored": False, "pattern": pat}
+            roll = {"bands": [{"fold": 0.33, "sign": 1, "support": len(app.images)}],
+                    "frames": len(app.images), "corrected": 1, "healed": [],
+                    "skipped": {}, "pattern": {"corrected": 1,
+                                               "template_rms": [0.3, 0.3, 0.3],
+                                               "skipped": {}}}
+            scans = session / "scans"
+            scans.mkdir(exist_ok=True)
+            scan = scans / f"{stem}.tif"
+            scan.write_bytes(b"not read")
+            sp = session / "source_paths.txt"
+            sp_before = sp.read_text(encoding="utf-8") if sp.exists() else None
+            sp.write_text(f"{stem}|{scan}\n", encoding="utf-8")
+            for d in app.images:
+                d["banding_roll"] = roll
+            img0["banding"] = [band]
+            ann_file = session / f"{stem}{app.ANNOTATION_SUFFIX}"
+            try:
+                app._update_banding_btn()
+                assert app.pattern_box.isVisible() or not app.root.isVisible(), \
+                    "no faint-band control on a frame with a pattern"
+                assert app._pattern_strength(img0) == 1.0
+                app._set_pattern_strength(1.5)
+                assert app.annotations[stem]["banding_strength"] == 1.5
+                assert img0["banding"][0]["pattern"]["strength"] == 1.0, \
+                    "the analysis' band dict was changed"
+                assert app._frame_bands(img0)[0]["pattern"]["strength"] == 1.5
+                assert json.loads(ann_file.read_text())["banding_strength"] == 1.5, \
+                    "the strength was not saved with the annotations"
+                assert "faint bands 150%" in app._banding_status(img0)[0], \
+                    app._banding_status(img0)
+                assert app.pattern_val.text() == "150%"
+                app._neg_lin(img0)
+                assert app._neg_cache_key[3] == 1.5, app._neg_cache_key
+                app._step_pattern_strength(1)
+                assert app.annotations[stem]["banding_strength"] == 1.55
+                app._write_banding_results(app.images)
+                lines = (session / bd.RESULTS_FILENAME).read_text().splitlines()
+                pl = [l for l in lines if l.startswith("PATTERN|")]
+                assert len(pl) == 1 and pl[0].split("|")[1] == stem, pl
+                pfm = dict(f.split("=", 1) for f in pl[0].split("|")[2:])["pfm"]
+                assert Path(pfm).is_file() and Path(pfm).parent == scans, pfm
+                want = bpat.design([band], str(scan), 1.55)
+                assert Path(pfm).read_bytes() == want["data"], "mask file not at 155%"
+                assert sum(l.startswith("NOPATTERN|") for l in lines) == len(app.images) - 1
+                app._set_pattern_strength(0.0)
+                app._write_banding_results(app.images)
+                lines = (session / bd.RESULTS_FILENAME).read_text().splitlines()
+                # 0% = no faint bands / offsets; the main stripe's fix stays
+                pl = [l for l in lines if l.startswith("PATTERN|")]
+                assert len(pl) == 1 and pl[0].split("|")[1] == stem, pl
+                pfm0 = dict(f.split("=", 1) for f in pl[0].split("|")[2:])["pfm"]
+                want0 = bpat.design([band], str(scan), 0.0)
+                assert Path(pfm0).read_bytes() == want0["data"] != want["data"], \
+                    "0% is not the main stripe alone"
+                app._set_pattern_strength(1.0)
+                assert app.annotations[stem]["banding_strength"] is None
+                assert "banding_strength" not in json.loads(ann_file.read_text())
+                # a saved strength loads back
+                data = json.loads(ann_file.read_text())
+                data["banding_strength"] = 0.7
+                fresh = app.new_annotation_state(img0)
+                app.annotations[stem] = fresh
+                app.deserialize_annotations(img0, data)
+                assert app.annotations[stem]["banding_strength"] == 0.7
+            finally:
+                app.annotations[stem]["banding_strength"] = None
+                app._auto_save(stem)
+                for d in app.images:
+                    d.pop("banding_roll", None)
+                    d.pop("banding", None)
+                if sp_before is None:
+                    sp.unlink(missing_ok=True)
+                else:
+                    sp.write_text(sp_before, encoding="utf-8")
+                shutil.rmtree(scans, ignore_errors=True)
+                app._neg_cache_key = None
+                app._update_banding_btn()
+        step("banding_pattern_strength", banding_pattern_strength)
 
         # R: cycle fitted(session) -> GT(annotation) -> live(preset) review
         # source. Not a review session here, so R is a no-op; then inject a

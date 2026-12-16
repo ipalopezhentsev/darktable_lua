@@ -114,6 +114,12 @@ def _cache_key(roll, preset):
     for p in roll["images"]:
         st = Path(p).stat()
         h.update(f"{Path(p).name}|{st.st_size}|{int(st.st_mtime)}".encode())
+    # a film-scanner roll's frames carry the scanner-banding fix (process_roll's,
+    # as production's inversion sees them): its version + the scanner files (""
+    # on a camera roll, whose key stays as it was)
+    sig = an.banding_signature(roll["images"], roll.get("exif") or {})
+    if sig:
+        h.update(sig.encode())
     return h.hexdigest()[:16]
 
 
@@ -162,9 +168,12 @@ def build_roll(roll, preset, log=print):
                   else None)
 
     def _lin(fr):
+        # with the scanner-banding fix of a film-scanner roll (the prefix's
+        # cached decodes are already corrected): the negative production's
+        # inversion sees
         got = loaded.get(fr["stem"])
-        return got[1] if got is not None else an.load_frame(fr["path"],
-                                                            fr.get("vignette"))[1]
+        return got[1] if got is not None else an.load_frame(
+            fr["path"], fr.get("vignette"), fr.get("banding"))[1]
 
     summaries = an._map_frames(lambda fr: nd.density_summary(_lin(fr), fr["border"],
                                                              fr["dmin"]),
@@ -186,6 +195,19 @@ def build_roll(roll, preset, log=print):
             f"were approved under another vignette correction than this preset's "
             f"({', '.join(off_vig[:4])}{' …' if len(off_vig) > 4 else ''}); their "
             f"GT picture is rendered on this preset's pixels")
+    # likewise a look approved under an older scanner-banding fix than today's
+    # (the pixels here carry today's): re-save the session with today's fix
+    item_stems = {fr["stem"] for fr in items if fr.get("banding")}
+    off_band = sorted(s for s, b in rqt.gt_shown_banding(roll["fixtures"]).items()
+                      if s in item_stems
+                      and b["version"] != an._banding_pattern.VERSION)
+    if off_band:
+        log(f"[nn-direct-data] roll {roll['id']}: WARNING {len(off_band)} frame(s) "
+            f"were approved under an older scanner-banding fix than today's "
+            f"({', '.join(off_band[:4])}{' …' if len(off_band) > 4 else ''}); their "
+            f"GT picture is rendered on today's corrected pixels. Open the session "
+            f"in the debug UI: Ground truth -> Update scanner banding fix, then "
+            f"Save as new")
 
     def _one(fr):
         stem = fr["stem"]

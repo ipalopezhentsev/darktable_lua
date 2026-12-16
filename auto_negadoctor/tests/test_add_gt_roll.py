@@ -23,6 +23,10 @@ folders only; the real fixtures are never touched):
     ground-truth session…" writes what the window shows (edits + a preset
     switch's re-baked settings) as a new session of the roll, puts the opened
     one back byte for byte, and the window then edits the new one
+  - a saved session of a film-scanner roll with an older scanner-banding fix:
+    Ground truth → Update scanner banding fix re-runs its own preset (today's
+    fix), the approved picture kept; refused on a camera roll or without the
+    scanner files; the loaders' session_banding (the fix shown, your strength)
 Run: uv run python tests/test_add_gt_roll.py
 """
 import json
@@ -1592,6 +1596,147 @@ def test_debug_ui_orientation_suggestion(tmp):
     shutil.rmtree(sess)
 
 
+def test_debug_ui_banding_update(tmp):
+    """2026-12-16, the user (roll 2208-1): "when I open GT for it, I see the new
+    algo is not applied … I want to open that GT and apply todays banding fixes
+    for it and save the new GT and then participate in calibration". A saved
+    session of a film-scanner roll keeps the banding fix it was saved with; one
+    older than today's says so, and Ground truth → Update scanner banding fix
+    re-runs the analysis under the session's own preset (today's fix comes with
+    it) keeping the approved picture as your overrides; Save as new keeps it,
+    and the calibration loaders read the fix each frame was shown with."""
+    print("debug UI: a GT session's scanner-banding fix brought up to date:")
+    from PySide6 import QtWidgets
+    import banding_pattern as bpat
+    import debug_ui
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])  # noqa: F841
+    roll = Path(tmp) / "UR" / "2604-05-2"
+    sess = roll / "gt_banding"
+    shutil.copytree(roll / "gt_ui", sess)
+    # a film-scanner roll's session saved with an older fix (no version stamp)
+    old_roll = {"bands": [], "frames": 3, "corrected": 0, "healed": [], "skipped": {}}
+    for p in sess.glob("*_debug_nega.json"):
+        d = json.loads(p.read_text())
+        p.write_text(json.dumps(dict(d, banding_roll=old_roll)))
+    # today's code re-derives one frame's approved look a little differently
+    # from its saved record (2208-1: the main stripe's preview moved): the
+    # record is what you approved
+    anns = sorted(sess.glob("*_annotations.json"))
+    a0 = json.loads(anns[0].read_text())
+    check("(set-up) the session's frames carry their shown records",
+          all("shown" in json.loads(p.read_text()) for p in anns))
+    a0["shown"]["params"]["gamma"] += 0.25
+    anns[0].write_text(json.dumps(a0))
+    sess_bytes = {p.name: p.read_bytes() for p in sess.iterdir()}
+    scan = Path(tmp) / "scans_banding" / "x.tif"
+    scan.parent.mkdir(exist_ok=True)
+    scan.write_bytes(b"not read")
+    o_i = QtWidgets.QMessageBox.information
+    QtWidgets.QMessageBox.information = staticmethod(lambda *a, **k: None)
+    ui = debug_ui.NegadoctorDebugUI(str(sess))
+    try:
+        why = ui._banding_outdated()
+        check("an older fix than today's is noticed", bool(why), why)
+        ui._note_banding_outdated()
+        check("…and the info text says how to update it",
+              "Update scanner banding fix" in ui._get_info_text(),
+              ui._get_info_text()[:160])
+        calls = []
+        ui._start_reanalysis = lambda *a, **k: calls.append((a, k))
+        ui._scanner_sources = lambda: None
+        ui._update_banding_fix(confirm=False)
+        check("a camera roll: nothing to update",
+              not calls and "camera scan" in ui._get_info_text())
+        stems = [im["stem"] for im in ui.images]
+        ui._scanner_sources = lambda: {s: str(scan) for s in stems[1:]}
+        ui._update_banding_fix(confirm=False)
+        check("a frame without its scanner file: refused (its fix would be lost)",
+              not calls and stems[0] in ui._get_info_text(), ui._get_info_text()[:160])
+        ui._scanner_sources = lambda: {s: str(scan) for s in stems}
+        ui._confirm_update_banding = lambda label: False
+        ui._update_banding_fix()
+        check("…asked first: No = nothing runs", not calls)
+        label = ui._current_preset_label
+        ovr = ui._approved_base_override()
+        ui._update_banding_fix(confirm=False)
+        check("the update re-runs the session's OWN preset on the approved film base",
+              len(calls) == 1 and calls[0][0] == (label,)
+              and calls[0][1].get("base_override") == ovr
+              and calls[0][1].get("intent") == "banding"
+              and "banding" in calls[0][1].get("message", ""), calls)
+        # a frame you edit in this window before the update: your edit counts
+        s1 = stems[1]
+        ui.annotations[s1]["print_overrides"]["black"] = (
+            ui._shown_params_of([ui.images[1]], "t")[s1]["black"] + 0.02)
+        ui._auto_save(s1)
+        before = _picture(ui)
+        want = {}
+        for im in ui.images:
+            s = im["stem"]
+            rec = json.loads((sess / f"{s}_annotations.json").read_text())["shown"]
+            want[s] = before[s][0] if s == s1 else rec["params"]
+        # what that re-analysis gives: new auto values + today's fix
+        new = _changed_analysis(ui.images, base_override=ovr)
+        today = dict(old_roll, version=bpat.VERSION)
+        for im in new:
+            im["banding_roll"] = today
+        ui._apply_reanalysis_result(new, label, intent="banding")
+        after = _picture(ui)
+        same = debug_ui.NegadoctorDebugUI._same_param
+        check("the look you approved: the saved record on frames you haven't "
+              "edited, your edit on the one you have",
+              all(after[s][0].keys() == want[s].keys()
+                  and all(same(after[s][0][k], want[s][k]) for k in want[s])
+                  for s in want)
+              and same(after[stems[0]][0]["gamma"], before[stems[0]][0]["gamma"] + 0.25),
+              {s: (after[s][0]["gamma"], want[s]["gamma"]) for s in want})
+        check("…crops and vignette unchanged",
+              all(after[s][1:] == before[s][1:] for s in before))
+        check("…the fix is today's now",
+              ui._banding_outdated() is None
+              and all(im["banding_roll"].get("version") == bpat.VERSION
+                      for im in ui.images))
+        check("…the info text says what happened",
+              ui._get_info_text().startswith("Scanner-banding fix updated"),
+              ui._get_info_text()[:160])
+        check("…and it is an unsaved change (closing asks)", ui._gt_changed())
+        ui._gt_new_session_dialog = lambda *a: ("gt_banding2",
+                                                ["crop", "film_base", "look"])
+        check("(Save as new)", ui._save_as_new_gt_session())
+    finally:
+        try:
+            ui.root.close()
+        finally:
+            QtWidgets.QMessageBox.information = o_i
+    new_sess = roll / "gt_banding2"
+    check("the opened session never changed (read-only)",
+          {p.name: p.read_bytes() for p in sess.iterdir()} == sess_bytes)
+    check("the new session carries today's fix",
+          all(json.loads(p.read_text())["banding_roll"].get("version") == bpat.VERSION
+              for p in new_sess.glob("*_debug_nega.json")))
+    # the calibration loaders: the fix each frame was SHOWN with, at your strength
+    s0 = sorted(p.name[:-len("_debug_nega.json")]
+                for p in new_sess.glob("*_debug_nega.json"))[0]
+    check("rqt.session_banding: the stored fix + its version",
+          rqt.session_banding(new_sess, s0) == {"bands": None, "version": bpat.VERSION})
+    dbg = new_sess / f"{s0}_debug_nega.json"
+    d = json.loads(dbg.read_text())
+    d["banding"] = [{"pos": 1.0, "pattern": {"strength": 1.0, "corr": "x"}}]
+    dbg.write_text(json.dumps(d))
+    ann = json.loads((new_sess / f"{s0}_annotations.json").read_text())
+    ann["banding_strength"] = 0.5
+    got = rqt.session_banding(new_sess, s0, ann)
+    check("…with your strength of the faint bands (as the debug UI shows them)",
+          got["bands"][0]["pattern"]["strength"] == 0.5
+          and d["banding"][0]["pattern"]["strength"] == 1.0, got)
+    d.pop("banding_roll")
+    dbg.write_text(json.dumps(d))
+    check("…None on a camera roll (no banding_roll)",
+          rqt.session_banding(new_sess, s0) is None)
+    shutil.rmtree(new_sess)
+    shutil.rmtree(sess)
+
+
 def main():
     sys.stdout.reconfigure(errors="replace")
     import debug_ui
@@ -1616,6 +1761,7 @@ def main():
         test_debug_ui_read_only(tmp)        # …and again
         test_debug_ui_orientation(tmp)      # …and again
         test_debug_ui_orientation_suggestion(tmp)   # …and again
+        test_debug_ui_banding_update(tmp)   # …and again
     print()
     if FAILURES:
         print(f"FAILED ({len(FAILURES)}): {', '.join(FAILURES)}")

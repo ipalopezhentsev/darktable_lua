@@ -1,7 +1,8 @@
 """Training data of the NN orientation model (specs/11): every frame of
 every roll whose orientation is ground truth (`rqt._load_gt_orientation`),
 rendered as the picture you approved — its `shown` record's params, crop and
-vignette — small, and turned UPRIGHT by its approved turn.
+vignette, and on a film-scanner roll the session's scanner-banding fix at your
+strength (rqt.session_banding) — small, and turned UPRIGHT by its approved turn.
 
 A model learns from the upright pictures turned 0 / 90 / 180 / 270° (four
 samples with known answers per frame) and is judged on the frames as exported
@@ -50,6 +51,15 @@ def _cache_key(roll):
             if (d / name).is_file():
                 h.update(name.encode())
                 h.update((d / name).read_bytes())
+    # a film-scanner roll's pictures carry the scanner-banding fix they were
+    # shown with (the session's stored bands): a camera roll's key is unchanged
+    for f in roll["fixtures"]:
+        dbg = Path(f).parent / Path(f).name.replace("_annotations.json",
+                                                   "_debug_nega.json")
+        if dbg.is_file():
+            data = dbg.read_bytes()
+            if b'"banding_roll"' in data:
+                h.update(b"banding|" + hashlib.sha256(data).digest())
     for p in roll["images"]:
         st = Path(p).stat()
         h.update(f"{Path(p).name}|{st.st_size}|{st.st_mtime_ns}".encode())
@@ -64,13 +74,16 @@ def render_small(lin, params, crop_xywh, long_side=LONG_SIDE):
 
 def _frame(roll, stem, g):
     ann = Path(roll["dir"]) / g["session"] / f"{stem}_annotations.json"
-    rec = rqt.shown_record(json.loads(ann.read_text())) if ann.is_file() else None
+    data = json.loads(ann.read_text()) if ann.is_file() else None
+    rec = rqt.shown_record(data) if data else None
     if rec is None or not rec.get("crop"):
         return None, f"{stem}: no shown record in {g['session']}"
     tif = Path(roll["dir"]) / f"{stem}.tif"
     if not tif.is_file():
         return None, f"{stem}: no TIFF"
-    lin = an.load_frame(str(tif), rec.get("vignette"))[1]
+    band = rqt.session_banding(ann.parent, stem, data)
+    lin = an.load_frame(str(tif), rec.get("vignette"),
+                        band["bands"] if band else None)[1]
     img = render_small(lin, rec["params"], rec["crop"])
     up = np.ascontiguousarray(ori.turn_array(img, g["turn"]))
     bw = int(rec["params"].get("film_stock", 1)) == 0

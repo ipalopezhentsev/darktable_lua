@@ -78,6 +78,12 @@ def _cache_key(roll, preset, jitter_views, mono=False):
     exif = roll["dir"] / "exif_params.txt"
     if exif.is_file():
         h.update(exif.read_bytes())
+    # a film-scanner roll's frames are decoded with the scanner-banding fix (as
+    # production's crop sees them): its version + the scanner files ("" on a
+    # camera roll, whose key stays as it was)
+    sig = an.banding_signature(roll["images"], roll.get("exif") or {})
+    if sig:
+        h.update(sig.encode())
     for f in roll["fixtures"]:
         crop = (json.loads(f.read_text()).get("crop_correction") or {}).get("corrected")
         h.update(f"{f.relative_to(roll['dir'])}|{crop}".encode())
@@ -120,7 +126,9 @@ def build_roll(roll, preset, jitter_views, log=print, mono=False):
 
     def _one(fr):
         stem = fr["stem"]
-        _enc, lin = an.load_frame(fr["path"], fr.get("vignette"))
+        # with the scanner-banding fix of a film-scanner roll: the negative
+        # production's crop reads (process_roll corrects it after stage A)
+        _enc, lin = an.load_frame(fr["path"], fr.get("vignette"), fr.get("banding"))
         dmin = np.asarray(an.dmin_for_frame(prefix["winner_rgb"],
                                             prefix["winner_factor"],
                                             fr["exposure_factor"]), np.float32)

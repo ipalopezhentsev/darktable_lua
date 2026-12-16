@@ -1,5 +1,5 @@
-"""Scanner banding: find a film scanner's fixed gain stripes and build the
-darktable mask that cancels them.
+"""Scanner banding, part 1: find a film scanner's fixed gain stripes and
+measure them on every frame.
 
 A film scanner can leave a straight stripe across every frame of a roll at the
 SAME place of its sensor (roll 2208-1, PrimeFilm XEs: one stripe ~0.55% of the
@@ -27,29 +27,23 @@ How it is found (specs/12_scanner_banding.md):
      flat around the band, so a scene edge can't inflate it). Frames whose
      strength stays below MIN_GAIN (the scanner "healed") get nothing.
 
-How it is corrected in darktable (design / encode): ONE exposure instance of
-ours (multi_name MULTI_NAME), BEFORE input colour (so it scales the file's own
-values, where the band is a pure gain), exposure = log2 of the strongest needed
-gain, through a drawn mask that is, per pixel, the fraction of that exposure
-the pixel needs. The mask is a SUM group of path rectangles, one per level of
-the quantized profile (LEVELS), built so darktable's rasterizer draws them
-PIXEL-EXACT at full resolution (path.c: a rectangle [A, B] covers pixels
-floor(A) .. floor(B) + 1, whatever darktable's flip shows — measured through
-darktable-cli for all 8 flips), half of each level as a plain rectangle and
-half as the intersection of two inverted half-planes — the two err in opposite
-directions when darktable renders at a reduced scale (darkroom fit-to-screen,
-small exports), so their mix stays within ~0.3–0.5% there too.
+How it is corrected: banding_pattern.py carries the whole correction of a
+frame — this stripe, the roll's faint bands and its offset columns — as one
+gain field: the preview (apply_lin, here) and, in darktable, one raster mask
+file + 3 rasterfile + 3 exposure instances (one per channel). Until
+2026-12-15 the stripe had its own exposure instance through a drawn mask
+(multi_name MULTI_NAME, a SUM group of path rectangles, pixel-exact at full
+resolution only): the raster mask is exact at full resolution and ~4x closer
+at reduced ones (spec 12, "One correction"). A frame's earlier drawn instance
+is turned off on apply, stripped by Remove.
 
 All sizes are fractions of the frame's long side (resolution independent).
 """
 import base64
 import math
-import os
-import random
 import struct
 import zlib
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 
 import cv2
 import numpy as np
@@ -98,23 +92,16 @@ CLEAN_MIN_FRAC = 0.05       # fewer smooth rows than this share: all rows count
 
 # --- the correction ---------------------------------------------------------
 MIN_GAIN = 0.01             # a frame whose band needs less than 1% gets nothing
-LEVELS = 12                 # mask levels (darktable residual ~1/(2*LEVELS) of the band)
-MULTI_NAME = "auto_negadoctor banding"   # our exposure instance + form names
+MULTI_NAME = "auto_negadoctor banding"   # the RETIRED drawn instance (+ its forms)
 RESULTS_FILENAME = "banding_results.txt"
 
 # darktable binary layouts (darktable 5.x)
 EXPOSURE_MODVERSION = 7
 BLENDOP_VERSION = 14
 # blend params v14 with blend_cst = RGB (scene), normal blend, opacity 100, no
-# feathering / blur; mask_mode (offset 0) and mask_id (offset 24) are patched
+# feathering / blur (banding_pattern patches the mask mode + raster source)
 _BLEND_TEMPLATE = ("gz08eJxjYGBgYAFiCQYYOOHEgAZY0QWAgBGLGANDgz0Ej1Q+dlAx68oBEMbFx"
                    "wX+AwGIBgCbGCeh")
-_MASK_MODE_DRAWN = 1 | 2           # DEVELOP_MASK_ENABLED | DEVELOP_MASK_MASK
-MASK_PATH, MASK_GROUP = 2, 4       # dt_masks_type_t
-_ST_USE, _ST_SHOW, _ST_INVERSE = 1, 2, 4
-_ST_INTERSECTION, _ST_SUM = 16, 128
-_POINT_USER = 2                    # DT_MASKS_POINT_STATE_USER
-_FAR = 0.1                         # far edges this far outside the frame (normalized)
 
 
 # ===========================================================================
@@ -581,15 +568,30 @@ def _gain_full(band):
     return g
 
 
-def export_scale(n, m, ne, me):
+def export_scale(n, m, ne, me, width_long=True):
     """The scale darktable exported a source of n x m pixels (long x short side)
-    at, given the export's ne x me. darktable (imageio.c) takes scale =
-    max_width / width (or the height's), and the size = floor(scale * size) —
-    so a 2000 px target can come out 1999 px through the division's rounding,
-    and ne / n is then NOT the scale (the band would sit up to a pixel off).
-    The target was ne or ne + 1 on one of the sides: the candidate darktable's
-    own double arithmetic turns into exactly ne x me (Python floats are the
-    same IEEE doubles); ne / n when none does."""
+    at, given the export's ne x me (`width_long`: the export's width is its
+    long side). darktable (imageio.c) takes scale = min(max_width / width,
+    max_height / height) (at most 1: no upscaling) and the size = floor(scale
+    * size). auto_negadoctor.lua asks for max_width = W and max_height =
+    floor(height * W / width) — so a 2000 px target can come out 1999 px, and
+    ne / n is then NOT the scale (the band would sit up to a pixel off).
+    The candidates: that request for W = the export's width + 0..2 (the image's
+    sides as the export shows them, else the other way round — a base
+    orientation that turns it), the one darktable's own double arithmetic
+    turns into exactly ne x me (Python floats are the same IEEE doubles). Two
+    plain targets can both do that (2208-1-like sizes: 854 / 1498 floors to
+    853 too), so the request decides; without a candidate, a plain target (ne
+    or ne + 1 on one of the sides), else ne / n."""
+    pw, ph, ew, eh = (n, m, ne, me) if width_long else (m, n, me, ne)
+
+    def fits(s):
+        return s > 0 and math.floor(s * pw) == ew and math.floor(s * ph) == eh
+    for wd, hd in ((pw, ph), (ph, pw)):
+        cands = {s for W in (ew, ew + 1, ew + 2)
+                 for s in (min(W / pw, math.floor(hd * (W / wd)) / ph, 1.0),) if fits(s)}
+        if cands:
+            return float(np.median(sorted(cands)))
     cands = []
     for size, out in ((n, ne), (m, me)):
         for target in (out, out + 1):
@@ -617,7 +619,7 @@ def export_gain(band, exp_w, exp_h, mirrored):
     g = _gain_full(band)
     n = band["n"]
     m = band["h"] if band["axis"] == "x" else band["w"]
-    s = export_scale(n, m, ne, me)
+    s = export_scale(n, m, ne, me, width_long=e_axis == "x")
     if mirrored:
         g = g[::-1]
     c = np.arange(ne) / s                                # kernel centres, source index
@@ -644,122 +646,33 @@ def export_mirrored(band, export_u=None, base_code=None):
     return False
 
 
+def rows_mirrored(band, base_code=None):
+    """Whether the export runs the band's OTHER axis (along the stripe) the
+    other way round: the FLIP bit of the frame's base orientation on that
+    source axis; False when unknown (it matters only to the row blocks of an
+    offset column, banding_pattern.field)."""
+    if base_code is not None and base_code >= 0:
+        bit = 1 if band["axis"] == "x" else 2          # FLIP_Y / FLIP_X
+        return bool(base_code & bit)
+    return False
+
+
 def apply_lin(lin, bands):
-    """`lin` (an export) with its bands corrected (a new array; `lin` itself
-    when there is nothing to do). Each band dict carries "export_mirrored"."""
+    """`lin` (an export) with the frame's whole banding correction applied —
+    its stripes, the faint pattern + offset columns its first band carries:
+    banding_pattern.apply_export, what darktable applies — (a new array; `lin`
+    itself when there is nothing to do). The first band carries
+    "export_mirrored" / "rows_mirrored"."""
     if not bands or lin is None:
         return lin
+    import banding_pattern               # lazy: it imports this module
     h, w = lin.shape[:2]
-    out = lin.astype(np.float32, copy=True)
-    for band in bands:
-        axis, g = export_gain(band, w, h, bool(band.get("export_mirrored")))
-        if axis == "x":
-            out *= g[None, :, None] if out.ndim == 3 else g[None, :]
-        else:
-            out *= g[:, None, None] if out.ndim == 3 else g[:, None]
-    return out
+    return banding_pattern.apply_export(lin.astype(np.float32, copy=True), bands, w, h)
 
 
 # ===========================================================================
-# 4. The darktable mask
+# 4. darktable's binary formats (the correction itself: banding_pattern.py)
 # ===========================================================================
-
-def covered(a, b):
-    """Pixels darktable's path rasterizer fills for a rectangle whose edges
-    along one axis sit at continuous pixel coordinates a < b (in the frame
-    darktable renders, after its flip): floor(a) .. floor(b) + 1 (path.c's
-    edge-flag fill + its falloff's neighbour write; measured through
-    darktable-cli for all 8 flips, both band directions)."""
-    return math.floor(a), math.floor(b) + 1
-
-
-def covered_shrunk(a, b):
-    """Pixels the intersection of two INVERTED half-planes (-inf, a] and
-    [b, +inf) covers: floor(a) + 2 .. floor(b) - 1."""
-    return math.floor(a) + 2, math.floor(b) - 1
-
-
-def _runs(q, k):
-    """Maximal runs [s, e] of q >= k."""
-    on = q >= k
-    out, j, n = [], 0, len(q)
-    while j < n:
-        if on[j]:
-            s = j
-            while j < n and on[j]:
-                j += 1
-            out.append((s, j - 1))
-        else:
-            j += 1
-    return out
-
-
-def mask_target(band, g_ext):
-    """The mask value each source pixel j0 … of the band needs under an
-    exposure of log2(g_ext): (1 - gain) / (1 - g_ext), in [0, 1]."""
-    c = np.asarray(band["gain"], dtype=np.float64)
-    return np.clip((1.0 - c) / (1.0 - g_ext), 0.0, 1.0)
-
-
-def slabs(band, g_ext, flip_code, levels=LEVELS):
-    """The band's mask as rectangles in SOURCE pixel coordinates along its
-    normal: [("plain", a, b, opacity) | ("shrunk", a, b, opacity)] so that, in
-    the frame darktable shows (flip_code), each level run [L, R] is covered
-    exactly: plain = [L + 0.5, R - 0.5] -> covered L..R; shrunk = the inverted
-    half-planes at L - 1.5 / R + 1.5 -> L..R. Each run is half plain, half
-    shrunk (a one-pixel run, which a plain rectangle can't draw, all shrunk)."""
-    m = mask_target(band, g_ext)
-    n, j0 = band["n"], band["j0"]
-    mirrored = _mirrored(flip_code, band["axis"])
-    if mirrored:                       # the frame darktable shows: index n-1-j
-        r0 = n - 1 - (j0 + len(m) - 1)
-        m = m[::-1]
-    else:
-        r0 = j0
-    q = np.clip(np.round(m * levels), 0, levels).astype(int)
-    out = []
-
-    def to_src(x):                     # continuous coordinate, shown -> source
-        return n - x if mirrored else x
-    for k in range(1, levels + 1):
-        for s, e in _runs(q, k):
-            lo, hi = r0 + s, r0 + e
-            if hi > lo:
-                a, b = sorted((to_src(lo + 0.5), to_src(hi - 0.5)))
-                out.append(("plain", a, b, 0.5 / levels))
-                w = 0.5 / levels
-            else:
-                w = 1.0 / levels
-            a, b = sorted((to_src(lo - 1.5), to_src(hi + 1.5)))
-            out.append(("shrunk", a, b, w))
-    return out
-
-
-def _mirrored(flip_code, axis):
-    """Whether darktable's flip `flip_code` runs the source `axis` backwards."""
-    bit = 2 if axis == "x" else 1                       # FLIP_X / FLIP_Y
-    return bool(flip_code is not None and flip_code >= 0 and flip_code & bit)
-
-
-def raster(slab_list, n, flip_code, axis, scale=1.0):
-    """What darktable draws for slab_list across a band whose normal is `axis`
-    of a source n pixels long, rendered at `scale` (1 = full resolution) in the
-    frame flip_code shows: the mask value of each rendered pixel, in the SHOWN
-    order (covered / covered_shrunk; for tests and the design's self-check).
-    At scale 1 a mirrored frame's pixel i is source pixel n - 1 - i."""
-    mirrored = _mirrored(flip_code, axis)
-    size = int(math.ceil(n * scale))
-    acc = np.zeros(size)
-    for kind, a, b, op in slab_list:
-        if mirrored:
-            a, b = n - b, n - a
-        a, b = a * scale, b * scale
-        lo, hi = covered(a, b) if kind == "plain" else covered_shrunk(a, b)
-        lo, hi = max(lo, 0), min(hi, size - 1)
-        if hi >= lo:
-            acc[lo:hi + 1] = np.minimum(1.0, acc[lo:hi + 1] + op)
-    return acc
-
 
 def _gz(raw):
     c = zlib.compress(raw)
@@ -774,96 +687,3 @@ def exposure_params_hex(ev):
     """exposure v7 params: manual mode, black 0, `ev`, deflicker defaults,
     no exposure-bias / highlight-preservation compensation."""
     return struct.pack("<iffffii", 0, 0.0, float(ev), 50.0, -4.0, 0, 0).hex()
-
-
-def blend_params(mask_id):
-    b = bytearray(_ungz(_BLEND_TEMPLATE))
-    struct.pack_into("<I", b, 0, _MASK_MODE_DRAWN)
-    struct.pack_into("<i", b, 24, int(mask_id))
-    return _gz(bytes(b))
-
-
-def _rect_hex(axis, a_norm, b_norm):
-    """A 4-corner path (TL, BL, BR, TR; sharp corners, no feather) spanning
-    [a_norm, b_norm] along `axis` and the whole frame (+ _FAR) across it."""
-    lo, hi = -_FAR, 1.0 + _FAR
-    if axis == "x":
-        pts = [(a_norm, lo), (a_norm, hi), (b_norm, hi), (b_norm, lo)]
-    else:
-        pts = [(lo, a_norm), (lo, b_norm), (hi, b_norm), (hi, a_norm)]
-    return b"".join(struct.pack("<ffffffffi", x, y, x, y, x, y, 0.0, 0.0, _POINT_USER)
-                    for x, y in pts).hex()
-
-
-def design(bands, flip_code=0, levels=LEVELS, seed=None):
-    """The darktable correction of a frame's bands: {"ev", "exposure" (params
-    hex), "blend" (blendop params), "group" (the mask id the blend uses),
-    "forms": [(id, type, nb, name, points hex), …] (paths, inner groups, the
-    outer group last), "slabs"}. flip_code = the flip darktable will show the
-    frame with (0..7; None / -1 = unknown, treated as 0 — off by at most a
-    pixel at full resolution)."""
-    if not bands:
-        return None
-    sign = bands[0]["sign"]
-    g_ext = (min(min(b["gain"]) for b in bands) if sign > 0 else
-             max(max(b["gain"]) for b in bands))
-    if abs(g_ext - 1.0) < 1e-6:
-        return None
-    rng = random.Random(seed if seed is not None else os.urandom(8))
-    used = set()
-
-    def new_id():
-        # below darktable's own time()-based form ids (~1.7e9)
-        while True:
-            i = rng.randrange(100_000_000, 999_999_999)
-            if i not in used:
-                used.add(i)
-                return i
-    gid = new_id()                     # the outer group: every member's parent
-    forms, outer, all_slabs = [], [], []
-    k = 0
-    for band in bands:
-        sl = slabs(band, g_ext, flip_code, levels)
-        all_slabs.append(sl)
-        n, axis = band["n"], band["axis"]
-        for kind, a, b, op in sl:
-            k += 1
-            if kind == "plain":
-                fid = new_id()
-                forms.append((fid, MASK_PATH, 4, f"{MULTI_NAME} {k}",
-                              _rect_hex(axis, a / n, b / n)))
-                outer.append(struct.pack("<iiif", fid, gid, _ST_USE | _ST_SHOW | _ST_SUM, op))
-            else:
-                left, right, pair = new_id(), new_id(), new_id()
-                forms.append((left, MASK_PATH, 4, f"{MULTI_NAME} {k}a",
-                              _rect_hex(axis, -_FAR, a / n)))
-                forms.append((right, MASK_PATH, 4, f"{MULTI_NAME} {k}b",
-                              _rect_hex(axis, b / n, 1.0 + _FAR)))
-                inner = (struct.pack("<iiif", left, pair,
-                                     _ST_USE | _ST_SHOW | _ST_INVERSE | _ST_SUM, 1.0)
-                         + struct.pack("<iiif", right, pair,
-                                       _ST_USE | _ST_SHOW | _ST_INVERSE | _ST_INTERSECTION,
-                                       1.0))
-                forms.append((pair, MASK_GROUP, 2, f"{MULTI_NAME} {k}", inner.hex()))
-                outer.append(struct.pack("<iiif", pair, gid, _ST_USE | _ST_SHOW | _ST_SUM, op))
-    forms.append((gid, MASK_GROUP, len(outer), MULTI_NAME, b"".join(outer).hex()))
-    ev = math.log2(g_ext)
-    return {"ev": ev, "exposure": exposure_params_hex(ev), "blend": blend_params(gid),
-            "group": gid, "forms": forms, "slabs": all_slabs,
-            "w": int(bands[0]["w"]), "h": int(bands[0]["h"])}
-
-
-def results_lines(stem, des):
-    """banding_results.txt lines for one frame: `BAND|stem|ev=…|w=…|h=…|
-    exposure=<hex>|blend=<gz>|forms=<count>` (w x h = the scanner file the mask
-    was drawn for: the Lua side skips an image of another size) + one
-    `FORM|stem|id|type|nb|name|points` per form, or `NOBAND|stem` (no
-    correction: the Lua side removes ours if present)."""
-    if not des:
-        return [f"NOBAND|{stem}"]
-    lines = [f"BAND|{stem}|ev={des['ev']:.6f}|w={des['w']}|h={des['h']}"
-             f"|exposure={des['exposure']}|blend={des['blend']}"
-             f"|forms={len(des['forms'])}"]
-    for fid, typ, nb, name, hexs in des["forms"]:
-        lines.append(f"FORM|{stem}|{fid}|{typ}|{nb}|{name}|{hexs}")
-    return lines

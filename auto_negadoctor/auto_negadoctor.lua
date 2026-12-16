@@ -198,58 +198,70 @@ local function parse_close_choices(export_dir)
 end
 
 -- Parse banding_results.txt written by the debug UI on close (scanner rolls,
--- specs/12_scanner_banding.md): per frame either
---   BAND|stem|ev=<EV>|w=<px>|h=<px>|exposure=<hex>|blend=<gz>|forms=<count>
---   FORM|stem|<id>|<type>|<nb>|<name>|<points hex>      (count lines)
--- = our exposure instance + its drawn mask, for a scanner file of w x h, or
---   NOBAND|stem   (no fix on this frame: an earlier one of ours is turned off).
--- Returns { [stem] = { ev, w, h, exposure, blend, forms = {…} } | { none = true } },
--- or nil when the file is missing (a camera roll / an older session: banding
--- untouched). A frame whose FORM count doesn't match is left out, logged.
+-- specs/12_scanner_banding.md): per frame its whole banding fix (the main
+-- stripe, the faint bands, the offset columns: banding_pattern.py),
+--   PATTERN|stem|w=<px>|h=<px>|pfm=<mask file>|ev=<r>,<g>,<b>|raster=<gz>,<gz>,<gz>
+--          |exposure=<hex>,<hex>,<hex>|blend=<hex>,<hex>,<hex>
+-- = our 3 rasterfile instances (one channel of the mask file each) + 3
+-- exposure instances masked by them, for a scanner file of w x h, or
+--   NOPATTERN|stem   (none: earlier ones of ours are turned off).
+-- Returns { [stem] = { w, h, pfm, ev = {3}, raster = {3}, exposure = {3},
+-- blend = {3} } | { none = true } }, or nil when the file is missing (a camera
+-- roll: banding untouched) or written by an older debug UI (the retired drawn
+-- fix's BAND / FORM / NOBAND lines: untouched too, logged).
+local function split3(s, pat)
+  if not s then return nil end
+  local out = {}
+  for v in s:gmatch(pat) do out[#out + 1] = v end
+  return #out == 3 and out or nil
+end
+
 local function parse_banding_results(path)
   local file = io.open(path, "r")
   if not file then return nil end
-  local out, counts = {}, {}
+  local patterns, retired = {}, false
   for line in file:lines() do
     local kind, stem, rest = line:match("^(%u+)|([^|]+)|?(.*)$")
-    if kind == "NOBAND" then
-      out[stem] = { none = true }
-    elseif kind == "BAND" then
-      local ev = tonumber(rest:match("ev=([%d%.%-eE+]+)"))
-      local w = tonumber(rest:match("|w=(%d+)"))
+    if kind == "NOPATTERN" then
+      patterns[stem] = { none = true }
+    elseif kind == "PATTERN" then
+      local w = tonumber(rest:match("^w=(%d+)") or rest:match("|w=(%d+)"))
       local h = tonumber(rest:match("|h=(%d+)"))
-      local exposure = rest:match("|exposure=(%x+)")
-      local blend = rest:match("|blend=([%w%+/=]+)")
-      local n = tonumber(rest:match("|forms=(%d+)"))
-      if ev and w and h and exposure and #exposure == 56 and blend and n then
-        out[stem] = { ev = ev, w = math.tointeger(w), h = math.tointeger(h),
-                      exposure = exposure, blend = blend, nforms = n, forms = {} }
-      else
-        dlog.msg(dlog.warn, "parse_banding_results", "Malformed BAND line: " .. line)
+      local pfm = rest:match("|pfm=([^|]+)")
+      local ev = split3(rest:match("|ev=([^|]+)"), "[^,]+")
+      local raster = split3(rest:match("|raster=([^|]+)"), "[^,]+")
+      local exposure = split3(rest:match("|exposure=([^|]+)"), "[^,]+")
+      local blend = split3(rest:match("|blend=([^|]+)"), "[^,]+")
+      local good = w and h and pfm and ev and raster and exposure and blend
+      if good then
+        for k = 1, 3 do
+          ev[k] = tonumber(ev[k])
+          good = good and ev[k] ~= nil and #exposure[k] == 56
+                 and exposure[k]:match("^%x+$") ~= nil
+                 and blend[k]:match("^%x+$") ~= nil and #blend[k] >= 832
+                 and raster[k]:match("^gz%d+[%w%+/=]+$") ~= nil
+        end
       end
-    elseif kind == "FORM" then
-      local id, typ, nb, name, points = rest:match("^(%d+)|(%d+)|(%d+)|([^|]+)|(%x+)$")
-      local band = out[stem]
-      if id and band and band.forms then
-        band.forms[#band.forms + 1] = { id = id, type = typ, nb = nb, name = name,
-                                         points = points }
+      if good then
+        patterns[stem] = { w = math.tointeger(w), h = math.tointeger(h), pfm = pfm,
+                           ev = ev, raster = raster, exposure = exposure,
+                           blend = blend }
       else
-        dlog.msg(dlog.warn, "parse_banding_results", "Malformed FORM line for " .. stem)
-        counts[stem] = false
+        dlog.msg(dlog.warn, "parse_banding_results", "Malformed PATTERN line for " .. stem)
       end
+    elseif kind == "BAND" or kind == "FORM" or kind == "NOBAND" then
+      retired = true
     end
   end
   file:close()
-  for stem, band in pairs(out) do
-    if band.forms and (counts[stem] == false or #band.forms ~= band.nforms
-                       or #band.forms == 0) then
-      dlog.msg(dlog.warn, "parse_banding_results", string.format(
-        "%s: %d form line(s) for forms=%d - banding left out", stem, #band.forms,
-        band.nforms))
-      out[stem] = nil
-    end
+  if retired then
+    -- its PATTERN lines carry only the faint bands: applying them would turn
+    -- the drawn stripe fix off without replacing it
+    dlog.msg(dlog.warn, "parse_banding_results",
+      "banding_results.txt from an older debug UI (drawn stripe fix) - banding left untouched")
+    return nil
   end
-  return out
+  return patterns
 end
 
 -- ===================================================================
@@ -322,11 +334,13 @@ end
 local CLEAN_EXPORT_OPS = { negadoctor = true, crop = true, lens = true }
 
 -- Scanner banding (specs/12_scanner_banding.md): a film scanner's fixed stripe,
--- cancelled by an exposure instance of ours (this multi_name = banding.py's
--- MULTI_NAME) through a drawn mask whose forms carry the same name as a prefix.
--- Its history entries are written by apply_banding; the analysis export always
--- renders WITHOUT it (the stripe must stay visible to be measured), and
--- applying it never forces a re-export (export_fingerprint).
+-- its faint bands and offset columns, cancelled together by the PATTERN
+-- instances below. Until 2026-12-15 the stripe had an exposure instance of its
+-- own (this multi_name = banding.py's MULTI_NAME) through a drawn mask whose
+-- forms carry the same name as a prefix: RETIRED — an apply turns an earlier
+-- one off (retire_drawn_banding), Remove strips it and its forms. Every
+-- instance of ours is off in the analysis export (the stripe must stay visible
+-- to be measured), and applying never forces a re-export (export_fingerprint).
 local BANDING_NAME = "auto_negadoctor banding"
 local BANDING_RESULTS = "banding_results.txt"
 local EXPOSURE_MODVERSION = 7
@@ -343,9 +357,38 @@ local function is_banding_row(row_text)
                           or name:sub(1, #BANDING_NAME + 1) == BANDING_NAME .. " ")
 end
 
--- Our exposure instance as an opset (xmp_with_modules_disabled /
--- remove_modules_in_place): exposure entries of OUR instance only.
-local BANDING_OPS = { exposure = is_banding_entry }
+-- A frame's whole banding fix (banding_pattern.py, specs/12 "One correction":
+-- the main stripe, the faint bands, the offset columns) is cancelled by 3
+-- rasterfile instances of ours (one channel of a mask file next to the
+-- scanner file each) + 3 exposure instances masked by them, all named
+-- PATTERN_NAME .. " R" / " G" / " B" (banding_pattern.MULTI_NAME).
+local PATTERN_NAME = "auto_negadoctor pattern"
+local PATTERN_CHANNELS = { "R", "G", "B" }
+local RASTERFILE_MODVERSION = 1
+local DEFAULT_BLEND = "gz11eJxjYIAACQYYOOHEgAZY0QWAgBGLGANDgz0Ej1Q+dcF/IADRAGpyHQU="
+
+-- 1..3 (R/G/B) for an entry of one of our pattern instances, else nil.
+local function pattern_channel(entry_text)
+  local name = entry_text:match('darktable:multi_name="([^"]*)"')
+  if not name then return nil end
+  for k, c in ipairs(PATTERN_CHANNELS) do
+    if name == PATTERN_NAME .. " " .. c then return k end
+  end
+  return nil
+end
+
+local function is_pattern_entry(entry_text)
+  return pattern_channel(entry_text) ~= nil
+end
+
+local function is_banding_or_pattern(entry_text)
+  return is_banding_entry(entry_text) or is_pattern_entry(entry_text)
+end
+
+-- Our instances as an opset (xmp_with_modules_disabled /
+-- remove_modules_in_place): exposure entries of OUR instances only (the
+-- pattern's + a retired drawn one), and our rasterfile instances.
+local BANDING_OPS = { exposure = is_banding_or_pattern, rasterfile = is_pattern_entry }
 
 -- Return the params hex of the ACTIVE entry for `opname` (the highest-num
 -- entry below history_end, provided it is enabled), or nil if the module is
@@ -404,18 +447,21 @@ local function clean_export_xmp(xmp_content)
   return clean, inverted
 end
 
--- xmp_content as if our banding fix had never been applied: our exposure
--- entries out (not renumbered: the pipeline signature reads no numbers), the
--- masks snapshots of their steps out, and our forms out of every other
--- snapshot. insert_masks_rows / drop_masks_rows are exact inverses, so a frame's
--- export fingerprint is the same before and after an apply of ours.
+-- xmp_content as if our banding fix had never been applied: our rasterfile +
+-- exposure entries out (+ the retired drawn instance's; not renumbered: the
+-- pipeline signature reads no numbers), the masks snapshots of the drawn
+-- fix's steps out, and its forms out of every other snapshot.
+-- insert_masks_rows / drop_masks_rows are exact inverses, so a frame's export
+-- fingerprint is the same before and after an apply of ours.
 local function xmp_without_banding(xmp_content)
   local entries = scan_history_entries(xmp_content)
   table.sort(entries, function(a, b) return a.s > b.s end)
   local ours = {}
   for i, entry in ipairs(entries) do
-    if entry.operation == "exposure" and is_banding_entry(entry.text) then
-      ours[entry.num] = true
+    local main = entry.operation == "exposure" and is_banding_entry(entry.text)
+    if main or ((entry.operation == "exposure" or entry.operation == "rasterfile")
+                and is_pattern_entry(entry.text)) then
+      if main then ours[entry.num] = true end
       local s = entry.s
       while s > 1 and xmp_content:sub(s - 1, s - 1):match("%s") do s = s - 1 end
       xmp_content = xmp_content:sub(1, s - 1) .. xmp_content:sub(entry.e + 1)
@@ -1049,8 +1095,9 @@ local function apply_orientation(image, result_data)
   return outcome
 end
 
--- Our banding exposure entry (exposure modversion 7 = darktable 5.6; the blend
--- params carry the drawn mask's group id).
+-- An entry of the RETIRED drawn stripe fix (exposure modversion 7 = darktable
+-- 5.6; the blend params carry its drawn mask's group id): only ever written to
+-- turn an earlier one off.
 local function create_banding_module_xml(num, multi_priority, params_hex, blend, enabled)
   return string.format([[     <rdf:li
       darktable:num="%d"
@@ -1067,22 +1114,8 @@ local function create_banding_module_xml(num, multi_priority, params_hex, blend,
     multi_priority, blend)
 end
 
--- One masks_history row (mask version 6 = darktable 5.6).
-local function banding_mask_row(mask_num, form)
-  return string.format([[     <rdf:li
-      darktable:mask_num="%d"
-      darktable:mask_id="%s"
-      darktable:mask_type="%s"
-      darktable:mask_name="%s"
-      darktable:mask_version="6"
-      darktable:mask_points="%s"
-      darktable:mask_nb="%s"
-      darktable:mask_src="0000000000000000"/>]],
-    mask_num, form.id, form.type, form.name, form.points, form.nb)
-end
-
--- Our exposure instance in an XMP: { prio, active (its effective entry below
--- history_end is enabled), params, blend } of its latest entry, or nil.
+-- The retired drawn instance in an XMP: { prio, active (its effective entry
+-- below history_end is enabled), params, blend } of its latest entry, or nil.
 local function banding_instance(xmp_content)
   local history_end = tonumber(xmp_content:match('darktable:history_end="(%d+)"')) or 999
   local latest, last = nil, nil
@@ -1102,94 +1135,236 @@ local function banding_instance(xmp_content)
   }
 end
 
--- The masks snapshot of a new history step `new_num`: darktable's masks_history
--- is CUMULATIVE (each step lists every form active from it on; a row naming no
--- step is dropped), so the forms of the latest snapshot before it are carried
--- forward — e.g. a retouch's brushes —, without our earlier forms (the new
--- exposure entry uses only the new ones), and ours appended. Returns the rows.
-local function banding_snapshot_rows(xmp_content, new_num, forms)
-  local steps = {}
-  for i, e in ipairs(scan_history_entries(xmp_content)) do steps[e.num] = true end
-  local prev = -1
-  for m in xmp_content:gmatch('darktable:mask_num="(%d+)"') do
-    m = tonumber(m)
-    if m < new_num and m > prev and steps[m] then prev = m end
-  end
-  local rows = {}
-  if prev >= 0 then
-    local masks = xmp_content:match("<darktable:masks_history>(.-)</darktable:masks_history>") or ""
-    for li in masks:gmatch("<rdf:li.-/>") do
-      if tonumber(li:match('darktable:mask_num="(%d+)"') or "") == prev
-         and not is_banding_row(li) then
-        rows[#rows + 1] = "     " .. li:gsub('darktable:mask_num="%d+"',
-          string.format('darktable:mask_num="%d"', new_num), 1)
-      end
-    end
-  end
-  for i, form in ipairs(forms) do
-    rows[#rows + 1] = banding_mask_row(new_num, form)
-  end
-  return rows, prev
-end
-
--- Apply a frame's scanner-banding fix (parse_banding_results' entry) to its
--- image: a NEW history entry of our exposure instance (its multi_priority kept
--- across runs; a first one takes the next free priority >= 1 and is registered
--- in iop_order_list — the base exposure instance stays the user's), with the
--- masks snapshot of that step; NOBAND turns an active instance of ours off (a
--- new disabled entry). The mask was drawn for a scanner file of w x h: an image
--- of another size is skipped. Returns "applied" / "off" / "none" (nothing to do)
--- / "size", or false, error.
-local function apply_banding(image, band)
-  local ok, outcome, detail = pcall(function()
+-- Turn off a frame's RETIRED drawn stripe fix (until 2026-12-15 the main stripe
+-- had an exposure instance of its own; the PATTERN instances now carry it): a
+-- new disabled entry of it when it is active. Its forms stay (Remove strips
+-- them). Returns "off" / "none", or false, error.
+local function retire_drawn_banding(image)
+  local ok, outcome = pcall(function()
     local xmp_content, xmp_path = read_xmp(image)
     if not xmp_path or not xmp_content then
       error("No XMP sidecar for " .. image.filename)
     end
     local inst = banding_instance(xmp_content)
-    if band.none then
-      if not (inst and inst.active) then return "none" end
-      local new_num
-      xmp_content, new_num = insert_history_entry(xmp_content, function(num)
-        return create_banding_module_xml(num, inst.prio, inst.params, inst.blend, false)
-      end)
-      dlog.msg(dlog.info, "apply_banding", string.format(
-        "%s: no banding fix this time - our exposure instance turned off (num=%d)",
-        image.filename, new_num))
-      finalize_xmp(image, xmp_path, xmp_content, "apply_banding")
+    if not (inst and inst.active) then return "none" end
+    local new_num
+    xmp_content, new_num = insert_history_entry(xmp_content, function(num)
+      return create_banding_module_xml(num, inst.prio, inst.params, inst.blend, false)
+    end)
+    dlog.msg(dlog.info, "retire_drawn_banding", string.format(
+      "%s: the old drawn stripe fix turned off (num=%d)", image.filename, new_num))
+    finalize_xmp(image, xmp_path, xmp_content, "retire_drawn_banding")
+    return "off"
+  end)
+  if not ok then
+    dlog.msg(dlog.error, "retire_drawn_banding", string.format("Failed: %s", tostring(outcome)))
+    return false, tostring(outcome)
+  end
+  return outcome
+end
+
+-- One history entry of a banding instance of ours: rasterfile (op
+-- "rasterfile", the mask file's params, the default blend) or exposure (its EV,
+-- a blend masked by the raster mask of our rasterfile instance of channel k).
+local function create_pattern_module_xml(num, op, k, multi_priority, params, blend, enabled)
+  return string.format([[     <rdf:li
+      darktable:num="%d"
+      darktable:operation="%s"
+      darktable:enabled="%d"
+      darktable:modversion="%d"
+      darktable:params="%s"
+      darktable:multi_name="%s"
+      darktable:multi_name_hand_edited="1"
+      darktable:multi_priority="%d"
+      darktable:blendop_version="14"
+      darktable:blendop_params="%s"/>]],
+    num, op, enabled and 1 or 0,
+    op == "rasterfile" and RASTERFILE_MODVERSION or EXPOSURE_MODVERSION, params,
+    PATTERN_NAME .. " " .. PATTERN_CHANNELS[k], multi_priority, blend)
+end
+
+-- Our banding instances in an XMP: { rasterfile = { [k] = inst }, exposure =
+-- { [k] = inst } }, inst = { prio, active, params, blend } of the channel's
+-- latest entry (as banding_instance).
+local function pattern_instances(xmp_content)
+  local history_end = tonumber(xmp_content:match('darktable:history_end="(%d+)"')) or 999
+  local found = { rasterfile = {}, exposure = {} }
+  local latest = { rasterfile = {}, exposure = {} }
+  for i, e in ipairs(scan_history_entries(xmp_content)) do
+    local set = found[e.operation]
+    local k = set and pattern_channel(e.text)
+    if k then
+      if not set[k] or e.num > set[k].num then set[k] = e end
+      local lt = latest[e.operation]
+      if e.num < history_end and (not lt[k] or e.num > lt[k].num) then lt[k] = e end
+    end
+  end
+  local out = { rasterfile = {}, exposure = {} }
+  for op, set in pairs(found) do
+    for k, last in pairs(set) do
+      local ref = latest[op][k] or last
+      out[op][k] = {
+        prio = tonumber(ref.text:match('darktable:multi_priority="(%d+)"')) or 0,
+        active = latest[op][k] ~= nil and latest[op][k].enabled,
+        params = ref.text:match('darktable:params="([^"]*)"'),
+        blend = ref.text:match('darktable:blendop_params="([^"]*)"'),
+      }
+    end
+  end
+  return out
+end
+
+-- An int32 as 8 little-endian hex characters.
+local function le_int32_hex(v)
+  return string.format("%02x%02x%02x%02x", v & 0xff, (v >> 8) & 0xff,
+                       (v >> 16) & 0xff, (v >> 24) & 0xff)
+end
+
+-- The pattern exposure's blend params (plain hex) with the raster mask's
+-- source instance = our rasterfile instance's multi_priority (blendop v14
+-- raster_mask_instance, byte 408 = hex characters 817..824).
+local function pattern_blend(blend_hex, raster_prio)
+  return blend_hex:sub(1, 816) .. le_int32_hex(raster_prio) .. blend_hex:sub(825)
+end
+
+-- Apply a frame's scanner-banding fix (parse_banding_results' entry: the main
+-- stripe, the faint bands, the offset columns in one mask file): per
+-- channel a NEW history entry of our rasterfile instance (the mask file next
+-- to the scanner file) and of our exposure instance masked by it — their
+-- multi_priorities kept across runs, registered in iop_order_list: our
+-- rasterfiles after rasterfile,0, our exposures right after them (before flip:
+-- the mask is in the scanner file's own orientation). Our RED rasterfile
+-- instance is the module's BASE instance (0), green + blue the next free
+-- priorities: darktable 5.6 (checked with darktable-cli) wires a consumer to
+-- the wrong raster mask when all three are new instances (1, 2, 3 — any
+-- order, with or without a user's own instance: the green exposure then reads
+-- the red mask); with ours at 0 + two new ones every channel is exact, also
+-- next to a user's instance at 1. A frame whose base rasterfile instance is
+-- the user's own is therefore skipped ("busy"). Nothing is written when our 6
+-- instances already carry exactly these settings. NOPATTERN turns active ones
+-- off (new disabled entries). An image whose size isn't the scanner file's is
+-- skipped. Returns "applied" / "same" / "off" / "none" / "size" / "nofile" /
+-- "busy", or false, error.
+local function apply_pattern(image, pat)
+  local ok, outcome, detail = pcall(function()
+    local xmp_content, xmp_path = read_xmp(image)
+    if not xmp_path or not xmp_content then
+      error("No XMP sidecar for " .. image.filename)
+    end
+    local original = xmp_content
+    local inst = pattern_instances(xmp_content)
+    if pat.none then
+      local any = false
+      for op, set in pairs(inst) do
+        for k, v in pairs(set) do any = any or v.active end
+      end
+      if not any then return "none" end
+      for k = 1, 3 do
+        for i, op in ipairs({ "rasterfile", "exposure" }) do
+          local v = inst[op][k]
+          if v and v.active then
+            xmp_content = insert_history_entry(xmp_content, function(num)
+              return create_pattern_module_xml(num, op, k, v.prio, v.params, v.blend, false)
+            end)
+          end
+        end
+      end
+      dlog.msg(dlog.info, "apply_pattern", string.format(
+        "%s: no banding fix this time - our instances turned off", image.filename))
+      finalize_xmp(image, xmp_path, xmp_content, "apply_pattern")
       return "off"
     end
     local w, h = tonumber(image.width) or 0, tonumber(image.height) or 0
-    if w > 0 and h > 0 and (w ~= band.w or h ~= band.h) then
+    if w > 0 and h > 0 and (w ~= pat.w or h ~= pat.h) then
       return "size", string.format("%dx%d in darktable, the mask is for %dx%d", w, h,
-                                   band.w, band.h)
+                                   pat.w, pat.h)
     end
-    local prio = inst and inst.prio or
-                 (math.max(dtu.find_max_multi_priority(xmp_content, "exposure"), 0) + 1)
-    local new_num
-    xmp_content, new_num = insert_history_entry(xmp_content, function(num)
-      return create_banding_module_xml(num, prio, band.exposure, band.blend, true)
-    end)
-    local rows, carried_from = banding_snapshot_rows(xmp_content, new_num, band.forms)
-    local with_masks, why = dtu.insert_masks_rows(xmp_content, rows)
-    if not with_masks then error("Could not add the mask: " .. tostring(why)) end
-    xmp_content = with_masks
-    local listed, note = true, nil
-    if prio > 0 then
-      local changed
-      xmp_content, changed, note = dtu.add_instance_to_iop_order(xmp_content, "exposure", prio)
-      listed = changed or note == nil       -- nil note: the pair was already there
+    if not df.check_if_file_exists(pat.pfm) then
+      return "nofile", "mask file missing: " .. pat.pfm
     end
-    if not listed then error("Could not register our exposure instance: " .. tostring(note)) end
-    dlog.msg(dlog.info, "apply_banding", string.format(
-      "%s: banding fix %.4f EV, %d form(s) (+%d carried from step %d), exposure " ..
-      "instance %d, num=%d", image.filename, band.ev, #band.forms,
-      #rows - #band.forms, carried_from, prio, new_num))
-    finalize_xmp(image, xmp_path, xmp_content, "apply_banding")
+    -- priorities: ours kept; a new red rasterfile = the base instance (0, see
+    -- above), the other new ones after every existing instance
+    if not inst.rasterfile[1] then
+      for i, e in ipairs(scan_history_entries(xmp_content)) do
+        if e.operation == "rasterfile" and not is_pattern_entry(e.text)
+           and (tonumber(e.text:match('darktable:multi_priority="(%d+)"')) or 0) == 0 then
+          return "busy", "the frame uses darktable's raster file module (its first " ..
+                         "instance) itself"
+        end
+      end
+    end
+    local prio = { rasterfile = {}, exposure = {} }
+    for i, op in ipairs({ "rasterfile", "exposure" }) do
+      local next_free = math.max(dtu.find_max_multi_priority(xmp_content, op), 0) + 1
+      for k = 1, 3 do
+        if inst[op][k] then
+          prio[op][k] = inst[op][k].prio
+        elseif op == "rasterfile" and k == 1 then
+          prio[op][k] = 0
+        else
+          prio[op][k] = next_free
+          next_free = next_free + 1
+        end
+      end
+    end
+    local want = { rasterfile = {}, exposure = {} }
+    local same = true
+    for k = 1, 3 do
+      want.rasterfile[k] = { params = pat.raster[k], blend = DEFAULT_BLEND }
+      want.exposure[k] = { params = pat.exposure[k],
+                           blend = pattern_blend(pat.blend[k], prio.rasterfile[k]) }
+      for i, op in ipairs({ "rasterfile", "exposure" }) do
+        local v = inst[op][k]
+        same = same and v ~= nil and v.active and v.params == want[op][k].params
+               and v.blend == want[op][k].blend
+      end
+    end
+    -- the iop_order pairs (also when the entries are the same: a list that lost
+    -- them is repaired)
+    local anchor_op, anchor_prio = nil, nil
+    for k = 1, 3 do
+      local changed, note
+      xmp_content, changed, note = dtu.add_instance_to_iop_order(
+        xmp_content, "rasterfile", prio.rasterfile[k], anchor_op, anchor_prio)
+      if not changed and note ~= nil then
+        error("Could not register our rasterfile instance: " .. tostring(note))
+      end
+      anchor_op, anchor_prio = "rasterfile", prio.rasterfile[k]
+    end
+    for k = 1, 3 do
+      local changed, note
+      xmp_content, changed, note = dtu.add_instance_to_iop_order(
+        xmp_content, "exposure", prio.exposure[k], anchor_op, anchor_prio)
+      if not changed and note ~= nil then
+        error("Could not register our exposure instance: " .. tostring(note))
+      end
+      anchor_op, anchor_prio = "exposure", prio.exposure[k]
+    end
+    if same then
+      if xmp_content ~= original then
+        finalize_xmp(image, xmp_path, xmp_content, "apply_pattern")
+      end
+      return "same"
+    end
+    for k = 1, 3 do
+      for i, op in ipairs({ "rasterfile", "exposure" }) do
+        xmp_content = insert_history_entry(xmp_content, function(num)
+          return create_pattern_module_xml(num, op, k, prio[op][k], want[op][k].params,
+                                           want[op][k].blend, true)
+        end)
+      end
+    end
+    dlog.msg(dlog.info, "apply_pattern", string.format(
+      "%s: banding fix %.4f / %.4f / %.4f EV (R/G/B), mask %s, rasterfile " ..
+      "instances %d,%d,%d, exposure instances %d,%d,%d", image.filename,
+      pat.ev[1], pat.ev[2], pat.ev[3], pat.pfm,
+      prio.rasterfile[1], prio.rasterfile[2], prio.rasterfile[3],
+      prio.exposure[1], prio.exposure[2], prio.exposure[3]))
+    finalize_xmp(image, xmp_path, xmp_content, "apply_pattern")
     return "applied"
   end)
   if not ok then
-    dlog.msg(dlog.error, "apply_banding", string.format("Failed: %s", tostring(outcome)))
+    dlog.msg(dlog.error, "apply_pattern", string.format("Failed: %s", tostring(outcome)))
     return false, tostring(outcome)
   end
   return outcome, detail
@@ -1198,10 +1373,9 @@ end
 -- Apply one frame's results (applied_results.txt line) to its image: vignette
 -- (lens) first - it precedes negadoctor in the pipe and the negadoctor params
 -- assume vignette-corrected input -, then the orientation, the scanner-banding
--- fix (`banding` = parse_banding_results' table, nil = none; its mask was drawn
--- for the flip the frame shows after the orientation), the crop (in the
--- oriented frame) and negadoctor, each as a NEW history item. Counts into
--- `stats`.
+-- fix (`banding` = parse_banding_results' table, nil = none; before flip, so
+-- the orientation doesn't matter to it), the crop (in the oriented frame) and
+-- negadoctor, each as a NEW history item. Counts into `stats`.
 local function apply_frame_results(image, result_data, vignette, stats, banding)
   if vignette and vignette.params then
     local lens_outcome, lens_err = apply_lens_in_place(image, vignette)
@@ -1229,21 +1403,38 @@ local function apply_frame_results(image, result_data, vignette, stats, banding)
       orient_err or "Unknown error"))
   end
 
-  local band = banding and banding[result_data.filename]
-  if band then
-    local b_outcome, b_detail = apply_banding(image, band)
-    if b_outcome == "applied" then
+  -- the scanner-banding fix (stripe + faint bands + offset columns): our
+  -- instances before flip (the mask file is in the scanner file's orientation);
+  -- a retired drawn stripe fix of ours goes off once this one replaced it (or
+  -- NOPATTERN said the frame needs none) - a frame skipped below keeps it
+  local pat = banding and banding[result_data.filename]
+  if pat then
+    local p_outcome, p_detail = apply_pattern(image, pat)
+    local r_outcome = nil
+    if p_outcome == "applied" or p_outcome == "same" or p_outcome == "off"
+       or p_outcome == "none" then
+      local r_detail
+      r_outcome, r_detail = retire_drawn_banding(image)
+      if r_outcome == false then
+        dt.print(string.format(_("  Warning: %s - the old scanner banding fix could not be turned off: %s"),
+          image.filename, r_detail or "Unknown error"))
+      end
+    end
+    if p_outcome == "applied" or p_outcome == "same" then
       stats.band_fixed = (stats.band_fixed or 0) + 1
-    elseif b_outcome == "off" then
+      if r_outcome == "off" then
+        stats.band_retired = (stats.band_retired or 0) + 1
+      end
+    elseif p_outcome == "off" or (p_outcome == "none" and r_outcome == "off") then
       stats.band_off = (stats.band_off or 0) + 1
-    elseif b_outcome == "size" then
+    elseif p_outcome == "size" or p_outcome == "nofile" or p_outcome == "busy" then
       stats.band_skipped = (stats.band_skipped or 0) + 1
       dt.print(string.format(
-        _("  Warning: %s - scanner banding fix NOT applied (%s)"), image.filename, b_detail))
-    elseif b_outcome == false then
+        _("  Warning: %s - scanner banding NOT fixed (%s)"), image.filename, p_detail))
+    elseif p_outcome == false then
       stats.band_skipped = (stats.band_skipped or 0) + 1
       dt.print(string.format(_("  Warning: scanner banding fix failed: %s"),
-        b_detail or "Unknown error"))
+        p_detail or "Unknown error"))
     end
   end
 
@@ -1273,8 +1464,12 @@ end
 -- The scanner-banding part of an apply summary ("" when the roll had none).
 local function banding_summary(banding, stats)
   if not banding then return "" end
-  return string.format(_("; scanner banding: %d fixed, %d turned off, %d NOT fixed"),
+  local out = string.format(_("; scanner banding: %d fixed, %d turned off, %d NOT fixed"),
     stats.band_fixed or 0, stats.band_off or 0, stats.band_skipped or 0)
+  if (stats.band_retired or 0) > 0 then
+    out = out .. string.format(_(" (%d old stripe fix(es) replaced)"), stats.band_retired)
+  end
+  return out
 end
 
 -- Remove all history entries whose operation is in `opset` (a set like
@@ -1889,10 +2084,12 @@ end
 -- correction would also be removed (re-apply it afterwards if needed). Of the
 -- flip (orientation) entries only OURS go (marked by dt_flip), so the frame
 -- returns to the orientation it had before auto_negadoctor turned it; of the
--- exposure entries only our scanner-banding instance (multi_name BANDING_NAME),
--- with its drawn forms.
+-- exposure entries only our scanner-banding instances (PATTERN_NAME R/G/B), with
+-- their rasterfile instances (the mask files next to the scanner files stay),
+-- and a retired drawn instance (multi_name BANDING_NAME) with its forms.
 local REMOVE_OPS = { negadoctor = true, crop = true, lens = true,
-                     flip = nflip.is_marked, exposure = is_banding_entry }
+                     flip = nflip.is_marked, exposure = is_banding_or_pattern,
+                     rasterfile = is_pattern_entry }
 
 -- After our banding exposure entries were removed (remove_modules_in_place's
 -- cleanup): our forms carried into later masks snapshots go too (a retouch
@@ -1900,17 +2097,17 @@ local REMOVE_OPS = { negadoctor = true, crop = true, lens = true,
 -- instance of ours that no entry uses any more.
 local function drop_banding_leftovers(xmp_content, removed)
   xmp_content = dtu.drop_masks_rows(xmp_content, is_banding_row)
-  local used = {}
+  local used = { exposure = {}, rasterfile = {} }
   for i, e in ipairs(scan_history_entries(xmp_content)) do
-    if e.operation == "exposure" then
-      used[tonumber(e.text:match('darktable:multi_priority="(%d+)"')) or 0] = true
+    if used[e.operation] then
+      used[e.operation][tonumber(e.text:match('darktable:multi_priority="(%d+)"')) or 0] = true
     end
   end
   for i, e in ipairs(removed) do
-    if e.operation == "exposure" then
+    if used[e.operation] then
       local prio = tonumber(e.text:match('darktable:multi_priority="(%d+)"')) or 0
-      if not used[prio] then
-        xmp_content = dtu.remove_instance_from_iop_order(xmp_content, "exposure", prio)
+      if not used[e.operation][prio] then
+        xmp_content = dtu.remove_instance_from_iop_order(xmp_content, e.operation, prio)
       end
     end
   end
@@ -1929,7 +2126,8 @@ local function remove_negadoctor_selected()
   end
 
   local stats = { removed = 0, none = 0, failed = 0,
-                  negadoctor = 0, crop = 0, lens = 0, flip = 0, exposure = 0 }
+                  negadoctor = 0, crop = 0, lens = 0, flip = 0, exposure = 0,
+                  rasterfile = 0 }
   for i, image in ipairs(images) do
     local outcome, counts, error_msg = remove_modules_in_place(image, REMOVE_OPS,
                                                                drop_banding_leftovers)
@@ -1950,7 +2148,8 @@ local function remove_negadoctor_selected()
   dt.print(string.format(
     _("Remove: %d frame(s) cleaned, %d had none, %d failed (entries: %d negadoctor, %d crop, %d lens, %d orientation, %d banding)"),
     stats.removed, stats.none, stats.failed,
-    stats.negadoctor, stats.crop, stats.lens, stats.flip, stats.exposure))
+    stats.negadoctor, stats.crop, stats.lens, stats.flip,
+    stats.exposure + stats.rasterfile))
 end
 
 -- ===================================================================

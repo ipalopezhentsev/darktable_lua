@@ -71,6 +71,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(1, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import nega_model as nm
 import banding as _banding
+import banding_pattern as _banding_pattern
 from common import orientation as ori
 import tuning as _tuning
 
@@ -1500,6 +1501,24 @@ def _file_sig(path):
         return (str(path), None, None)
 
 
+def banding_signature(image_paths, exif_by_stem):
+    """What the scanner-banding fix of these exports depends on besides the
+    exports themselves — for a calibration dataset's cache key (its frames are
+    decoded with the fix, as production's crop + inversion see them): "" on a
+    camera scan (no banding analysis runs there, so those caches stay valid),
+    else the fix's version (banding_pattern.VERSION) + each scanner file's
+    path, size and mtime (source_paths.txt next to the exports)."""
+    paths = [str(p) for p in image_paths]
+    if not paths or camera_scan(paths, exif_by_stem or {}):
+        return ""
+    stem_to_src = {}
+    for d in sorted({str(Path(p).parent) for p in paths}):
+        stem_to_src.update(parse_source_paths(os.path.join(d, "source_paths.txt")))
+    files = sorted((Path(p).stem, _file_sig(stem_to_src[Path(p).stem]))
+                   for p in paths if Path(p).stem in stem_to_src)
+    return f"banding v{_banding_pattern.VERSION}|{files!r}"
+
+
 def scanner_banding(frames, workers=None):
     """A film scanner's fixed stripes on this roll (banding.py, specs/12):
     takes each frame's `_band_profile` (stage A), lets the roll decide where the
@@ -1507,8 +1526,10 @@ def scanner_banding(frames, workers=None):
     next to the exports) and, for the frames that need a correction, sets
     fr["banding"] (the band dicts + "export_mirrored": whether the export runs
     the band's normal the other way — its base orientation, orientation_state.txt,
-    else where the export shows it) and corrects the cached decode. Returns the
-    roll's summary {"bands", "frames", "corrected", "healed", "skipped"} (bands
+    else where the export shows it) and corrects the cached decode. The frames
+    with a main stripe also get the roll's FAINT column pattern
+    (banding_pattern.py), as band[0]["pattern"]. Returns the roll's summary
+    {"bands", "frames", "corrected", "healed", "skipped", "pattern"} (bands
     [] = none found), or None when no frame could be profiled."""
     good = [f for f in frames if not f["error"]]
     profiles = {f["stem"]: f.get("_band_profile") for f in good}
@@ -1531,22 +1552,32 @@ def scanner_banding(frames, workers=None):
     key = repr((sorted((s, None if p is None else
                         [(round(u, 6), round(a, 6)) for u, a in p["peaks"]])
                        for s, p in profiles.items()),
-                sorted((s, _file_sig(p)) for s, p in sources.items())))
+                sorted((s, _file_sig(p)) for s, p in sources.items()),
+                _banding_pattern.VERSION))
     with _BANDING_CACHE_LOCK:
         hit = _BANDING_CACHE.get(key)
     if hit is None:
-        per, info = _banding.analyse_roll(
-            profiles, sources, workers=workers or _proc_workers(len(sources) or 1))
+        nw = workers or _proc_workers(len(sources) or 1)
+        per, info = _banding.analyse_roll(profiles, sources, workers=nw)
+        # the roll's faint column pattern, anchored on each frame's main stripe
+        # (banding_pattern.py, specs/12 "Faint bands")
+        pat, pinfo = ({}, {"note": "no main stripe"}) if not per else \
+            _banding_pattern.analyse_roll(per, sources, order=sorted(profiles),
+                                          workers=nw)
         with _BANDING_CACHE_LOCK:
             while len(_BANDING_CACHE) >= _BANDING_CACHE_MAX:
                 _BANDING_CACHE.pop(next(iter(_BANDING_CACHE)))
-            _BANDING_CACHE[key] = (per, info)
+            _BANDING_CACHE[key] = (per, info, pat, pinfo)
     else:
-        per, info = hit
+        per, info, pat, pinfo = hit
         print(f"Scanner banding: {len(info['bands'])} band(s), corrected on "
-              f"{info['corrected']} frame(s) (scanner files unchanged since the "
+              f"{info['corrected']} frame(s), faint pattern on "
+              f"{pinfo.get('corrected', 0)} (scanner files unchanged since the "
               "last analysis)")
     per = json.loads(json.dumps(per))           # private copies (export_mirrored)
+    for stem, p in pat.items():                 # the pattern rides in the first band
+        if per.get(stem):
+            per[stem][0]["pattern"] = dict(p)
     state_file = ori.find_state_file(*dirs)    # None: no orientation recorded
     states = ori.load_states(state_file, stem_to_src) if state_file else {}
     for f in good:
@@ -1560,6 +1591,7 @@ def scanner_banding(frames, workers=None):
                     if abs(_banding._fold(u) - b["fold"]) <= _banding.CONSENSUS_TOL_FRAC]
             b["export_mirrored"] = _banding.export_mirrored(
                 b, export_u=near[0] if near else None, base_code=base_code)
+            b["rows_mirrored"] = _banding.rows_mirrored(b, base_code)
         f["banding"] = bands
         if f.get("_loaded") is not None:
             enc, lin = f["_loaded"]
@@ -1571,8 +1603,16 @@ def scanner_banding(frames, workers=None):
         skipped.update({s: why for s, why in missing.items() if s in skipped})
     return {"bands": [{k: v for k, v in b.items() if k != "frames"}
                       for b in info["bands"]],
+            # which version of the fix this is: a ground-truth session saved
+            # with another one offers the update (debug UI)
+            "version": _banding_pattern.VERSION,
             "frames": info["frames"], "corrected": info["corrected"],
-            "healed": healed, "skipped": skipped}
+            "healed": healed, "skipped": skipped,
+            "pattern": {"corrected": int(pinfo.get("corrected", 0)),
+                        "template_rms": pinfo.get("template_rms"),
+                        "offsets": list(pinfo.get("offsets") or []),
+                        "skipped": dict(pinfo.get("skipped") or {}),
+                        **({"note": pinfo["note"]} if pinfo.get("note") else {})}}
 
 
 def _nn_film_base(cfg, frames, bw, cells=None):

@@ -1,0 +1,13 @@
+{
+  "reviewed": [
+    "crop",
+    "film_base",
+    "look",
+    "orientation"
+  ],
+  "meaning": "for each reviewed kind, a frame without an edit is approved as the UI showed it (its stored auto result is the ground truth)",
+  "saved": "2026-12-15T22:17:31",
+  "frames": 37,
+  "edited": 37,
+  "from": "2112-2201-1/gt_2026-12-12_0102"
+}

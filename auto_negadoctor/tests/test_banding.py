@@ -15,17 +15,15 @@ scanner files + downscaled exports.
     decodes, the cache);
   * resolution invariance: the same roll at twice the size -> twice the
     positions, the same strengths;
-  * the mask design is PIXEL-EXACT in darktable's rasterizer model (banding.
-    covered: path.c's rule, measured through darktable-cli) for all 8 flips:
-    the drawn mask = the quantized target, so the corrected file is flat to
-    1/(2*LEVELS) of the stripe; at half scale it stays close;
-  * the encoders: exposure params, blend params (mask id), the forms (group
-    members exist, parents, counts, names, the rectangles' coordinates), the
-    results lines; apply_lin (the debug UI's preview) flattens an export;
+  * the correction (banding_pattern's gain field, the stripe alone here): the
+    mask file = (1 - gain) / (1 - the darkest gain) per column, cut-only (max
+    1), EV = log2 of the darkest gain; exposure params; the results line;
+    apply_lin (the debug UI's preview) flattens an export, as scanned and
+    mirrored;
   * darktable-cli (SKIPPED when absent, or with NEGA_SKIP_DARKTABLE_CLI=1): the
-    designed exposure + mask rendered by darktable flattens the stripe at full
-    resolution (as scanned and turned counter-clockwise = mirrored) and at
-    half size.
+    mask file through 3 rasterfile + 3 exposure instances flattens the stripe
+    at full resolution (as scanned and turned counter-clockwise) and at half
+    size.
 
 Run: uv run python tests/test_banding.py
 """
@@ -46,6 +44,7 @@ PKG = TESTS_DIR.parent
 sys.path.insert(0, str(PKG))
 sys.path.insert(1, str(PKG.parent))        # the repo root: common/
 import banding  # noqa: E402
+import banding_pattern as bp  # noqa: E402
 from common import orientation as ori  # noqa: E402
 
 DT_BIN = Path(os.environ.get("DARKTABLE_BIN", r"C:/Program Files/darktable/bin"))
@@ -208,13 +207,11 @@ def test_detection(tmp):
 
 
 def flat_residual(f, bands):
-    """The band left in frame f's scanner file after the designed correction:
-    max |median over rows of (corrected / the scene alone) - 1| around it."""
+    """The band left in frame f's scanner file after the correction (the gain
+    field darktable gets, green): max |median over rows of (corrected / the
+    scene alone), relative to its level beside the band, - 1| around it."""
     band = bands[0]
-    des = banding.design(bands, flip_code=0, seed=1)
-    g_ext = 2.0 ** des["ev"]
-    m = banding.raster(des["slabs"][0], band["n"], 0, band["axis"])
-    gain = 1.0 + (g_ext - 1.0) * m
+    gain = bp.field(bands)["G"][1, 0]
     img = cv2.imread(str(f["src"]), cv2.IMREAD_UNCHANGED)[..., 1] / 65535.0
     if band["axis"] == "y":
         img, sc = img.T, f["scene"].T
@@ -222,8 +219,9 @@ def flat_residual(f, bands):
         sc = f["scene"]
     fixed = img * gain[None, :len(img[0])]
     c = int(round(band["pos"]))
-    cols = slice(c - 15, c + 16)
-    return float(np.abs(np.median(fixed[:, cols] / sc[:, cols], axis=0) - 1).max())
+    cols = slice(c - 30, c + 31)
+    r = np.median(fixed[:, cols] / sc[:, cols], axis=0)
+    return float(np.abs(r / np.median(r) - 1).max())
 
 
 def test_no_band(tmp):
@@ -401,7 +399,7 @@ def test_resolution(tmp, frames1, per1):
 
 
 # ---------------------------------------------------------------------------
-# The mask design vs darktable's rasterizer model
+# The correction (banding_pattern's gain field, the stripe alone)
 # ---------------------------------------------------------------------------
 
 def _band(n=2000, pos=1351.3, axis="x", amp=1.0, sign=1):
@@ -414,87 +412,44 @@ def _band(n=2000, pos=1351.3, axis="x", amp=1.0, sign=1):
             "fold": 0.3}
 
 
-def test_design_exact():
-    print("mask design vs darktable's rasterizer (all flips)")
-    rng = np.random.default_rng(3)
-    ok_exact, worst_half = True, 0.0
-    for flip in range(8):
-        for axis in ("x", "y"):
-            for sign in (1, -1):
-                n = int(rng.integers(1500, 4000))
-                band = _band(n=n, pos=float(rng.uniform(0.3, 0.7)) * n, axis=axis,
-                             sign=sign)
-                g_ext = (min(band["gain"]) if sign > 0 else max(band["gain"]))
-                sl = banding.slabs(band, g_ext, flip)
-                shown = banding.raster(sl, band["n"], flip, axis)
-                mirrored = banding._mirrored(flip, axis)
-                src = shown[::-1] if mirrored else shown      # source pixel order
-                want = np.zeros(band["n"])
-                m = banding.mask_target(band, g_ext)
-                want[band["j0"]:band["j0"] + len(m)] = (
-                    np.round(m * banding.LEVELS) / banding.LEVELS)
-                ok_exact &= bool(np.allclose(src, want, atol=1e-9))
-                # half scale: vs the box average of the exact mask
-                half = banding.raster(sl, band["n"], flip, axis, scale=0.5)
-                ideal = 1.0 + (g_ext - 1.0) * want
-                ideal_sh = ideal[::-1] if mirrored else ideal
-                k = min(len(half), band["n"] // 2)
-                box = (ideal_sh[0:2 * k:2] + ideal_sh[1:2 * k:2]) / 2
-                got = 1.0 + (g_ext - 1.0) * half[:k]
-                worst_half = max(worst_half, float(np.max(np.abs(got / box - 1))))
-    check("full resolution: drawn mask == quantized target, every flip / axis / sign",
-          ok_exact)
-    check("half scale within 2% of the box-averaged gain (stripe 7%)",
-          worst_half < 0.02, f"{worst_half:.4f}")
-    # a one-pixel level run is drawn by the shrunk pair alone
-    lo, hi = banding.covered_shrunk(10 - 1.5, 10 + 1.5)
-    check("shrunk pair covers a single pixel", (lo, hi) == (10, 10))
-    check("plain rule", banding.covered(100.3, 110.6) == (100, 111)
-          and banding.covered(200.5, 210.5) == (200, 211)
-          and banding.covered(300.2, 300.4) == (300, 301))
-
-
-def test_encoders():
-    print("encoders")
+def test_design(tmp):
+    print("the correction: mask file, exposure, results line")
     band = _band()
-    des = banding.design([band], flip_code=0, seed=5)
-    ev = des["ev"]
-    p = struct.unpack("<iffffii", bytes.fromhex(des["exposure"]))
-    check("exposure params: manual, black 0, ev, no compensation",
-          p[0] == 0 and p[1] == 0.0 and abs(p[2] - ev) < 1e-6 and p[5] == 0 and p[6] == 0)
-    raw = banding._ungz(des["blend"])
-    check("blend params: drawn mask of the outer group",
-          len(raw) == 420 and struct.unpack_from("<I", raw, 0)[0] == 3
-          and struct.unpack_from("<i", raw, 24)[0] == des["group"]
-          and struct.unpack_from("<I", raw, 4)[0] == 4)
-    ids = {f[0]: f for f in des["forms"]}
-    check("form ids unique", len(ids) == len(des["forms"]))
-    check("outer group last, named", des["forms"][-1][0] == des["group"]
-          and des["forms"][-1][3] == banding.MULTI_NAME)
-    ok = True
-    for fid, typ, nb, name, hexs in des["forms"]:
-        ok &= name.startswith(banding.MULTI_NAME)
-        data = bytes.fromhex(hexs)
-        if typ == banding.MASK_GROUP:
-            ok &= len(data) == 16 * nb
-            for k in range(nb):
-                mid, parent, state, op = struct.unpack_from("<iiif", data, 16 * k)
-                ok &= mid in ids and parent == fid and 0 < op <= 1
-        else:
-            ok &= typ == banding.MASK_PATH and nb == 4 and len(data) == 36 * 4
-    check("groups reference existing forms; parents; sizes; names", ok)
-    # the plain rectangles sit where the design put them (normalized by n)
-    plain = [s for s in des["slabs"][0] if s[0] == "plain"]
-    first = [f for f in des["forms"] if f[1] == banding.MASK_PATH][0]
-    x0 = struct.unpack_from("<f", bytes.fromhex(first[4]), 0)[0]
-    check("rectangle coordinates normalized", abs(x0 - plain[0][1] / band["n"]) < 1e-6,
-          (x0, plain[0][1] / band["n"]))
-    lines = banding.results_lines("raw0002", des)
-    check("results lines", lines[0].startswith("BAND|raw0002|ev=")
-          and len(lines) == 1 + len(des["forms"])
-          and all(ln.startswith("FORM|raw0002|") for ln in lines[1:])
-          and banding.results_lines("x", None) == ["NOBAND|x"])
-    check("no bands -> no design", banding.design([], 0) is None)
+    g = np.ones(band["n"])
+    g[band["j0"]:band["j0"] + len(band["gain"])] = band["gain"]
+    fl = bp.field([band])
+    want = g / g.max()
+    check("gain field: the stripe's gain per column, cut-only (max 1), one row, "
+          "the same in every channel",
+          fl["G"].shape == (3, 1, band["n"]) and np.allclose(fl["G"][:, 0], want[None, :])
+          and np.allclose(fl["gmin"], want.min()) and not fl["offs"])
+    src = tmp / "scans" / "raw0002.tif"
+    src.parent.mkdir()
+    des = bp.design([band], str(src))
+    data = des["data"]
+    head, rest = data.split(b"\n", 1)
+    dims, rest = rest.split(b"\n", 1)
+    _scale, body = rest.split(b"\n", 1)
+    pw, ph = map(int, dims.split())
+    arr = np.frombuffer(body, dtype="<f4").reshape(ph, pw, 3)[::-1]
+    mask = (1 - want) / (1 - want.min())
+    check("mask file: n x 2, mask = (1 - gain) / (1 - darkest gain), EV = log2 darkest",
+          head == b"PF" and (pw, ph) == (band["n"], 2)
+          and np.allclose(arr[0, :, 1], mask, atol=1e-6) and np.array_equal(arr[0], arr[1])
+          and np.allclose(des["evs"], math.log2(want.min()), atol=1e-9))
+    p = struct.unpack("<iffffii", bytes.fromhex(des["exposure"][0]))
+    check("exposure params: manual, black 0, the channel's EV, no compensation",
+          p[0] == 0 and p[1] == 0.0 and abs(p[2] - des["evs"][0]) < 1e-6
+          and p[5] == 0 and p[6] == 0)
+    line = bp.results_lines("raw0002", des)
+    check("results line: PATTERN (the stripe rides in the raster mask); none -> NOPATTERN",
+          len(line) == 1 and line[0].startswith(f"PATTERN|raw0002|w={band['w']}|h={band['h']}|")
+          and bp.results_lines("x", None) == ["NOPATTERN|x"])
+    check("no bands -> no design", bp.design([], str(src)) is None)
+    pat = {"version": bp.VERSION, "n": band["n"],
+           "corr": bp.encode_corr(np.zeros((3, band["n"]))), "strength": 1.0}
+    check("the faint pattern at strength 0 leaves the stripe's fix",
+          np.allclose(bp.field([dict(band, pattern=pat)], 0.0)["G"], fl["G"]))
 
 
 def test_preview():
@@ -510,7 +465,8 @@ def test_preview():
         exp = dt_export(img, 2000)
         b = dict(band, export_mirrored=mirrored)
         out = banding.apply_lin(exp, [b])
-        r = out[..., 1].mean(axis=0) / 0.3 - 1
+        prof = out[..., 1].mean(axis=0)
+        r = prof / np.median(prof) - 1         # (cut-only: the level moves a little)
         check(f"export flattened ({'mirrored' if mirrored else 'as scanned'}, "
               f"{exp.shape[1]} px)",
               np.abs(r).max() < 0.003, f"before {np.abs(exp[..., 1].mean(0) / 0.3 - 1).max():.4f}"
@@ -519,6 +475,25 @@ def test_preview():
           "(scale = 1357 / 2386, not 1999 / 3516)",
           abs(banding.export_scale(3516, 2386, 1999, 1357) - 1357 / 2386) < 1e-12
           and exp.shape[:2] == (1357, 1999))
+    # the Lua's request: max_width W, max_height floor(height * W / width); the
+    # export's width either side. Two plain targets can both floor to the
+    # export's size (854 / 1498 * 1498 -> 853.99..., as 577 / 1013 does), and
+    # their median put single-column corrections ~0.4 px off (2026-12-16)
+    bad = []
+    for width_long in (True, False):
+        for n_ in range(1480, 1521):
+            for m_ in (1000, 1013, 1350):
+                pw, ph = (n_, m_) if width_long else (m_, n_)
+                W = int(round(pw * 0.57))
+                s_ = min(W / pw, math.floor(ph * (W / pw)) / ph)
+                ew, eh = math.floor(s_ * pw), math.floor(s_ * ph)
+                ne_, me_ = (ew, eh) if width_long else (eh, ew)
+                got = banding.export_scale(n_, m_, ne_, me_, width_long=width_long)
+                if abs(got - s_) > 1e-12:
+                    bad.append((width_long, n_, m_, got, s_))
+    check("export_scale = the scale of the Lua's request for every size, landscape "
+          "and portrait exports (not the median of two targets that both fit)",
+          not bad, bad[:4])
     check("export_mirrored from the base code / the export position",
           banding.export_mirrored({"axis": "x", "pos": 600, "n": 1000}, base_code=2)
           and not banding.export_mirrored({"axis": "x", "pos": 600, "n": 1000}, base_code=1)
@@ -543,23 +518,46 @@ def _li(num, op, params, modv, blend=BLEND_DEFAULT, name="", prio=0):
             f'darktable:blendop_version="14" darktable:blendop_params="{blend}"/>')
 
 
-def _mask_rows(num, forms):
-    return [f'     <rdf:li darktable:mask_num="{num}" darktable:mask_id="{fid}" '
-            f'darktable:mask_type="{typ}" darktable:mask_name="{name}" '
-            f'darktable:mask_version="6" darktable:mask_points="{hexs}" '
-            f'darktable:mask_nb="{nb}" darktable:mask_src="0000000000000000"/>'
-            for fid, typ, nb, name, hexs in forms]
+TEMPLATE_V4 = (
+    "rawprepare,0,invert,0,temperature,0,rasterfile,0,highlights,0,cacorrect,0,hotpixels,0,"
+    "rawdenoise,0,demosaic,0,denoiseprofile,0,bilateral,0,rotatepixels,0,scalepixels,0,lens,0,"
+    "cacorrectrgb,0,hazeremoval,0,ashift,0,flip,0,enlargecanvas,0,overlay,0,clipping,0,liquify,0,"
+    "spots,0,retouch,0,exposure,0,mask_manager,0,tonemap,0,toneequal,0,crop,0,graduatednd,0,"
+    "profile_gamma,0,equalizer,0,colorin,0,channelmixerrgb,0,diffuse,0,censorize,0,negadoctor,0,"
+    "blurs,0,primaries,0,nlmeans,0,colorchecker,0,defringe,0,atrous,0,lowpass,0,highpass,0,"
+    "sharpen,0,colortransfer,0,colormapping,0,channelmixer,0,basicadj,0,colorbalance,0,colorequal,0,"
+    "colorbalancergb,0,rgbcurve,0,rgblevels,0,basecurve,0,filmic,0,sigmoid,0,agx,0,filmicrgb,0,"
+    "lut3d,0,colisa,0,tonecurve,0,levels,0,shadhi,0,zonesystem,0,globaltonemap,0,relight,0,bilat,0,"
+    "colorcorrection,0,colorcontrast,0,velvia,0,vibrance,0,colorzones,0,bloom,0,colorize,0,"
+    "lowlight,0,monochrome,0,grain,0,soften,0,splittoning,0,vignette,0,colorreconstruct,0,"
+    "finalscale,0,colorout,0,clahe,0,overexposed,0,rawoverexposed,0,dither,0,borders,0,"
+    "watermark,0,gamma,0")
 
 
-def band_xmp(des, flip=None):
-    """colorin (linear Rec2020) [+ flip] + our exposure with its mask."""
+def raster_xmp(des, flip=None):
+    """colorin (linear Rec2020) [+ flip] + the design's 3 rasterfile instances
+    (0, 1, 2) + 3 exposure instances (1, 2, 3) masked by them, right after the
+    rasterfile module (what the Lua writes: test_lua_plugin)."""
     entries = [_li(0, "colorin", COLORIN_LIN2020, 7)]
     if flip is not None:
         entries.append(_li(1, "flip", struct.pack("<i", flip).hex(), 2))
-    num = len(entries)
-    entries.append(_li(num, "exposure", des["exposure"], banding.EXPOSURE_MODVERSION,
-                       des["blend"], name=banding.MULTI_NAME))
-    rows = "\n".join(_mask_rows(num, des["forms"]))
+    for k in range(3):
+        entries.append(_li(len(entries), "rasterfile", des["raster"][k],
+                           bp.RASTERFILE_MODVERSION, name=f"{bp.MULTI_NAME} {'RGB'[k]}",
+                           prio=k))
+    for k in range(3):
+        bl = bytearray(bytes.fromhex(des["blend"][k]))
+        struct.pack_into("<i", bl, bp.BLEND_RASTER_INSTANCE_OFFSET, k)
+        entries.append(_li(len(entries), "exposure", des["exposure"][k],
+                           banding.EXPOSURE_MODVERSION, bytes(bl).hex(),
+                           name=f"{bp.MULTI_NAME} {'RGB'[k]}", prio=k + 1))
+    toks = TEMPLATE_V4.split(",")
+    order = []
+    for i in range(0, len(toks), 2):
+        order += toks[i:i + 2]
+        if toks[i] == "rasterfile":
+            order += ["rasterfile", "1", "rasterfile", "2",
+                      "exposure", "1", "exposure", "2", "exposure", "3"]
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="XMP Core 4.4.0-Exiv2">
  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
@@ -571,12 +569,8 @@ def band_xmp(des, flip=None):
    darktable:raw_params="0"
    darktable:auto_presets_applied="1"
    darktable:history_end="{len(entries)}"
-   darktable:iop_order_version="4">
-   <darktable:masks_history>
-    <rdf:Seq>
-{rows}
-    </rdf:Seq>
-   </darktable:masks_history>
+   darktable:iop_order_version="4"
+   darktable:iop_order_list="{','.join(order)}">
    <darktable:history>
     <rdf:Seq>
 {chr(10).join(entries)}
@@ -618,13 +612,14 @@ def test_darktable_cli(tmp):
     img = np.tile((flat * ratio)[None, :, None], (h, 1, 3))
     src = d / "stripe.tif"
     cv2.imwrite(str(src), np.round(img * 65535).astype(np.uint16))
-    b = _band(n=n, pos=pos)
+    b = dict(_band(n=n, pos=pos), h=h)
     j0 = b["j0"]
     jj = np.arange(j0, j0 + len(b["gain"]))
     b["gain"] = list(1.0 / (1.0 + stripe((jj - pos) / n)))
+    des = bp.design([b], str(src))
+    bp.write_pfm(des)
     for flip, width in ((None, 0), (ori.CCW, 0), (None, n // 2)):
-        des = banding.design([b], flip_code=flip or 0, seed=2)
-        out = _render(src, band_xmp(des, flip), d, f"f{flip}_{width}", width)
+        out = _render(src, raster_xmp(des, flip), d, f"f{flip}_{width}", width)
         tag = (f"flip {flip}" if flip is not None else "as scanned") + (
             f", {width} px wide" if width else ", full resolution")
         if out is None:
@@ -648,8 +643,7 @@ def main():
         test_wrong_source(tmp, frames)
         test_scanner_banding(tmp, frames)
         test_resolution(tmp, frames, per)
-        test_design_exact()
-        test_encoders()
+        test_design(tmp)
         test_preview()
         test_darktable_cli(tmp)
     finally:

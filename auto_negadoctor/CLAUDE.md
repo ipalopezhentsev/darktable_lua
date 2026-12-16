@@ -527,7 +527,8 @@ is unchanged; only the launch point moved.
   (`apply_frame_results`, shared with Apply From Folder): vignette
   (`apply_lens_in_place`), orientation (`apply_orientation`: a marked flip entry
   when the frame must turn), the scanner-banding fix of a film-scanner roll
-  (`apply_banding`, from `banding_results.txt`; see "Scanner banding"), crop
+  (`apply_pattern` + `retire_drawn_banding`, from `banding_results.txt`; see
+  "Scanner banding"), crop
   (`apply_crop_new_item`, crop module modversion
   3, 4 LE floats + 8 zero bytes — positions in the frame AFTER the flip, which
   Python maps by the turn; skipped with a warning when the frame was re-oriented
@@ -566,8 +567,9 @@ is unchanged; only the launch point moved.
   (image, opset)` with `REMOVE_OPS = {negadoctor, crop, lens, flip}`, where flip
   takes only OUR flip entries (`dt_flip.is_marked`: multi_name
   "auto_negadoctor" — the preset's flip and your own darkroom turns stay) and
-  exposure takes only OUR scanner-banding instance (multi_name
-  "auto_negadoctor banding"; its forms and iop_order pair go with it,
+  exposure + rasterfile take only OUR scanner-banding instances (multi_name
+  "auto_negadoctor pattern R/G/B", and the retired drawn "auto_negadoctor
+  banding" with its forms; their iop_order pairs go with them,
   `drop_banding_leftovers`); an opset value may be a predicate over the entry.
   Reports per-op counts ("N orientation", "N banding"). **masks_history moves with the history (fixed
   2026-12-09):** darktable attaches a masks_history row to the step whose num
@@ -1066,8 +1068,10 @@ bright scene areas of the pseudo-base's colour as rebate). Tests:
 place of its sensor on every frame. It sits at 67.4% of the long side, ~0.55%
 of it wide, and is 3.7–8.4% brighter in the negative: a dark line of up to
 −17 / 255 levels in the positive. It is a GAIN (the same at every brightness;
-R ≈ G, B 2–15% stronger), so one masked exposure removes it. Only rolls that
-are not camera scans (`camera_scan`) are looked at.
+R ≈ G, B 2–15% stronger). Since 2026-12-16 it, the faint per-column bands
+and the offset columns (below) are ONE gain field, delivered by one raster
+mask per frame ("One correction" below; spec 12 "One correction"). Only rolls
+that are not camera scans (`camera_scan`) are looked at.
 - **Found** on the exports: a peak at the same folded position in ≥ 40% of the
   frames (`roll_consensus`). It is then **measured** on the scanner files
   (`source_paths.txt`, full resolution): the roll's aligned template, each
@@ -1087,39 +1091,167 @@ are not camera scans (`camera_scan`) are looked at.
   (`banding.apply_lin`: darktable's lanczos3 export resampling at its real
   scale, `export_scale`). So the NN crop + inversion never see the band, and
   neither does any later `load_frame(path, vignette, banding)`.
+  `export_scale` (2026-12-16) models the Lua's request — max_width W,
+  max_height floor(H·W/W_image), scale = min(W/w, max_height/h, 1) for W in
+  the export width … +2 — and takes the scale that gives the export's size.
+  Before, it took the median of two candidate scales that BOTH floored to that
+  size, which put single-column corrections ~0.4 px off on some frame sizes
+  (in the preview and the analysis, the main stripe's too; darktable was
+  never affected). `test_banding` checks every size, landscape + portrait.
 - The session carries `banding` (per frame, source px + `export_mirrored`) and
   `banding_roll`.
-- **darktable fix:** ONE exposure instance per frame, multi_name
-  `auto_negadoctor banding`:
-  - runs after flip, before input colour: the file's own values;
-  - EV = log2 of the extreme gain;
-  - a drawn mask = a SUM group of path rectangles, 12 levels, pixel-exact at
-    full resolution in darktable's rasterizer for the flip the frame will
-    show (`_shown_flip_code`), ~0.3–0.5% off at reduced scales.
+- **darktable fix (2026-12-11 → 2026-12-16, RETIRED):** ONE exposure
+  instance per frame, multi_name `auto_negadoctor banding`, with a drawn mask
+  (a SUM group of path rectangles, 12 levels; pixel-exact at full resolution
+  but ~0.3–0.5% off at reduced scales, and it had to know the flip the frame
+  would show). Verified then on 5 real frames: R −16 / G −11 / B −7 levels →
+  within ±2. Its design code is deleted (git history); the Lua still knows
+  the instance and its forms, to turn it off and to remove it (below).
+- **One correction (2026-12-16, the user: "one good algorithm" — option B):**
+  - **the field** (`banding_pattern.field`): per frame one gain per file
+    pixel = the main stripes' gain × exp(−k·e) (the faint pattern) × in an
+    offset column 1 − k·a·inv per row block (below), made cut-only per
+    channel. k = the debug UI's strength; the main stripe is always at full
+    strength;
+  - **delivered** by the faint bands' PFM raster mask + 3 rasterfile + 3
+    exposure instances (below), before flip in the scanner file's
+    orientation — a turn in darktable doesn't move it. The PFM is n × 2, or
+    n × 25 (`OFF_ROWS`) with an offset column; transposed for a portrait
+    scan;
+  - **why raster** (darktable-cli): a 7% stripe → 0.0000 at full resolution,
+    0.11% at 1200 px wide; drawn: up to 1/24 of the band, 0.6% at 1200 px;
+  - **how darktable stretches the mask file** (measured): file row k lands on
+    image row k·m/R, linear between, the last row held; across x for a
+    portrait scan. `apply_export` (the preview) models exactly this;
+  - **no extra masks for offsets**: with ≥ 4 raster-masked consumers
+    darktable 5.6 wires the middle ones to the same mask (measured), so the
+    offsets ride in the 3 masks as row-varying gains.
 - **Hand-off:** the debug UI writes `banding_results.txt` on close with apply,
-  for scanner rolls only (`BAND|stem|ev|w|h|exposure|blend|forms=N` + N
-  `FORM|…` lines, or `NOBAND|stem`); otherwise a stale one is deleted.
-- **Lua** (`apply_banding`, after the orientation, before the crop):
-  - our instance sits above the user's exposure instances, which are never
-    touched;
-  - the masks_history snapshot carries the earlier step's forms (a retouch's);
-  - the instance is registered in `iop_order_list` (the v4 template is
-    expanded);
-  - a re-run reuses our instance;
-  - NOBAND adds a disabled entry;
-  - an image whose size isn't the drawn file's is skipped with a warning;
-  - the clean export disables ours;
-  - the fingerprint ignores ours (`xmp_without_banding`), so applying never
-    forces a re-export;
-  - Remove strips our entries, forms and iop pair.
-- **Verified** on temp copies of 5 real frames through the Lua apply +
-  darktable-cli 5.6.2: in the positive, R −16 / G −11 / B −7 levels → within
-  ±2 in every channel.
+  for scanner rolls only, one line per frame:
+  `PATTERN|stem|w=|h=|pfm=<path>|ev=r,g,b|raster=…|exposure=…|blend=…` or
+  `NOPATTERN|stem`; otherwise a stale one is deleted.
+- **Lua** (`apply_frame_results`, after the orientation, before the crop):
+  - `apply_pattern` writes the 6 instances (`parse_banding_results` reads
+    only PATTERN / NOPATTERN; a file with BAND / FORM / NOBAND lines, from an
+    older debug UI, leaves banding untouched and logs it — its PATTERN lines
+    carried only the faint bands);
+  - then `retire_drawn_banding` turns an active drawn instance off (a new
+    disabled entry) — only once the new fix has landed (applied / same / off)
+    or the frame needs none; a frame the new fix skips keeps the old one;
+  - the summary: "scanner banding: N fixed, N turned off, N NOT fixed (N old
+    stripe fix(es) replaced)";
+  - the clean export disables ours (both kinds); the fingerprint ignores
+    them (`xmp_without_banding`), so applying never forces a re-export;
+    Remove strips them (forms + iop pairs; the PFM files stay).
+- **Verified with darktable-cli** (`test_lua_plugin.test_banding_darktable`,
+  Lua-written XMPs of synthetic scanner files: the main stripe 7%, a
+  per-channel pattern ~0.6% and a blue offset column +0.012 on a ramp
+  0.12 → 0.62): landscape (mask 2400 × 25) and portrait (25 × 2400) — every
+  column flat to ≤ 0.002% in every channel, the offset column 10% → ≤ 0.06%
+  on every row.
 - Debug UI: **K** (View menu, toolbar "Banding fix ✓", shown only when a roll
   has bands) = with / without the fix in the view; the status strip and info
   panel say what was found.
-- Not yet: the calibration loaders load frames without bands (no scanner GT
-  roll).
+- **Faint bands (2026-12-15, `banding_pattern.py`, spec 12 "Faint bands").**
+  Besides the main stripe the scanner leaves a faint gain error per SENSOR
+  COLUMN, per channel, on every frame (2208-1: ~0.2–0.5% RMS, bands ~1–4% of
+  the long side; the user saw them in raw0007's shadows, raw0001/0002's sky,
+  raw0004/0015). Found on each roll, nothing hard-coded (a roll without it
+  gets nothing, and another pattern that develops is found the same way):
+  - the frames sit on WHOLE sensor pixels (`align`: the main stripe's
+    sub-pixel phase is the roll's; a frame measured > ½ px off is moved by its
+    narrow bands, `register` — 2208-1: raw0026, raw0027 by 1). Rounding each
+    frame's own measured position put half the roll 1 px off the other half;
+  - each frame's outer 1% is left out (`BORDER_FRAC`): the crop margin / film
+    edge there follows the FRAME, and in the templates it put 1.6–3.2% where
+    frames' edges fell; a frame's border gets the template measured on the
+    others' interiors;
+  - **OFFSET columns, in every channel (2026-12-16).** 2208-1's hot blue
+    column is an additive OFFSET (~0.0025 of full scale), so ~1–2% in bright
+    blue and up to ~12% in dark blue (skies); it looked like it grew /
+    flickered — that was the scenes (the user's catch). The user: "why do
+    you think it's only blue?" — so offsets are a second, sparse per-column
+    term, found per roll in every channel (`find_offsets`), taken out before
+    the gain templates are fitted (`remove_offsets`) and corrected as
+    themselves. The stopgaps are gone (`COL_Z` removed, `MAX_CORR` back to
+    3%). Per frame and column, `offset_fit` fits d = A + k·I (d = the column
+    minus its neighbours' median, I = their value) over the smooth row bins
+    where the brightness changes along the column (`OFF_SPREAD` 3%), with
+    A's standard error. Per roll, each frame counts by 1/se² CAPPED at
+    `OFF_WCAP` = 2× the column's median weight (uncapped, one very precise
+    frame decided: 2208-1 nulls reached |z| 7.5–8.1); the weighted median's
+    z (scaled by the standardized residuals' scatter, ≥ 1) must be ≥ `OFF_Z`
+    5.5, with ≥ `OFF_SIGN` 85% of the weight on its sign and |a| ≥ `OFF_MIN`
+    1% of the channel's dark level. A plain median (z = median / (MAD/√n))
+    missed a planted blue column and reached |z| 18–58 on nulls. Each frame
+    gets the weighted median of its 8 nearest frames (the offset drifts:
+    +0.0018 → +0.0029 along 2208-1). 2208-1: B +1039 (+0.0025, z 17.3 — the
+    hot one), B −1732 (−0.0008, z −6.2), G +330 (+0.0015, z 6.1); nulls
+    ≤ |4.9|. As gains: `offset_rows` re-reads the scanner file, 25 row
+    factors per offset column (the median of 1/V in a window, taken at the
+    window's centre and carried along the line through its neighbours — the
+    first window is cut by the frame's edge), clipped 0.5–1.5;
+  - per frame and channel: the roll's template (the fixed point of a joint
+    scene / pattern fit, Anderson-accelerated, band-limited only afterwards —
+    a band limit inside the loop left it ~15% weak) and the nearest frames'
+    template, mixed by least squares against the templates' own profiles after
+    the same scene fits, + the frame's own leftover, kept per band of widths
+    as far as the frame's top and bottom halves agree on it (split-half);
+  - only on frames with a main-stripe fix; rides in the first band dict
+    (`pattern`), applied by `banding.apply_lin` (the analysis + the view see
+    it); cached with the main analysis (`VERSION` in the key).
+  - darktable: per frame ONE PFM raster mask next to the scanner file
+    (`<stem>.banding-<hash>.pfm`, ~84 KB, more with offset columns; the hash
+    because rasterfile never re-reads a changed file — old ones are never
+    deleted) + 3 rasterfile + 3 exposure instances (`auto_negadoctor pattern
+    R/G/B`, before flip) — since 2026-12-16 they carry the whole field (the
+    main stripe + offsets too, see "One correction" above). Red takes
+    rasterfile instance 0: with three NEW instances darktable 5.6 wires the
+    green exposure to the red mask (measured); a frame whose base rasterfile
+    is the user's own is skipped with a warning. Remove strips the 6 entries
+    (the files stay).
+  - debug UI: per-frame strength 0–200% (toolbar "Faint bands", wheel steps
+    5%, Adjust → Faint scanner bands; `banding_strength` in the annotations,
+    100% not stored); K turns both fixes off in the view.
+- **Ground truth + calibration (2026-12-16**, the user: "when I open GT for it,
+  I see the new algo is not applied … I want to open that GT and apply todays
+  banding fixes for it and save the new GT and then participate in
+  calibration. Calibration should be done on the frame without banding"):
+  - a saved session keeps the fix it was saved with (its frames' `banding`).
+    `banding_roll.version` (= `banding_pattern.VERSION`, now the version of the
+    WHOLE fix, main stripe too) says which. A scanner roll's session with
+    another version (or none) says so when it opens and in the status strip;
+    `check_gt_rolls` (the manager's Ground truth tab) flags it;
+  - **Ground truth → Update scanner banding fix** (`_update_banding_fix`)
+    re-runs the session's own preset on the approved film base, which brings
+    today's fix (process_roll reads `source_paths.txt` next to the roll's
+    TIFFs). It keeps the approved picture as your overrides, like a preset
+    switch (`intent="banding"`). It refuses on a camera roll, or when a
+    frame's scanner file is missing (that frame's fix would be lost);
+  - the look comes from the SAVED session's `shown` record on every frame
+    you haven't edited in the window (`_edits_at_open`, `_source_shown`).
+    Today's code re-derives a corrected crop's look a little differently from
+    what you approved. On 2208-1 the `export_scale` fix moved the old main
+    stripe's preview ~0.4 px, so 36 of 38 NN re-runs differed: gamma ≤ 0.003,
+    exposure ≤ 0.002, black ≤ 0.001;
+  - Save as new keeps the update;
+  - **calibration decodes the frames with the fix production applies**
+    before the crop and the inversion. crop_nn_dataset, nn_direct_dataset and
+    run_quality_tests' renders pass `fr["banding"]` (process_roll's, today's
+    version). Their cache keys add `an.banding_signature`: the fix's version
+    + the scanner files, "" on a camera roll, whose caches stay valid.
+    nn_direct_dataset warns when a look was approved under an older fix;
+  - renders without a pipeline run (orientation_nn_dataset,
+    heldout_examples) use the fix the frame was SHOWN with
+    (`rqt.session_banding` / `gt_shown_banding`: the session's bands at your
+    strength);
+  - the film base is the exception, as in production: its stage-A pixels are
+    read before the banding analysis;
+  - verified on a temp copy of 2208-1 (hard-linked TIFFs, 91 s): the picture
+    after the update = the saved records on 38/38 frames; the look, crop and
+    film-base ground truth the loaders read are identical on 38/38; all 38
+    frames carry today's fix (faint pattern + the 3 offset columns); the opened
+    session is byte-identical. Test: `test_add_gt_roll.test_debug_ui_banding_update`.
 
 ### Testing approach
 
@@ -1245,9 +1377,19 @@ behavior (and self-test non-trivial checkers).
   back into the export frame).
 - `tests/test_orientation.py` + `tests/test_lua_plugin.py` — see "Orientation";
   `tests/test_orientation_nn.py` — see "NN orientation (spec 11)".
-- `tests/test_banding.py` (synthetic scanner roll + darktable-cli) and the
-  banding parts of `tests/test_lua_plugin.py` / `smoke_debug_ui.py`
-  (`banding_toggle`) — see "Scanner banding" and `specs/12_scanner_banding.md`.
+- `tests/test_banding.py` (synthetic scanner roll + darktable-cli),
+  `tests/test_banding_pattern.py` (the faint bands: a synthetic scanner roll
+  with a per-sensor-column pattern — recovery at full strength, no pattern →
+  nothing, registration of a frame measured off, resolution invariance, the
+  encoders incl. the field, two planted offset columns, the preview,
+  `scanner_banding`) and the banding parts of `tests/test_lua_plugin.py`
+  (`test_banding_lua` — the PATTERN hand-off, summaries, Remove, Apply From
+  Folder —, `test_drawn_retired` — the drawn fix turned off only once
+  replaced, an older UI's file left alone —, `test_banding_darktable`: stripe
+  + pattern + offset column through darktable-cli, landscape + portrait) /
+  `smoke_debug_ui.py` (`banding_toggle`, `banding_pattern_strength`; its
+  colour pass runs on a CAMERA roll) — see "Scanner banding" and
+  `specs/12_scanner_banding.md`.
 - `tests/test_nega_torch.py` — the differentiable render + loss of the NN mode
   (spec 07): torch == numpy render/colorout (f64 ~1e-15, f32 <2e-5), batched
   params, sorted-W1 == binned histogram EMD, NaN-free gradients at every kink,
@@ -1451,6 +1593,8 @@ wants to keep the edits" — yes):
   `chain_09Dec2026` in the copy, closed with no question, the session
   byte-identical. No working copy left behind.
 - **Tests:** `test_add_gt_roll.test_working_copy` (the helpers),
+  `test_debug_ui_banding_update` (Update scanner banding fix, see "Scanner
+  banding"),
   `test_debug_ui_new_session`, `test_debug_ui_read_only` (view-only, crash
   recovery, the close prompt, apply-mode hand-off), and the read-only parts of
   `test_debug_ui_gt_frozen` / `_shown_record` / `_gone_model`.

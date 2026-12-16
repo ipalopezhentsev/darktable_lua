@@ -661,6 +661,53 @@ def gt_shown_vignettes(fixtures):
     return out
 
 
+def session_banding(session_dir, stem, ann=None):
+    """The scanner-banding fix one frame of a saved session was SHOWN with
+    (specs/12), or None for a camera roll's frame (its session carries no
+    `banding_roll`): {"bands": the session's stored band dicts with your
+    strength of the faint pattern (annotation `banding_strength`, exactly as
+    the debug UI's _frame_bands; None = no fix on this frame), "version": the
+    fix's version (`banding_roll.version` = banding_pattern.VERSION when it
+    was made; None = before versions were stamped, 2026-12-16)}. `ann` = the
+    frame's annotation data when already read."""
+    try:
+        d = json.loads((Path(session_dir) / f"{stem}_debug_nega.json")
+                       .read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    roll = d.get("banding_roll")
+    if roll is None:
+        return None
+    bands = d.get("banding") or None
+    if bands and bands[0].get("pattern"):
+        if ann is None:
+            try:
+                ann = json.loads((Path(session_dir) / f"{stem}_annotations.json")
+                                 .read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                ann = {}
+        k = ann.get("banding_strength")
+        if k is not None and float(k) != float(bands[0]["pattern"].get("strength", 1.0)):
+            bands = [dict(b) for b in bands]
+            bands[0]["pattern"] = dict(bands[0]["pattern"], strength=float(k))
+    return {"bands": bands, "version": roll.get("version")}
+
+
+def gt_shown_banding(fixtures):
+    """{stem: session_banding(…)} for the frames whose look ground truth is
+    known, on a film-scanner roll (the look's session); {} on a camera roll."""
+    out = {}
+    for stem, gt in _load_ground_truth(fixtures).items():
+        f = next((Path(x) for x in fixtures if Path(x).parent.name == gt.get("session")
+                  and Path(x).name == f"{stem}_annotations.json"), None)
+        if f is None:
+            continue
+        b = session_banding(f.parent, stem)
+        if b is not None:
+            out[stem] = b
+    return out
+
+
 def _look_fields(data):
     """The explicit look edits of one annotation: wb_low/wb_high + GT_PRINT_PARAMS."""
     fields = {}
@@ -1230,7 +1277,9 @@ def histogram_per_frame(frames, fixtures):
         if not fr or fr.get("error") or "params" not in fr or not fr.get("border"):
             continue
         try:
-            enc_f, lin = an.load_frame(fr["path"], fr.get("vignette"))
+            # + a film-scanner roll's banding fix: the pixels production inverts
+            enc_f, lin = an.load_frame(fr["path"], fr.get("vignette"),
+                                       fr.get("banding"))
         except Exception:
             continue
         # GT picture = FIXED stored GT-folder settings + annotations; the
@@ -1389,7 +1438,8 @@ def check_no_clipping(frames):
         if fr.get("error") or "params" not in fr or not fr.get("border"):
             continue
         try:
-            enc_f, lin = an.load_frame(fr["path"], fr.get("vignette"))
+            enc_f, lin = an.load_frame(fr["path"], fr.get("vignette"),
+                                       fr.get("banding"))
         except Exception:
             continue
         l, t, r, b = fr["border"]
