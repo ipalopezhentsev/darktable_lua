@@ -1053,7 +1053,8 @@ rebate or gap. Vignette — fixed:
   `vignette_info.no_camera`; no `VIGNETTE` line → Lua writes no lens entry).
   The scanner's envelope, pooled, is flat within 1% out to r = 0.86 (fit
   "negligible"); the rig's default added ~30% of corner falloff that isn't
-  there.
+  there. The vignette calibration agrees since 2026-12-16: that negligible
+  fit is no rejection there (see "Calibration sessions", vignette).
 Still open (they need a decision, not a fix): with no film base on any frame,
 the NN film base picks the clearest SCENE feature (2208-1: a post on raw0000,
 also the strip the user's override sampled). The NN crop, trained on holder
@@ -1861,7 +1862,17 @@ mixed):
   auto-find vignette" guard: add the roll and
   re-run; the optimizer searches the `VIG_*` to keep ALL rolls non-rejected, or
   the report names which still fails. (residual = the vignette-model fit error;
-  see below.)
+  see below.) **A flat film scanner is no rejection (2026-12-16):** a roll
+  without a shutter time (`an.camera_scan` False) whose envelope fits as
+  "vignette negligible" counts as fitted (`_vig_record(camera=)`): production
+  applies no correction there (`vignette_fallback`), which is the right answer.
+  Counting it as rejected made retrain chain 16Dec2026's vignette check reject
+  2208-1 and start a re-fit that searched the estimator's constants until it
+  forced a vignette onto that flat scanner. The re-fit was stopped before it
+  wrote anything; the check session `2026-12-16_022533_vignette_14` stays.
+  A camera roll's negligible fit and a scanner roll's FAILED fit stay rejected;
+  the negligible fit's residual still counts in the median. Test:
+  `test_calibration_runner.test_vignette_flat_scanner_not_rejected`.
 
 Fitting methods (recorded in `config.json` with their
 hyperparameters): `none` (evaluate once), `grid` (per-param `grid_step`; records
@@ -2426,7 +2437,7 @@ that was deleted (git history has it):
 - **Held-out baselines still resolve:** `heldout_baseline.training_sessions` finds
   each current model's session by weights (the mono model's by scanning:
   `2026-12-04_011649_crop_nn_08`).
-- **Retraining after GT edits** = `retrain_chain` with base `chain_10Dec2026_orient` since 2026-12-10 (before it `chain_10Dec2026`, 2026-12-09 `chain_09Dec2026`, 2026-12-07 `chain_06Dec2026`, 2026-12-06 `chain_05Dec2026b`, before `chain_05Dec2026`)
+- **Retraining after GT edits** = the project skill `.claude/skills/full-recalibration/` (since 2026-12-16) = `retrain_chain` with base = darktable's active preset (`chain_12Dec2026` since 2026-12-12; `chain_10Dec2026_orient` since 2026-12-10, before it `chain_10Dec2026`, 2026-12-09 `chain_09Dec2026`, 2026-12-07 `chain_06Dec2026`, 2026-12-06 `chain_05Dec2026b`, before `chain_05Dec2026`)
   (plan verified: tag `05Dec2026b` today, next free date tag later). Trainers
   train from scratch on all GT rolls and must beat the current model's recorded
   held-out scores (‡ / live where the roll's GT changed). **Known stop:** the
@@ -2772,6 +2783,78 @@ VERDICT mode (no `adopt_all`). Final chain `2026-12-12_051619_retrain_chain_13`
   orientation. The film base, colour crop and colour inversion never see B&W
   rolls, so their retrains only reproduce themselves; `--start-at crop_bw` saves
   ~1 h 45 then. The scanner roll's approved film base trains nothing.
+
+### Retrain chain 16Dec2026 — FULL from scratch on the re-saved GT (2026-12-16)
+
+The user re-saved all 13 old GT rolls (2026-12-13 … 16) with the new grading
+approach (raise the bias so the shadows wheel can set the black point, then
+scale with exposure) and added the first colour film-scanner GT roll
+**2208-1** (38 frames, PrimeFilm XEs, scanner banding): "Need full
+recalibration". The procedure is now the project skill
+`.claude/skills/full-recalibration/` (SKILL.md + `preflight.py`).
+- **Pre-flight:**
+  - `check_gt_rolls`: one note. 2112-2201-1's look was approved under the 12-15
+    banding fix, older than today's; training renders it on today's pixels.
+  - Reach: 12 of 523 approved biases lie outside the direct model's ±0.1
+    around the median, mostly 2208-1 / 2209-3 / 2305-1. 21 soft clips are below
+    the 0.05 floor, including 2208-1 frames set to 0.
+  - Disk: the 14 GB of `nn_cache/direct` were dead (every key hashes the
+    annotation files; verified on 2410-1) and were deleted, giving 26 GB free.
+- **First run stopped:** its vignette check rejected 2208-1 ("vignette
+  negligible") and began a re-fit forcing a vignette onto the flat scanner.
+  Fixed (`_vig_record(camera=)`, see "Calibration sessions", vignette). The
+  check session `…_022533_vignette_14` stays.
+- **Chain `2026-12-16_070128_retrain_chain_14`**, `--adopt-all`, base
+  `chain_12Dec2026`, 4 h 30 (vignette 63 s, film base 520 s, colour crop 7161 s,
+  mono crop 6994 s, inversion 1366 s, orientation 164 s). Final preset
+  **`chain_16Dec2026`** (vignette_05Dec2026 · nn_base_16Dec2026 ·
+  nn_crop_bw_16Dec2026 = colour `nn_crop_16Dec2026` + mono `nn_crop_bw_16Dec2026`
+  · nn_direct_16Dec2026, fresh `prior_bw` on 5 B&W rolls · nn_orient_16Dec2026).
+  No upstream warnings. Production on hard-linked copies: 2410-1 39/39, 2209-3
+  (B&W) 37/37, 2208-1 38/38 (banding found + corrected on all). **Not
+  activated**: four steps lost on fair baselines; the user decides.
+- **vignette:** kept (`vignette_15`, 0 rejected, residual 0.0110).
+- **film base** (`film_base_nn_14`): lost.
+  - Wrong rolls 1 → 2, median 0.0047 → 0.0076 D, max 0.0244 → 0.0751 D.
+  - The cause is 2208-1 alone: the kept fold trained WITHOUT it is
+    bit-identical to `nn_base_10Dec2026` (weights max diff 0.0), since no other
+    colour roll's approved base changed.
+  - With 2208-1, 2209-3 (B&W, a fragile 5% cluster) goes 0.016 → 0.075 D; some
+    folds reach 0.23–0.26 D. 2404-06-1 goes 0.0001 → 0.0137 D.
+  - On 2208-1 itself the old model, which never saw it, already picks the
+    approved base (0.0000), against 0.0066 held out.
+  - A film scanner shows no film base, so the approved "base" is a scene
+    feature, and training on it teaches the model to accept scene features.
+- **colour crop** (`crop_nn_25`): lost 4/9, 3.445 → 3.559 (+3%).
+  - 2208-1 accounts for +0.092 (raw0011's right edge 1.8% → 10.4%, raw0022,
+    raw0001); raw0005's top is cut 18.5% under both.
+  - The other 8 rolls are a tie (Σ +0.022, per roll −0.012…+0.027);
+    violations 25 → 22.
+- **mono crop** (`crop_nn_26`): lost 1/5, but the total is 4.347 → 4.113 (−5%).
+  - 1905-1: 1.498 → 1.141 (median edge 0.85% → 0.30%, but violations 1 → 24,
+    as on 12-12).
+  - 2209-3: 1.039 → 1.129, on the 0.075 D-off base.
+  - The rest +0.005…+0.020.
+- **inversion** (`inversion_nn_direct_24`): lost 4/9, mean +0.0024 (all §
+  except 2208-1, which is fair). **Two looks:** since the 10Dec training, the
+  approved looks moved on 6 rolls (bias +0.03…+0.05, exposure +0.03…+0.12,
+  gamma −0.14…−1.14 median) but not on the other 6. The new model wins where
+  the look moved and loses where it didn't:
+  - moved: 2305-1 0.0540 → 0.0489, 2404-06-1 0.0441 → 0.0355, but 2512-2601-1
+    (the mildest) 0.0492 → 0.0576;
+  - unmoved: 2410-1 0.0635 → 0.0774, 2510-11-1 0.0299 → 0.0437, 2506-1
+    +0.0047, 2511-12-1 +0.0035, but 2406-07-1 0.0370 → 0.0342;
+  - new: 2208-1 0.0823 → 0.0760;
+  - B&W prior 3/5: wins on the moved rolls (2209-3 −0.0058, 2306-07-1 −0.0113,
+    2308-10-1 −0.0169), loses on 1905-1 (+0.0080, unmoved) and the scanner
+    2112-2201-1 (0.0108 → 0.0387).
+  - Measured by `…/scratchpad/gt_change.py` (newest session vs the newest
+    before 12-11), now in `preflight.py`.
+- **orientation** (`orientation_nn_03`): ADOPT, wrong 3 → 2 of 523.
+- **Alternative chain `16Dec2026b`** (run the same day): `--start-at crop`
+  on `chain_12Dec2026`, i.e. the film base trained without 2208-1
+  (= `nn_base_10Dec2026` bit for bit), with crop onward retrained on all 14
+  rolls. Results: see below once it has finished.
 
 ### Kept fold models + refold (2026-12-10) — `tests/heldout_baseline.py`
 

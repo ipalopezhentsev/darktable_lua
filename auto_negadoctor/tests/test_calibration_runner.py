@@ -285,6 +285,39 @@ def test_vignette_objective_penalizes_rejection():
           good_only["aggregate"]["rejected_rolls"] == 0, good_only["aggregate"])
 
 
+def test_vignette_flat_scanner_not_rejected():
+    """A film scanner's flat envelope fits as negligible, and production then
+    applies NO correction (an.vignette_fallback) — the right answer, so the
+    calibration must not count it as rejected (it made retrain chain 16Dec2026
+    re-fit the estimator to force a vignette onto 2208-1). A camera roll's
+    negligible fit, and a scanner roll whose fit FAILED, stay rejected."""
+    print("vignette objective: a flat film-scanner roll is not a rejection:")
+    snap = reg.snapshot(list(reg.fittable("vignette")))
+    try:
+        flat_cam = rc._envelope_record("CAM", FLAT_ENV, camera=True)
+        flat_scan = rc._envelope_record("SCAN", FLAT_ENV, camera=False)
+        failed_scan = rc._envelope_record(
+            "SCAN2", {"r": None, "e": None, "used": 1, "reason": "too few frames"},
+            camera=False)
+        res = rc._vignette_result([rc._envelope_record("REF", GOOD_ENV), flat_scan])
+    finally:
+        reg.restore(snap)
+    check("the flat envelope fits as negligible",
+          flat_scan["reason"] == "vignette negligible", flat_scan)
+    check("a camera roll's negligible fit stays rejected", flat_cam["rejected"],
+          flat_cam)
+    check("a scanner roll's negligible fit is not rejected",
+          not flat_scan["rejected"], flat_scan)
+    check("a scanner roll whose fit failed stays rejected", failed_scan["rejected"],
+          failed_scan)
+    check("no rejected roll in the aggregate",
+          res["aggregate"]["rejected_rolls"] == 0, res["aggregate"])
+    check("the negligible fit's residual still counts",
+          flat_scan["residual"] is not None
+          and res["aggregate"]["max_residual"] >= flat_scan["residual"],
+          res["aggregate"])
+
+
 def test_session_end_to_end_vignette():
     print("end-to-end vignette session (method none; fake evaluator, no TIFFs):")
     before = reg.snapshot(list(reg.fittable("vignette")))
@@ -668,6 +701,7 @@ def main():
     test_registry_int()
     test_build_spec_rejects_unknown()
     test_vignette_objective_penalizes_rejection()
+    test_vignette_flat_scanner_not_rejected()
     test_session_end_to_end_vignette()
     test_trainer_session()
     test_manager_docs_complete()

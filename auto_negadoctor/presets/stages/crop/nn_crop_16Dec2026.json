@@ -1,0 +1,48 @@
+{
+  "_meta": {
+    "stage": "crop",
+    "session": "2026-12-16_043908_crop_nn_25",
+    "created": "2026-12-16T02:39:46",
+    "rolls": [
+      "1905-1",
+      "2112-2201-1",
+      "2208-1",
+      "2209-3",
+      "2305-1",
+      "2306-07-1",
+      "2308-10-1",
+      "2404-06-1",
+      "2406-07-1",
+      "2410-1",
+      "2506-1",
+      "2510-11-1",
+      "2511-12-1",
+      "2512-2601-1"
+    ],
+    "objective": 3.5590337995839074,
+    "fitted": [
+      "CROP_NN_MODEL"
+    ],
+    "kind": "crop_nn",
+    "comment": "Full from-scratch retrain on all 14 GT rolls re-saved 2026-12-13..16 (bias + shadow colour point approach; new scanner colour roll 2208-1). Vignette check: a flat film-scanner roll is no rejection (fixed 2026-12-16) \u2014 retrain chain 16Dec2026, step 3 (crop) on chain_16Dec2026_2_film_base",
+    "base_preset": "chain_16Dec2026_2_film_base",
+    "upstream": {
+      "vignette": {
+        "name": "vignette_05Dec2026",
+        "digest": "3eb0b45ab56fafad"
+      },
+      "film_base": {
+        "name": "nn_base_16Dec2026",
+        "digest": "90e9f33568271a54"
+      }
+    },
+    "model_dir": "model",
+    "model_field": "CROP_NN_MODEL",
+    "adopted": "2026-12-16T04:39:08",
+    "model": "nn_crop_16Dec2026/ (copied from 2026-12-16_043908_crop_nn_25/model)"
+  },
+  "nn": {
+    "CROP_NN_MODEL": "nn_crop_16Dec2026",
+    "CROP_NN_MODEL_BW": "nn_crop_bw_10Dec2026"
+  }
+}

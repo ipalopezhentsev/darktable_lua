@@ -198,22 +198,37 @@ def _vignette_result(per_frame):
             "per_roll": per_roll, "aggregate": aggregate}
 
 
-def _vig_record(roll_id, params, info):
-    return {"roll": roll_id, "stem": "(roll)", "rejected": params is None,
+def _vig_record(roll_id, params, info, camera=True):
+    """A roll's vignette record. No fit = rejected — except a FILM-SCANNER roll
+    (`camera` False: no shutter time in the EXIF, an.camera_scan) whose envelope
+    fits as negligible: production then applies no correction
+    (an.vignette_fallback), and that is the right answer — a scanner's envelope
+    is flat (roll 2208-1, within 1% out to r = 0.86). Counting it as rejected
+    made the retrain chain re-fit the estimator until it forced a vignette onto
+    that flat scanner (2026-12-16). A camera roll's negligible fit stays
+    rejected (production falls back to the rig's DEFAULT_VIGNETTE: the data was
+    unreadable), and so does a scanner roll's fit that FAILED. The negligible
+    fit's residual still counts in the median."""
+    reason = info.get("reason")
+    flat_scanner = (params is None and not camera
+                    and reason == "vignette negligible")
+    return {"roll": roll_id, "stem": "(roll)",
+            "rejected": params is None and not flat_scanner,
             "residual": info.get("residual"),
             "corner_falloff": info.get("corner_falloff"),
-            "reason": info.get("reason"), "strength": (params or {}).get("strength")}
+            "reason": reason, "strength": (params or {}).get("strength")}
 
 
-def _envelope_record(roll_id, env, cfg=None):
-    """A vignette per-roll record from a (possibly empty) captured envelope."""
+def _envelope_record(roll_id, env, cfg=None, camera=True):
+    """A vignette per-roll record from a (possibly empty) captured envelope;
+    `camera` = an.camera_scan of the roll (see _vig_record)."""
     if env["r"] is None:
         return _vig_record(roll_id, None, {"reason": env["reason"],
-                                           "frames": env["used"]})
+                                           "frames": env["used"]}, camera)
     cfg = cfg if cfg is not None else an.DEFAULT_TUNING
     return _vig_record(roll_id,
                        *an.fit_vignette_profile(env["r"], env["e"], env["used"],
-                                                cfg))
+                                                cfg), camera)
 
 
 def make_vignette_evaluator(rolls, tolerances, fit_params=()):
@@ -229,7 +244,8 @@ def make_vignette_evaluator(rolls, tolerances, fit_params=()):
             print(f"[prep {i}/{nrolls}] roll {roll['id']}: capturing vignette "
                   f"envelope from {len(roll['images'])} frame(s)…", flush=True)
             env = an.vignette_envelope(roll["images"], roll["exif"])
-            env_rolls.append({"id": roll["id"], "env": env})
+            env_rolls.append({"id": roll["id"], "env": env,
+                              "camera": an.camera_scan(roll["images"], roll["exif"])})
             prep_secs[roll["id"]] = round(time.perf_counter() - t0, 2)
             ok = "captured" if env["r"] else f"UNAVAILABLE ({env['reason']})"
             print(f"[prep {i}/{nrolls}] roll {roll['id']}: envelope {ok} in "
@@ -237,7 +253,8 @@ def make_vignette_evaluator(rolls, tolerances, fit_params=()):
 
         def evaluate(overrides):
             cfg = reg.to_tuning(overrides)
-            return _vignette_result([_envelope_record(er["id"], er["env"], cfg)
+            return _vignette_result([_envelope_record(er["id"], er["env"], cfg,
+                                                     er["camera"])
                                      for er in env_rolls])
     else:
         cached, nrolls = [], len(rolls)
@@ -248,7 +265,8 @@ def make_vignette_evaluator(rolls, tolerances, fit_params=()):
                   flush=True)
             fc = an.vignette_frame_cache(roll["images"], roll["exif"])
             cached.append({"id": roll["id"], "images": roll["images"],
-                           "exif": roll["exif"], "frame_cache": fc})
+                           "exif": roll["exif"], "frame_cache": fc,
+                           "camera": an.camera_scan(roll["images"], roll["exif"])})
             prep_secs[roll["id"]] = round(time.perf_counter() - t0, 2)
             ndec = sum(1 for c in fc if c is not None)
             print(f"[prep {i}/{nrolls}] roll {roll['id']}: {ndec}/{len(fc)} "
@@ -268,7 +286,8 @@ def make_vignette_evaluator(rolls, tolerances, fit_params=()):
                     _vig_record(roll["id"],
                                 *an.estimate_vignette(roll["images"], roll["exif"],
                                                       frame_cache=roll["frame_cache"],
-                                                      cfg=cfg))
+                                                      cfg=cfg),
+                                roll["camera"])
                     for roll in cached])
 
     return evaluate, prep_secs
