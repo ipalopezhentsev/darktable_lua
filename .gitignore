@@ -1,6 +1,9 @@
 __pycache__/
 *.pyc
 
+# Rust debug UI build output (auto_negadoctor_rs, cargo)
+auto_negadoctor_rs/target/
+
 # uv-managed environment — rebuild with `uv sync` (uv.lock IS committed).
 .venv/
 

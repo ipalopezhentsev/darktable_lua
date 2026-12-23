@@ -1,4 +1,4 @@
-# auto_negadoctor
+﻿# auto_negadoctor
 
 ### Input specs for features are in `specs`
 
@@ -1253,6 +1253,201 @@ that are not camera scans (`camera_scan`) are looked at.
     film-base ground truth the loaders read are identical on 38/38; all 38
     frames carry today's fix (faint pattern + the 3 offset columns); the opened
     session is byte-identical. Test: `test_add_gt_roll.test_debug_ui_banding_update`.
+
+### Rust debug UI (`auto_negadoctor_rs/`, Phase 1, 2026-12-20)
+
+A standalone Rust reimplementation of the debug UI in `auto_negadoctor_rs/`
+(egui/eframe 0.38, rayon) — a separate crate + binary `nega-debug`, coexisting
+with the Python UI (which stays untouched as fallback/reference). User
+requirement: speed up rendering/UI/NN and parallelize, then make the NN
+analysis itself Rust so the Python debug UI is not needed. Delivered in phases:
+**Phase 1 = viewer + live edits + annotations/report/apply hand-off; Phase 2 =
+Rust NN reanalysis** (film base / crop / direct inversion / orientation). Phase
+2 first milestone (2026-12-21): the **direct-NN inversion runtime** is ported
+(`src/nn_direct.rs`, parity with Python `nn_direct.py`) and the UI repredicts
+params on a corrected crop / film base / global base like Python's
+`_nn_repredict` (`--nn-check`, `--nn-predict` CLI helpers); then the **film-base
+NN runtime** (`src/film_base.rs`, parity with Python `film_base_nn.py`, colour +
+B&W) and the **crop NN runtime** (`src/crop_nn.rs`, parity with Python
+`crop_nn.py`, colour + mono, wide-rebate and roll-median guards) were ported
+(`--film-base-check`/`--film-base-predict`, `--crop-check`/`--crop-predict`
+CLI helpers); then the **orientation NN runtime** (`src/orientation_nn.rs` +
+`src/onnx.rs`: embedded ONNX MobileNet-v3 executor, 4 views, logistic head +
+prior) and the **whole roll pipeline** were ported (`--orientation-check`,
+`--analyze [--annotate-apply|--ui]`):
+vignette, film type, film base, crop, B&W neutralization/stock, direct
+inversion, orientation, durable annotation seeding/persistence; then the
+**scanner-banding analysis** (`src/banding_analysis.rs` + correction in
+`src/banding.rs`, 2026-12-22: `banding.py` + the analysis side of
+`banding_pattern.py` — main stripe detection/measurement, faint per-column
+pattern with registration + own split-half part, offset columns, mirrored flags
+from `orientation_state.txt`, correction applied before crop/inversion,
+`banding_roll`/`banding` session records and the existing PFM hand-off), and
+`--analyze` now matches Python on a synthetic scanner roll. UI extras
+2026-12-22 (`src/reanalyze.rs`, `src/display_icc.rs`, ui.rs): preset dropdown
++ background re-analysis (Rust pipeline; GT sessions preserve their approved
+film base / crop / look / orientation as overrides via `_gt_capture` /
+`_gt_materialize` ports; switched session persisted; `(as exported)` restores
+the original analysis), film-type selector (Auto/Colour/B&W), **Save as new
+GT session** (sibling session from the working copy + fresh manifest with
+`from`, never writes the opened session, window re-points), **Update scanner
+banding fix** (re-runs the session's preset with today's analysis, approved
+look from saved `shown` records on unedited frames preserved), and **monitor
+ICC display color management** (`P` / toolbar; matrix+TRC ICC, with a Windows
+`mscms` fallback for LUT-only profiles, Windows `GetICMProfileW` +
+`NEGA_DISPLAY_ICC=<path>|off`, applied to displayed bitmap/thumbnails only;
+matrix path cross-checked against PIL ImageCms within 1 level on
+AdobeRGB/eciRGB profiles, mscms fallback mean diff ~0.5 levels), and
+**calibration review mode** (`src/review_build.rs`
++ ui.rs + CLI `--review <calibration_session_dir> [roll_id]`: builds a review
+roll from config/results (trainer model override / fitted tuning overrides,
+GT payloads from the newest saved session's `shown` records), meta-only
+`review_meta.json` sessions build the first roll in-window, multi-roll
+switcher, R/toolbar cycles FITTED→GT→live skipping missing GT frames; preset
+dropdown enabled only on live and re-runs into `review.live`, restoring
+`live_default` on default/(as exported)). The Lua
+`AutoNegadoctor_Rust` action now launches `nega-debug --analyze --annotate-apply`
+directly (no Python); see `auto_negadoctor_rs/README.md`.
+
+- **Build/binary:** `cargo build --release --manifest-path
+  auto_negadoctor_rs/Cargo.toml` → `auto_negadoctor_rs/target/release/
+  nega-debug[.exe]` (debug build also works). Resolution order
+  (`rust_ui_binary()` in `auto_negadoctor.lua`): `$NEGA_RUST_UI`, release
+  binary, debug binary.
+- **Lua actions:** **AutoNegadoctor_Rust** (= `export_and_edit(true)`: same
+  continuous-edit/blocking flow as AutoNegadoctor, including the finish dialog
+  and Lua-side apply/delete) and **AutoNegadoctor_Rust_Apply_From_Folder**
+  (= `export_apply_from_folder(true)`: same folder-pick flow but launches
+  `nega-debug --choose-dir --apply`). `export_and_detect`/`export_and_edit`/
+  `export_apply_from_folder` take a `rust_ui` flag; the Rust path checks the
+  binary exists before launching and the Lua Rust actions never invoke
+  Python (the old `--rust-ui` flag is gone from Lua). Both actions/events
+  are registered and destroyed alongside the existing ones.
+- **Rust CLI:** `<session_dir> [--apply]`, `--choose-dir [--apply]` (native
+  PowerShell WinForms FolderBrowserDialog; prints `CHOSEN_DIR|<path>` + flush,
+  cancelled exits without UI), `--render <dir> <stem> <out.png>
+  [--compare-default] [--negative]`, `--headless-apply <dir>`, `--check
+  <dir>`; Phase 2 helpers `--nn-check <dir>` (direct-NN parity on every frame
+  with `inversion_nn`), `--nn-predict <dir> <stem> [--border l,t,r,b]
+  [--dmin r,g,b]` (params JSON), `--film-base-check <dir>` /
+  `--film-base-predict <dir> [--model NAME] [--bw 0|1]`, `--crop-check <dir>
+  [--model NAME]` / `--crop-predict <dir> [--model NAME]`, `--orientation-check
+  <dir> [--model NAME]`, `--banding-analyse <out.json> <images...>` (scanner
+  banding analysis JSON), `--review <calibration_session_dir> [roll_id]`, and
+  `--analyze [--preset NAME] [--bw-mode auto|on|off]
+  [--annotate-apply|--ui] <images...>` (full Rust roll pipeline; `--annotate-apply`
+  seeds durable annotations, opens the UI blocking with apply, persists durable
+  annotations and prints `APPLIED_RESULTS_READY`; `--ui` opens without apply).
+  Test hook
+  `NEGA_UI_AUTOCLOSE=<mode>` mirrors Python's
+  `CLOSE_DIALOG_AUTOCONFIRM`: closes after the first frame renders (or fails);
+  `NEGA_UI_AUTOSWITCH_PRESET` / `NEGA_UI_TEST_SAVE_GT` /
+  `NEGA_UI_TEST_UPDATE_BANDING` / `NEGA_UI_TEST_REVIEW_SOURCE` exercise the
+  matching UI flows in tests.
+  `discard`/`0`/`no` = no apply, `delete` = apply+delete, anything else =
+  apply (`tests/smoke_bridge.py` uses `apply`).
+- **Parity (Phase 1):** rendering matches Python's `render_negadoctor_srgb8`
+  exactly (linear Rec2020 TIFF + ICC, vignette, banding field, working→sRGB
+  colorout, B&W stock/neutral). On GT fixtures and a synthetic roll,
+  `applied_results.txt` / `banding_results.txt` / `debug_report.txt` are equal
+  to Python's (report `Run wall time` line included when the session carries
+  `run_wall_time_s`); annotation `shown` differs only on crop-corrected frames
+  because Phase 1 does not re-run the direct NN (`_nn_repredict`) on a
+  corrected crop / film base — the stored params are kept and local
+  corrections (Dmin sample, print/wb overrides, global-base preview, crop
+  output, orientation, banding strength, notes) still flow into
+  `applied_results` and the report. Phase 2 added direct-NN reprediction:
+  `nn_direct::Model::predict_frame` reads the frame's `inversion_nn` record
+  (`model_ref`, `roll_ctx`, `exposure_ratio`) and reproduces Python's
+  `predict_frame` bit-compatibly (maxdiff <= 1e-15 on synthetic colour + B&W
+  rolls, including crop / film-base / global-base edits in `edit_parity`). A
+  film-base patch samples the negative with numpy's float32 sequential mean
+  (`neg_rgb_at`) for exact parity. Unedited frames must carry NO
+  `print_overrides`: egui `Slider::max_decimals` / `step_by` round the bound
+  value and mark `changed()`, so the print sliders keep the default precision
+  and only `resp.changed()` stores an override. Film-base NN (`film_base.rs`):
+  frame pixels / roll cells / film-type / MLP / mode pooling / B&W bias match
+  Python on synthetic colour + B&W (`--film-base-check`, maxdiff ~4.7e-8).
+  Crop NN (`crop_nn.rs`): canonical INTER_AREA, edge profiles, dilated CNN
+  ensemble, quantile, wide-rebate guard, roll-median guard, degenerate
+  fallback match Python's stored crop records exactly (margins/spread 0.0 diff)
+  on synthetic colour, wide-rebate colour and mono B&W rolls (`--crop-check` /
+  `--crop-predict`); `tests/smoke_bridge.py` covers all three paths. Orientation
+  NN (`orientation_nn.rs` + `onnx.rs`): hand-parsed ONNX graph (Conv/… ops,
+  float32 initializers; `npz.rs` now reads Fortran-order `.npy`), Render +
+  4-view INTER_AREA input + 2×2 pool + logistic head match Python's stored
+  suggestions exactly on rounded p/conf/turn/flag (`--orientation-check`).
+  Scanner banding (`banding_analysis.rs` + `banding.rs`): main-stripe
+  detection/measurement (exports' profiles → roll consensus → strips/template/
+  strength/gain on the scanner files), faint per-column pattern (bin/chunk
+  scene fit, Anderson-accelerated joint roll template, near + own templates,
+  registration, split-half own part, offset columns + row blocks, correlation
+  encode), `export_mirrored`/`rows_mirrored` from orientation_state.txt, the
+  gain field applied to the loaded negative before crop/inversion, and
+  `banding_roll`/`banding` session fields; parity with Python on synthetic
+  scanner rolls (bands/gains exactly, pattern rms/mix/offsets/registration
+  within f32 rounding, corr maxdiff ~3e-7; tiny 1-ulp f32 `log`/blur L
+  differences give ≤1e-5 param differences on the scanner roll). Pipeline
+  (`pipeline.rs`): preset stage resolution, vignette estimate/fit +
+  fallback, film type, film base, crop, B&W neutral/stock, direct inversion,
+  orientation, `negadoctor_results.txt` + `{stem}_debug_nega.json` (constant
+  block included); matches Python's results and sessions on synthetic colour,
+  radial-falloff and B&W rolls; candidate frames/edges parallelized with rayon.
+  `durable.rs`: continuous-edit seeding (durable sidecars with XMP/flip stamp
+  checks, applied-XMP reconstruction) and persistence (close-choice params/flip
+  stamps). Lua `AutoNegadoctor_Rust` runs `nega-debug --analyze --annotate-apply`
+  directly; the Python code has no Rust bridge or Rust references. Vignette 16-bit clip masks, `source_16bit_tiff` and the
+  clamped-16-bit warning are ported too (verified parity vs Python on a
+  synthetic 16-bit TIFF roll, maxdiff 2.6e-10). LUT-only monitor ICC profiles
+  use the Windows `mscms` fallback (matrix/TRC parser first). UI extras done: preset dropdown/re-analysis/film-type switch,
+  monitor ICC display CM (P), Save-as-new GT session, Update scanner banding
+  fix, calibration review mode (`--review`, meta-only roll builder in-window,
+  multi-roll switcher, R FITTED→GT→live), plus mask view M, clip overlay/meter
+  L, snapshot S/Z/D. Thumbnails are rendered for every frame in one background worker on open/re-analysis (no visiting required), and a full **menu bar** mirrors Python's View / Select / Adjust / Ground truth (Save as ground-truth
+  roll, Save as new, Update banding) / Navigate / Help (with legend/shortcut popups and the matching shortcuts Space/B/G/O/T/H/F, print-param selection keys and arrow pan).
+- **Saved GT sessions are read-only in Rust too:** `Session::load` detects
+  `gt_session.json` (not a `.gt_work.json` working copy), copies the session
+  files (`*_annotations.json`, `*_debug_nega.json`, `gt_session.json`,
+  `orientation_state.txt`) to `%TEMP%/negadoctor_rs_gt_edit/<roll>__<session>__
+  <pid>_<stamp>/`, edits that, and hands `close_choices.txt` /
+  `applied_results.txt` / `banding_results.txt` to the opened folder
+  (`handoff_dir`); `debug_report.txt` stays in the working copy (discarded on
+  exit). GT files stay byte-identical; working copy removed on exit.
+  `--headless-apply` / `--check` / `--render` use `load_plain` and operate on
+  the given folder directly (CLI/parity checks).
+  Missing `negative_path`s are relocated like Python's `_relocate_negatives`:
+  `<stem>.{tif,tiff,jpg,jpeg}` in the session folder and up to 3 parents.
+- **Phase 1 UI subset:** frame strip/thumbnails, zoom/pan, histogram/pipette,
+  markers, print sliders, wb wheels + drag values, film-base rect picker
+  (sampled), global base set/clear/preview, crop rect picker, banding strength,
+  orientation turns, notes, copy/paste look, brighter/darker, reset, view
+  toggles (vignette/banding/negative/compare-default/markers), analysis-crop
+  mask views (M: normal / red tint / hide rejected; hide honors crop
+  correction), clipping indication (L: red/blue overlay + toolbar percentages,
+  histogram content-only in hide-rejected mode), snapshots (S take / Z restore
+  the 5 snapshot annotation fields / D compare frozen render). Not ported yet:
+  preset dropdown/re-analysis/film-type switch, monitor ICC display CM (P),
+  Save-as-new GT session, Update scanner banding fix, review mode; Phase 2
+  adds native NN inference + reprediction and the Python-free launch.
+- **Tests:** `auto_negadoctor_rs/tests/smoke_bridge.py` (run with
+  `uv run python auto_negadoctor_rs/tests/smoke_bridge.py`): synthetic TIFF
+  roll → real `nega-debug --analyze --annotate-apply` flow → Rust UI
+  autoclose/apply → compares `applied_results.txt`/`debug_report.txt` vs
+  Python debug UI, checks untouched frames have no overrides, `--nn-check`
+  direct-NN parity, corrected crop / film-base / global-base `shown` parity vs
+  Python (`edit_parity`), film-base NN parity (`--film-base-check` /
+  `--film-base-predict`, colour + B&W), crop NN parity (`--crop-check` /
+  `--crop-predict`, synthetic colour, wide-rebate colour and mono B&W rolls),
+  `--orientation-check` orientation NN parity, `--analyze` / `--analyze
+  --annotate-apply` direct Rust pipeline parity (results + sessions + apply
+  hand-off vs Python), scanner-banding parity on a synthetic scanner roll
+  (stripe + faint pattern + offset columns: `banding_roll`/`banding` records vs
+  Python, params/crop within tolerance, and the `banding_results.txt`
+  PATTERN/PFM hand-off), Rust UI preset re-analysis parity (autoswitch to
+  `default` vs Python's default analysis) + Save as new GT session (sibling
+  session written, opened GT untouched), GT read-only working-copy/hand-off
+  behavior and negative relocation. Verified pass 2026-12-22; `test_lua_plugin.py`
+  still passes after the Lua edits.
 
 ### Testing approach
 

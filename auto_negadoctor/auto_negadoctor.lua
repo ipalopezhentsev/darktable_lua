@@ -197,6 +197,20 @@ local function parse_close_choices(export_dir)
   return choices
 end
 
+-- Path to the Rust debug UI (auto_negadoctor_rs): $NEGA_RUST_UI overrides,
+-- else the release binary (falling back to the debug build during development).
+local function rust_ui_binary()
+  local env = os.getenv("NEGA_RUST_UI")
+  if env and env ~= "" then return env end
+  local exe = (package.config:sub(1, 1) == "\\") and "nega-debug.exe" or "nega-debug"
+  local target = script_dir .. "../auto_negadoctor_rs/target/"
+  local release = target .. "release/" .. exe
+  if df.check_if_file_exists(release) then return release end
+  local debug = target .. "debug/" .. exe
+  if df.check_if_file_exists(debug) then return debug end
+  return release
+end
+
 -- Parse banding_results.txt written by the debug UI on close (scanner rolls,
 -- specs/12_scanner_banding.md): per frame its whole banding fix (the main
 -- stripe, the faint bands, the offset columns: banding_pattern.py),
@@ -1592,7 +1606,7 @@ end
 -- film-base color is out of sRGB gamut) and restored afterwards.
 -- Returns: nega_results, filename_to_image, export_dir (or nil on failure /
 --   detached debug launch)
-local function export_and_detect(images, debug_ui_mode, annotate_apply)
+local function export_and_detect(images, debug_ui_mode, annotate_apply, rust_ui)
   if not preflight_check(images, annotate_apply) then
     return nil, nil, nil
   end
@@ -1796,29 +1810,45 @@ local function export_and_detect(images, debug_ui_mode, annotate_apply)
     end
   end
 
-  -- Call Python script
-  local python_script = script_dir .. "auto_negadoctor.py"
-
-  if not df.check_if_file_exists(python_script) then
-    dt.print(string.format(_("Python script not found: %s"), python_script))
-    return nil, nil, nil
-  end
-
-  dt.print(string.format(_("Analyzing %d frame(s) with Python..."), #exported_files))
-
   local file_args = ""
   for i, image_file in ipairs(exported_files) do
     file_args = file_args .. ' "' .. image_file .. '"'
   end
 
+  -- Rust path: the Rust binary runs the whole analysis itself (no Python);
+  -- with --annotate-apply it seeds durable annotations, runs the analysis,
+  -- opens the UI blocking, then persists durable annotations. The Python path
+  -- stays for the AutoNegadoctor / AutoNegadoctor_Apply_From_Folder actions.
+  local use_rust_pipeline = rust_ui and (debug_ui_mode or annotate_apply)
+  local command
+  if use_rust_pipeline then
+    local rust_bin = rust_ui_binary()
+    if not df.check_if_file_exists(rust_bin) then
+      dt.print(string.format(
+        _("Rust debug UI binary not found: %s (build with `cargo build --release --manifest-path auto_negadoctor_rs/Cargo.toml`)"),
+        rust_bin))
+      return nil, nil, nil
+    end
+    local rust_mode = annotate_apply and " --annotate-apply" or " --ui"
+    command = string.format('"%s" --analyze%s%s', rust_bin, rust_mode, file_args)
+    dt.print(string.format(_("Analyzing %d frame(s) with Rust..."), #exported_files))
+  else
+    local python_script = script_dir .. "auto_negadoctor.py"
+    if not df.check_if_file_exists(python_script) then
+      dt.print(string.format(_("Python script not found: %s"), python_script))
+      return nil, nil, nil
+    end
+    -- annotate_apply implies the debug UI, but runs in the FOREGROUND (blocking)
+    -- so we can read the applied_results.txt the UI writes when it closes.
+    local debug_flag = (debug_ui_mode or annotate_apply) and " --debug-ui" or ""
+    local annotate_flag = annotate_apply and " --annotate-apply" or ""
+    command = string.format('%s -u "%s"%s%s%s',
+                            dtu.python_command(script_dir),
+                            python_script, debug_flag, annotate_flag, file_args)
+    dt.print(string.format(_("Analyzing %d frame(s) with Python..."), #exported_files))
+  end
+
   local log_file = export_dir .. "/processing.log"
-  -- annotate_apply implies the debug UI, but runs in the FOREGROUND (blocking)
-  -- so we can read the applied_results.txt the UI writes when it closes.
-  local debug_flag = (debug_ui_mode or annotate_apply) and " --debug-ui" or ""
-  local annotate_flag = annotate_apply and " --annotate-apply" or ""
-  local command = string.format('%s -u "%s"%s%s%s',
-                                 dtu.python_command(script_dir),
-                                 python_script, debug_flag, annotate_flag, file_args)
 
   -- Debug-only (no apply): launch Python detached so darktable isn't blocked
   -- while the UI is open. The annotate+apply flow stays in the foreground.
@@ -1865,9 +1895,12 @@ local function export_and_detect(images, debug_ui_mode, annotate_apply)
   end
   for line in pipe:lines() do
     if log_handle then log_handle:write(line .. "\n"); log_handle:flush() end
-    local done, total = line:match("^PROGRESS|(%d+)|(%d+)")
+    local done, total = line:match("^PROGRESS|([%d%.]+)|([%d%.]+)")
     if done then
-      dt.print(string.format(_("Negadoctor analysis: %s / %s steps done..."), done, total))
+      local d, t = tonumber(done), tonumber(total)
+      local pct = (t and t > 0) and math.floor(100 * d / t + 0.5) or 0
+      pct = math.max(0, math.min(100, pct))
+      dt.print(string.format(_("Negadoctor analysis: %d%% done..."), pct))
     elseif annotate_apply and line:match("apply mode") then
       dt.print(_("Annotate in the debug UI, then CLOSE it to apply your changes..."))
     end
@@ -1917,7 +1950,7 @@ end
 -- checked, write the user's corrections (auto where none) into the XMPs -
 -- vignette (lens), crop, and negadoctor as a NEW history item; if "delete temp"
 -- is checked, remove the temp folder.
-local function export_and_edit()
+local function export_and_edit(rust_ui)
   dlog.log_level(dlog.info)
   math.randomseed(os.time() + os.clock() * 1000)
 
@@ -1931,7 +1964,7 @@ local function export_and_edit()
   -- annotate_apply = true: blocking foreground run; results (if the user chose
   -- to apply) come from the UI's applied_results.txt on close.
   local applied_results, filename_to_image, export_dir, vignette =
-    export_and_detect(images, false, true)
+    export_and_detect(images, false, true, rust_ui)
   if not export_dir then
     return   -- export / analysis / launch failed
   end
@@ -1991,7 +2024,7 @@ end
 -- vignette (lens), crop, and negadoctor as a NEW history item. The folder must
 -- hold the saved session (`*_debug_nega.json` + `*_annotations.json` +
 -- `negadoctor_results.txt`); its TIFFs may live at the roll root (one level up).
-local function export_apply_from_folder()
+local function export_apply_from_folder(rust_ui)
   dlog.log_level(dlog.info)
   math.randomseed(os.time() + os.clock() * 1000)
 
@@ -2008,19 +2041,30 @@ local function export_apply_from_folder()
     filename_to_image[df.sanitize_filename(base_name)] = image
   end
 
-  local debug_ui_script = script_dir .. "debug_ui.py"
-  if not df.check_if_file_exists(debug_ui_script) then
-    dt.print(string.format(_("Debug UI script not found: %s"), debug_ui_script))
-    return
+  local command
+  if rust_ui then
+    local rust_bin = rust_ui_binary()
+    if not df.check_if_file_exists(rust_bin) then
+      dt.print(string.format(
+        _("Rust debug UI binary not found: %s (build with `cargo build --release --manifest-path auto_negadoctor_rs/Cargo.toml`)"),
+        rust_bin))
+      return
+    end
+    command = string.format('"%s" --choose-dir --apply', rust_bin)
+  else
+    local debug_ui_script = script_dir .. "debug_ui.py"
+    if not df.check_if_file_exists(debug_ui_script) then
+      dt.print(string.format(_("Debug UI script not found: %s"), debug_ui_script))
+      return
+    end
+    -- Launch the debug UI directly (no analysis): --choose-dir pops a native
+    -- folder picker and echoes CHOSEN_DIR|<path>; --apply writes
+    -- applied_results.txt into that folder on close. Foreground/blocking so we
+    -- can read the results back.
+    command = string.format(
+      '%s -u "%s" --choose-dir --apply',
+      dtu.python_command(script_dir), debug_ui_script)
   end
-
-  -- Launch the debug UI directly (no analysis): --choose-dir pops a native
-  -- folder picker and echoes CHOSEN_DIR|<path>; --apply writes
-  -- applied_results.txt into that folder on close. Foreground/blocking so we
-  -- can read the results back.
-  local command = string.format(
-    '%s -u "%s" --choose-dir --apply',
-    dtu.python_command(script_dir), debug_ui_script)
   dt.print(_("Pick the ground-truth folder, review in the debug UI, then CLOSE it to apply..."))
 
   local chosen_dir = nil
@@ -2183,10 +2227,14 @@ local function destroy()
     pcall(dt.destroy_event, "AutoNegadoctor_Calibration", "shortcut")
     dt.gui.libs.image.destroy_action("AutoNegadoctor")
     dt.gui.libs.image.destroy_action("AutoNegadoctor_Apply_From_Folder")
+    dt.gui.libs.image.destroy_action("AutoNegadoctor_Rust")
+    dt.gui.libs.image.destroy_action("AutoNegadoctor_Rust_Apply_From_Folder")
     dt.gui.libs.image.destroy_action("AutoNegadoctor_Remove")
     -- pcall: darktable throws if the event is already gone (e.g. double-destroy on reload)
     pcall(dt.destroy_event, "AutoNegadoctor", "shortcut")
     pcall(dt.destroy_event, "AutoNegadoctor_Apply_From_Folder", "shortcut")
+    pcall(dt.destroy_event, "AutoNegadoctor_Rust", "shortcut")
+    pcall(dt.destroy_event, "AutoNegadoctor_Rust_Apply_From_Folder", "shortcut")
     pcall(dt.destroy_event, "AutoNegadoctor_Remove", "shortcut")
 end
 
@@ -2222,6 +2270,37 @@ dt.register_event(
     "shortcut",
     function(event, shortcut) export_apply_from_folder() end,
     "AutoNegadoctor_Apply_From_Folder"
+)
+
+-- Rust debug UI variants: same continuous-edit and apply-from-folder flows,
+-- but the analysis launches the standalone Rust viewer (auto_negadoctor_rs)
+-- instead of Python's debug_ui.py. Set NEGA_RUST_UI to override the binary.
+dt.gui.libs.image.register_action(
+    "AutoNegadoctor_Rust",
+    _("Auto negadoctor (Rust debug UI, apply on close)"),
+    function() export_and_edit(true) end,
+    _("Export, analyze the roll with Rust, and open the Rust debug UI; on close choose whether to apply your annotations (negadoctor new history item, crop, vignette) and whether to delete the temp folder")
+)
+
+dt.register_event(
+    "AutoNegadoctor_Rust",
+    "shortcut",
+    function(event, shortcut) export_and_edit(true) end,
+    "AutoNegadoctor_Rust"
+)
+
+dt.gui.libs.image.register_action(
+    "AutoNegadoctor_Rust_Apply_From_Folder",
+    _("Auto negadoctor Rust apply from folder (saved annotations)"),
+    function() export_apply_from_folder(true) end,
+    _("Pick a saved ground-truth folder, review it in the Rust debug UI; on close apply its annotations (auto where none) to the selected images - negadoctor (new history item), crop and vignette")
+)
+
+dt.register_event(
+    "AutoNegadoctor_Rust_Apply_From_Folder",
+    "shortcut",
+    function(event, shortcut) export_apply_from_folder(true) end,
+    "AutoNegadoctor_Rust_Apply_From_Folder"
 )
 
 -- Mode 4: remove the apply-flow modules (negadoctor + crop + lens/vignette)
