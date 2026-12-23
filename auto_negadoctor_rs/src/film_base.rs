@@ -6,6 +6,7 @@
 
 use crate::npz::load_npz;
 use anyhow::{anyhow, bail, Result};
+use rayon::prelude::*;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -168,15 +169,17 @@ pub fn area_resize(src: &[f32], sw: usize, sh: usize, c: usize, dw: usize, dh: u
             .collect()
     };
     let mut tmp = vec![0.0f32; sh * dw * c];
-    for x in 0..dw {
-        let terms = &tx[x];
-        for y in 0..sh {
+    for y in 0..sh {
+        let srow = &src[y * sw * c..(y + 1) * sw * c];
+        let trow = &mut tmp[y * dw * c..(y + 1) * dw * c];
+        for x in 0..dw {
+            let terms = &tx[x];
             for ch in 0..c {
                 let mut acc = 0.0f32;
                 for &(sx, a) in terms {
-                    acc += src[(y * sw + sx) * c + ch] * a;
+                    acc += srow[sx * c + ch] * a;
                 }
-                tmp[(y * dw + x) * c + ch] = acc;
+                trow[x * c + ch] = acc;
             }
         }
     }
@@ -263,19 +266,51 @@ pub fn blur3(src: &[f32], w: usize, h: usize) -> Vec<f32> {
         let y0 = idx(y as isize - 1, h);
         let y1 = y;
         let y2 = idx(y as isize + 1, h);
-        for x in 0..w {
-            let x0 = idx(x as isize - 1, w);
-            let x2 = idx(x as isize + 1, w);
-            let s = src[y0 * w + x0] as f64
-                + src[y0 * w + x] as f64
-                + src[y0 * w + x2] as f64
-                + src[y1 * w + x0] as f64
-                + src[y1 * w + x] as f64
-                + src[y1 * w + x2] as f64
-                + src[y2 * w + x0] as f64
-                + src[y2 * w + x] as f64
-                + src[y2 * w + x2] as f64;
-            out[y * w + x] = (s / 9.0) as f32;
+        let r0 = &src[y0 * w..(y0 + 1) * w];
+        let r1 = &src[y1 * w..(y1 + 1) * w];
+        let r2 = &src[y2 * w..(y2 + 1) * w];
+        let orow = &mut out[y * w..(y + 1) * w];
+        if w < 2 {
+            continue;
+        }
+        // x = 0: reflect101 maps -1 -> 1
+        {
+            let s = r0[1] as f64
+                + r0[0] as f64
+                + r0[1] as f64
+                + r1[1] as f64
+                + r1[0] as f64
+                + r1[1] as f64
+                + r2[1] as f64
+                + r2[0] as f64
+                + r2[1] as f64;
+            orow[0] = (s / 9.0) as f32;
+        }
+        for x in 1..w - 1 {
+            let s = r0[x - 1] as f64
+                + r0[x] as f64
+                + r0[x + 1] as f64
+                + r1[x - 1] as f64
+                + r1[x] as f64
+                + r1[x + 1] as f64
+                + r2[x - 1] as f64
+                + r2[x] as f64
+                + r2[x + 1] as f64;
+            orow[x] = (s / 9.0) as f32;
+        }
+        // x = w-1: reflect101 maps w -> w-2
+        {
+            let x = w - 1;
+            let s = r0[w - 2] as f64
+                + r0[x] as f64
+                + r0[w - 2] as f64
+                + r1[w - 2] as f64
+                + r1[x] as f64
+                + r1[w - 2] as f64
+                + r2[w - 2] as f64
+                + r2[x] as f64
+                + r2[w - 2] as f64;
+            orow[x] = (s / 9.0) as f32;
         }
     }
     out
@@ -311,10 +346,35 @@ fn sorted_f64(v: &mut [f64]) {
     v.sort_by(|a, b| a.total_cmp(b));
 }
 
-fn quantile(v: &[f64], q: f64) -> f64 {
-    let mut s = v.to_vec();
-    sorted_f64(&mut s);
-    percentile_sorted(&s, q * 100.0)
+/// Linear-interpolated quantile (numpy default) on an unsorted slice using
+/// quickselect instead of a full sort (values preserved, only reordered).
+fn quantile_unsorted(v: &mut [f64], q: f64) -> f64 {
+    let n = v.len();
+    if n == 0 {
+        return f64::NAN;
+    }
+    if n == 1 {
+        return v[0];
+    }
+    let vi = q * (n as f64 - 1.0);
+    let lo = vi.floor() as usize;
+    let hi = vi.ceil() as usize;
+    v.select_nth_unstable_by(lo, |a, b| a.total_cmp(b));
+    let a = v[lo];
+    if lo == hi {
+        return a;
+    }
+    let rest = &mut v[lo + 1..];
+    let k = hi - lo - 1;
+    rest.select_nth_unstable_by(k, |a, b| a.total_cmp(b));
+    let b = rest[k];
+    let t = vi - lo as f64;
+    a + (b - a) * t
+}
+
+#[inline]
+fn pow10(x: f64) -> f64 {
+    (x * std::f64::consts::LN_10).exp()
 }
 
 fn median(v: &mut [f64]) -> f64 {
@@ -436,14 +496,16 @@ pub fn roll_cells(frames: &[FramePixels]) -> Result<RollCells> {
         }
     }
     let n_all = l.len();
-    let mut luma: Vec<f64> = l
-        .iter()
-        .map(|v| {
-            let mean = (10.0f64.powf(v[0]) + 10.0f64.powf(v[1]) + 10.0f64.powf(v[2])) / 3.0;
+    let mut luma: Vec<f64> = (0..n_all)
+        .into_par_iter()
+        .map(|i| {
+            let v = &l[i];
+            let mean = (pow10(v[0]) + pow10(v[1]) + pow10(v[2])) / 3.0;
             mean.log10()
         })
         .collect();
-    let anchor = quantile(&luma, 1.0 - TOP_ANCHOR);
+    let mut luma_q = luma.clone();
+    let anchor = quantile_unsorted(&mut luma_q, 1.0 - TOP_ANCHOR);
     // keep = luma >= anchor - ROLL_KEEP_D
     let keep_thr = anchor - ROLL_KEEP_D;
     let mut kl = Vec::new();
@@ -465,7 +527,8 @@ pub fn roll_cells(frames: &[FramePixels]) -> Result<RollCells> {
     if l.is_empty() {
         bail!("too few pixels for the NN film base");
     }
-    let q_ref = quantile(&luma, REF_TOP);
+    let mut luma_q = luma.clone();
+    let q_ref = quantile_unsorted(&mut luma_q, REF_TOP);
     let mut c_all: Vec<[f64; 2]> = l.iter().map(|v| [v[0] - v[1], v[1] - v[2]]).collect();
     let mut cref_v: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
     for (i, c) in c_all.iter().enumerate() {
@@ -505,19 +568,19 @@ pub fn roll_cells(frames: &[FramePixels]) -> Result<RollCells> {
     ];
     let dim1 = dims[1] as i64;
     let dim2 = dims[2] as i64;
-    let mut keys: Vec<i64> = Vec::with_capacity(nc_pts);
-    for q in &qv {
-        keys.push((q[0] * dim1 + q[1]) * dim2 + q[2]);
-    }
+    let keys: Vec<i64> = qv
+        .par_iter()
+        .map(|q| (q[0] * dim1 + q[1]) * dim2 + q[2])
+        .collect();
     // np.unique(key, return_inverse, return_counts)
     let mut sorted_keys = keys.clone();
-    sorted_keys.sort_unstable();
+    sorted_keys.par_sort_unstable();
     sorted_keys.dedup();
     let nc = sorted_keys.len();
-    let mut inv = vec![0usize; nc_pts];
-    for (i, k) in keys.iter().enumerate() {
-        inv[i] = sorted_keys.binary_search(k).unwrap();
-    }
+    let inv: Vec<usize> = keys
+        .par_iter()
+        .map(|k| sorted_keys.binary_search(k).unwrap())
+        .collect();
     let mut cnt = vec![0i64; nc];
     let mut m = vec![[0.0f64; 3]; nc];
     let mut lrs = vec![0.0f64; nc];
@@ -538,7 +601,7 @@ pub fn roll_cells(frames: &[FramePixels]) -> Result<RollCells> {
     }
     // per-frame make-up: pk = inv * 65536 + frame index
     let mut pk: Vec<i64> = (0..nc_pts).map(|i| inv[i] as i64 * 65536 + fidx[i]).collect();
-    pk.sort_unstable();
+    pk.par_sort_unstable();
     let mut pair_cell = Vec::new();
     let mut pair_frame = Vec::new();
     let mut pair_cnt = Vec::new();
@@ -630,7 +693,7 @@ pub fn roll_cells(frames: &[FramePixels]) -> Result<RollCells> {
     let cl: Vec<f64> = m
         .iter()
         .map(|v| {
-            let mean = (10.0f64.powf(v[0]) + 10.0f64.powf(v[1]) + 10.0f64.powf(v[2])) / 3.0;
+            let mean = (pow10(v[0]) + pow10(v[1]) + pow10(v[2])) / 3.0;
             mean.log10()
         })
         .collect();

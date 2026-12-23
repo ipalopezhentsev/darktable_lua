@@ -26,8 +26,10 @@ cargo build --release --manifest-path auto_negadoctor_rs/Cargo.toml
 ```
 
 Requires a current Rust toolchain (built with rustc 1.100.1, edition 2024).
-The binary is found automatically by the Lua plugin (release first, then
-debug); set `NEGA_RUST_UI` to point at another binary.
+The repo's `.cargo/config.toml` builds with `-C target-cpu=native` (the binary
+is built and run on the same machine); remove that flag if you need a
+portable binary. The binary is found automatically by the Lua plugin (release
+first, then debug); set `NEGA_RUST_UI` to point at another binary.
 
 ## Launching from darktable (Lua)
 

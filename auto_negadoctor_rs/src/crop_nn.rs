@@ -312,21 +312,20 @@ impl CropModel {
                     continue;
                 }
                 let xrow = &x[i * l..(i + 1) * l];
-                for t in 0..l {
-                    hrow[t] += wv * xrow[t];
+                for (h, &xv) in hrow.iter_mut().zip(xrow.iter()) {
+                    *h += wv * xv;
                 }
             }
         }
         let g = self.arch.groups;
         let eps = 1e-5f64;
+        let mut z = vec![0.0f64; c * l];
+        let mut c1 = vec![0.0f64; c * l];
         for blk in &net.blocks {
-            let z = group_norm(&h, &blk.n1g, &blk.n1b, g, c, l, eps);
-            let mut z = gelu_vec(&z);
-            let c1 = conv3(&z, &blk.c1w, &blk.c1b, blk.dil, c, l);
-            z = Vec::new();
-            let n2 = group_norm(&c1, &blk.n2g, &blk.n2b, g, c, l, eps);
-            let n2 = gelu_vec(&n2);
-            // h += c2.w @ n2 + c2.b
+            group_norm_gelu(&h, &blk.n1g, &blk.n1b, g, c, l, eps, &mut z);
+            conv3_into(&z, &blk.c1w, &blk.c1b, blk.dil, c, l, &mut c1);
+            group_norm_gelu(&c1, &blk.n2g, &blk.n2b, g, c, l, eps, &mut z);
+            // h += c2.w @ z + c2.b
             for o in 0..c {
                 let wr = &blk.c2w[o * c..(o + 1) * c];
                 let hrow = &mut h[o * l..(o + 1) * l];
@@ -341,9 +340,9 @@ impl CropModel {
                     if wv == 0.0 {
                         continue;
                     }
-                    let src = &n2[i * l..(i + 1) * l];
-                    for t in 0..l {
-                        hrow[t] += wv * src[t];
+                    let src = &z[i * l..(i + 1) * l];
+                    for (h, &sv) in hrow.iter_mut().zip(src.iter()) {
+                        *h += wv * sv;
                     }
                 }
             }
@@ -356,8 +355,8 @@ impl CropModel {
                 continue;
             }
             let hrow = &h[o * l..(o + 1) * l];
-            for t in 0..l {
-                out[t] += wv * hrow[t];
+            for (ov, &hv) in out.iter_mut().zip(hrow.iter()) {
+                *ov += wv * hv;
             }
         }
         out
@@ -467,25 +466,74 @@ fn median_f32(vals: &mut [f32]) -> f32 {
     }
 }
 
-fn percentile_linear(sorted: &[f32], q: f64) -> f64 {
-    let n = sorted.len();
+/// Collect the values at the requested sorted, unique order-statistic indices
+/// with quickselect (O(n) per partition level, not a full sort).
+fn nth_values(vals: &mut [f32], base: usize, idxs: &[usize], out: &mut Vec<(usize, f32)>) {
+    if idxs.is_empty() {
+        return;
+    }
+    let piv_idx = idxs[idxs.len() / 2];
+    let piv_pos = piv_idx - base;
+    vals.select_nth_unstable_by(piv_pos, |a, b| a.total_cmp(b));
+    let piv_val = vals[piv_pos];
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    for &i in idxs {
+        if i == piv_idx {
+            out.push((i, piv_val));
+        } else if i < piv_idx {
+            left.push(i);
+        } else {
+            right.push(i);
+        }
+    }
+    let (lslice, rslice) = vals.split_at_mut(piv_pos);
+    nth_values(lslice, base, &left, out);
+    nth_values(&mut rslice[1..], piv_idx + 1, &right, out);
+}
+
+/// Linear-interpolated percentiles at LREL_Q (10, 50, 90) on an UNSORTED
+/// slice, using one shared quickselect tree over the six needed order stats.
+fn lrel_percentiles(vals: &mut [f32]) -> [f64; 3] {
+    let n = vals.len();
     if n == 0 {
-        return 0.0;
+        return [0.0; 3];
     }
     if n == 1 {
-        return sorted[0] as f64;
+        let v = vals[0] as f64;
+        return [v; 3];
     }
-    let rank = q / 100.0 * (n - 1) as f64;
-    let lo = rank.floor() as usize;
-    let hi = rank.ceil() as usize;
-    if lo == hi {
-        sorted[lo] as f64
-    } else {
-        let frac = rank - lo as f64;
-        let a = sorted[lo] as f64;
-        let b = sorted[hi] as f64;
-        a + (b - a) * frac
+    let mut specs = [(0usize, 0usize, 0.0f64); 3];
+    let mut wanted: Vec<usize> = Vec::with_capacity(6);
+    for (qi, &q) in LREL_Q.iter().enumerate() {
+        let rank = q / 100.0 * (n - 1) as f64;
+        let lo = rank.floor() as usize;
+        let hi = rank.ceil() as usize;
+        specs[qi] = (lo, hi, rank - lo as f64);
+        for idx in [lo, hi] {
+            if !wanted.contains(&idx) {
+                wanted.push(idx);
+            }
+        }
     }
+    wanted.sort_unstable();
+    let mut got: Vec<(usize, f32)> = Vec::with_capacity(wanted.len());
+    nth_values(vals, 0, &wanted, &mut got);
+    let find = |i: usize| -> f64 {
+        got.iter().find(|(k, _)| *k == i).map(|(_, v)| *v as f64).unwrap_or(0.0)
+    };
+    let mut out = [0.0f64; 3];
+    for qi in 0..3 {
+        let (lo, hi, frac) = specs[qi];
+        let a = find(lo);
+        out[qi] = if lo == hi {
+            a
+        } else {
+            let b = find(hi);
+            a + (b - a) * frac
+        };
+    }
+    out
 }
 
 /// Statistics of each scan line (axis along the line) -> N_LINE x depth.
@@ -500,11 +548,24 @@ fn line_feats(
 ) -> Vec<Vec<f32>> {
     let n = p1 - p0;
     let nf = n as f64;
+    let dmax_t: [f32; 13] = DMAX_T.map(|t| t as f32);
+    let dminp_t: [f32; 3] = DMINP_T.map(|t| t as f32);
+    let lrel_t: [f32; 5] = LREL_T.map(|t| t as f32);
+    let hue_t: [f32; 6] = HUE_T.map(|t| t as f32);
     let mut out = vec![vec![0.0f32; depth]; N_LINE];
     let mut vals = Vec::with_capacity(n);
+    let mut f = vec![0.0f64; N_LINE];
+    let mut hist_dmax = [0u32; 14];
+    let mut hist_dminp = [0u32; 4];
+    let mut hist_lrel = [0u32; 6];
+    let mut hist_hue = [0u32; 7];
     for d in 0..depth {
         let base = d * line_len;
-        let mut f = vec![0.0f64; N_LINE];
+        f.fill(0.0);
+        hist_dmax.fill(0);
+        hist_dminp.fill(0);
+        hist_lrel.fill(0);
+        hist_hue.fill(0);
         let mut lsum = 0.0f64;
         let mut dr_mean = 0.0f64;
         let mut dg_mean = 0.0f64;
@@ -519,26 +580,28 @@ fn line_feats(
             let dminp = dr.min(dg).min(db);
             let lv = lrel[idx];
             let hv = hue[idx];
-            for (k, t) in DMAX_T.iter().enumerate() {
-                if dmax < *t as f32 {
-                    f[k] += 1.0;
-                }
+            // branchless interval index: count how many thresholds are <= the
+            // value, then one histogram bump
+            let mut c = 0usize;
+            for &t in &dmax_t {
+                c += (dmax >= t) as usize;
             }
-            for (k, t) in DMINP_T.iter().enumerate() {
-                if dminp < *t as f32 {
-                    f[13 + k] += 1.0;
-                }
+            hist_dmax[c] += 1;
+            let mut c = 0usize;
+            for &t in &dminp_t {
+                c += (dminp >= t) as usize;
             }
-            for (k, t) in LREL_T.iter().enumerate() {
-                if lv > *t as f32 {
-                    f[16 + k] += 1.0;
-                }
+            hist_dminp[c] += 1;
+            let mut c = 0usize;
+            for &t in &lrel_t {
+                c += (lv > t) as usize;
             }
-            for (k, t) in HUE_T.iter().enumerate() {
-                if hv < *t as f32 {
-                    f[21 + k] += 1.0;
-                }
+            hist_lrel[c] += 1;
+            let mut c = 0usize;
+            for &t in &hue_t {
+                c += (hv >= t) as usize;
             }
+            hist_hue[c] += 1;
             if hv < 0.03f32 && dmax < 0.35f32 && lv < 1.2f32 {
                 f[27] += 1.0;
             }
@@ -547,6 +610,26 @@ fn line_feats(
             db_mean += db as f64;
             lsum += lv as f64;
             vals.push(lv);
+        }
+        let mut cum = 0u32;
+        for k in 0..13 {
+            cum += hist_dmax[k];
+            f[k] = cum as f64;
+        }
+        cum = 0;
+        for k in 0..3 {
+            cum += hist_dminp[k];
+            f[13 + k] = cum as f64;
+        }
+        let mut suf = 0u32;
+        for k in (0..5).rev() {
+            suf += hist_lrel[k + 1];
+            f[16 + k] = suf as f64;
+        }
+        cum = 0;
+        for k in 0..6 {
+            cum += hist_hue[k];
+            f[21 + k] = cum as f64;
         }
         for k in 0..28 {
             f[k] /= nf;
@@ -563,8 +646,7 @@ fn line_feats(
         f[30] = db_mean / nf;
         f[31] = lmean;
         f[32] = lstd;
-        vals.sort_by(|a, b| a.total_cmp(b));
-        let ps = [percentile_linear(&vals, LREL_Q[0]), percentile_linear(&vals, LREL_Q[1]), percentile_linear(&vals, LREL_Q[2])];
+        let ps = lrel_percentiles(&mut vals);
         f[33] = ps[0];
         f[34] = ps[1];
         f[35] = ps[2];
@@ -581,6 +663,18 @@ pub fn edge_depths(hc: usize, wc: usize) -> [usize; 4] {
     [dl, dt, dl, dt]
 }
 
+pub static CROP_PROF_NS: [std::sync::atomic::AtomicU64; 4] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+
+#[inline]
+fn crop_prof_add(slot: usize, t: std::time::Instant) {
+    CROP_PROF_NS[slot].fetch_add(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn edge_profiles(
     lin: &[f32],
     w: usize,
@@ -588,7 +682,9 @@ pub fn edge_profiles(
     dmin: [f32; 3],
     mono: bool,
 ) -> (Vec<Vec<Vec<f32>>>, (usize, usize)) {
+    let t_canon = std::time::Instant::now();
     let (mut can, wc, hc) = canonical(lin, w, h);
+    crop_prof_add(0, t_canon);
     let dmin_used = if mono {
         let mut grey = vec![0.0f32; wc * hc];
         for i in 0..wc * hc {
@@ -608,9 +704,12 @@ pub fn edge_profiles(
         dmin
     };
     let _ = &mut can;
+    let t_pm = std::time::Instant::now();
     let pm = pixel_maps(&can, wc, hc, dmin_used);
+    crop_prof_add(1, t_pm);
 
     // col_ref / row_ref: median of the central half of the mean lrel profiles
+    let t_ref = std::time::Instant::now();
     let c0 = wc / 4;
     let c1 = 3 * wc / 4;
     let mut col_means = Vec::with_capacity(c1 - c0);
@@ -633,7 +732,9 @@ pub fn edge_profiles(
         row_means.push((s / wc as f64) as f32);
     }
     let row_ref = median_f32(&mut row_means);
+    crop_prof_add(2, t_ref);
 
+    let t_edges = std::time::Instant::now();
     let depths = edge_depths(hc, wc);
     let mut profiles = Vec::with_capacity(N_EDGES);
     for e in 0..N_EDGES {
@@ -642,26 +743,39 @@ pub fn edge_profiles(
         let mut dens_s = vec![0.0f32; depth * line_len * 3];
         let mut lrel_s = vec![0.0f32; depth * line_len];
         let mut hue_s = vec![0.0f32; depth * line_len];
-        let mut rgb_s = vec![0.0f32; depth * line_len * 3];
+        let mut cs = vec![[0.0f64; 3]; depth];
+        let mut acc = [0.0f64; 3];
         for d in 0..depth {
-            for p in 0..line_len {
-                let (x, y) = match e {
-                    0 => (d, p),
-                    2 => (wc - 1 - d, p),
-                    1 => (p, d),
-                    _ => (p, hc - 1 - d),
-                };
-                let src = y * wc + x;
-                let dst = d * line_len + p;
-                dens_s[dst * 3] = pm.dens[src * 3];
-                dens_s[dst * 3 + 1] = pm.dens[src * 3 + 1];
-                dens_s[dst * 3 + 2] = pm.dens[src * 3 + 2];
-                lrel_s[dst] = pm.lrel[src];
-                hue_s[dst] = pm.hue[src];
-                rgb_s[dst * 3] = can[src * 3];
-                rgb_s[dst * 3 + 1] = can[src * 3 + 1];
-                rgb_s[dst * 3 + 2] = can[src * 3 + 2];
+            let dst_base = d * line_len;
+            if e == 1 || e == 3 {
+                let y = if e == 1 { d } else { hc - 1 - d };
+                let s0 = y * wc;
+                dens_s[dst_base * 3..(dst_base + wc) * 3]
+                    .copy_from_slice(&pm.dens[s0 * 3..(s0 + wc) * 3]);
+                lrel_s[dst_base..dst_base + wc].copy_from_slice(&pm.lrel[s0..s0 + wc]);
+                hue_s[dst_base..dst_base + wc].copy_from_slice(&pm.hue[s0..s0 + wc]);
+                for p in 0..line_len {
+                    let si = (s0 + p) * 3;
+                    acc[0] += can[si] as f64;
+                    acc[1] += can[si + 1] as f64;
+                    acc[2] += can[si + 2] as f64;
+                }
+            } else {
+                let x = if e == 0 { d } else { wc - 1 - d };
+                for p in 0..line_len {
+                    let src = p * wc + x;
+                    let dst = dst_base + p;
+                    dens_s[dst * 3] = pm.dens[src * 3];
+                    dens_s[dst * 3 + 1] = pm.dens[src * 3 + 1];
+                    dens_s[dst * 3 + 2] = pm.dens[src * 3 + 2];
+                    lrel_s[dst] = pm.lrel[src];
+                    hue_s[dst] = pm.hue[src];
+                    acc[0] += can[src * 3] as f64;
+                    acc[1] += can[src * 3 + 1] as f64;
+                    acc[2] += can[src * 3 + 2] as f64;
+                }
             }
+            cs[d] = acc;
         }
         let a = line_len / 4;
         let b = 3 * line_len / 4;
@@ -670,18 +784,6 @@ pub fn edge_profiles(
         let refv = if e == 0 || e == 2 { col_ref } else { row_ref };
         // shadow = full[I_LREL_MEAN] - ref
         let shadow: Vec<f32> = (0..depth).map(|d| full[I_LREL_MEAN][d] - refv).collect();
-        // band stats
-        let mut cs = vec![[0.0f64; 3]; depth];
-        let mut acc = [0.0f64; 3];
-        for d in 0..depth {
-            for p in 0..line_len {
-                let dst = (d * line_len + p) * 3;
-                acc[0] += rgb_s[dst] as f64;
-                acc[1] += rgb_s[dst + 1] as f64;
-                acc[2] += rgb_s[dst + 2] as f64;
-            }
-            cs[d] = acc;
-        }
         let mut band_hue = vec![0.0f32; depth];
         for d in 0..depth {
             let tot = (cs[d][0] + cs[d][1] + cs[d][2]).max(_THR as f64);
@@ -719,12 +821,44 @@ pub fn edge_profiles(
         }
         profiles.push(prof);
     }
+    crop_prof_add(3, t_edges);
     (profiles, (hc, wc))
 }
 
 // ---------------------------------------------------------------------------
 // Network primitives
 // ---------------------------------------------------------------------------
+
+/// Fast exp (range reduction by ln2 + degree-12 Taylor); relative error
+/// < 1e-14 for the range used by the GELU erf approximation.
+#[inline]
+fn fast_exp(x: f64) -> f64 {
+    if x < -745.0 {
+        return 0.0;
+    }
+    if x > 709.0 {
+        return f64::INFINITY;
+    }
+    const LN2: f64 = std::f64::consts::LN_2;
+    const INV_LN2: f64 = 1.4426950408889634;
+    let k = (x * INV_LN2).round_ties_even();
+    let r = x - k * LN2;
+    let mut p = 1.0 / 479001600.0;
+    p = 1.0 / 39916800.0 + r * p;
+    p = 1.0 / 3628800.0 + r * p;
+    p = 1.0 / 362880.0 + r * p;
+    p = 1.0 / 40320.0 + r * p;
+    p = 1.0 / 5040.0 + r * p;
+    p = 1.0 / 720.0 + r * p;
+    p = 1.0 / 120.0 + r * p;
+    p = 1.0 / 24.0 + r * p;
+    p = 1.0 / 6.0 + r * p;
+    p = 0.5 + r * p;
+    p = 1.0 + r * p;
+    p = 1.0 + r * p;
+    let bits = ((k as i64 + 1023) << 52) as u64;
+    p * f64::from_bits(bits)
+}
 
 /// Abramowitz & Stegun 7.1.26 (|error| < 1.5e-7) - fast enough for GELU.
 fn erf(x: f64) -> f64 {
@@ -735,16 +869,15 @@ fn erf(x: f64) -> f64 {
     let ax = x.abs();
     let t = 1.0 / (1.0 + 0.3275911 * ax);
     let poly = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
-    sign * (1.0 - poly * (-ax * ax).exp())
+    sign * (1.0 - poly * fast_exp(-ax * ax))
 }
 
-fn gelu_vec(v: &[f64]) -> Vec<f64> {
-    let inv_sqrt2 = 1.0 / 2.0f64.sqrt();
-    v.iter().map(|&z| 0.5 * z * (1.0 + erf(z * inv_sqrt2))).collect()
+#[inline]
+fn gelu_scalar(z: f64, inv_sqrt2: f64) -> f64 {
+    0.5 * z * (1.0 + erf(z * inv_sqrt2))
 }
 
-fn conv3(z: &[f64], w: &[f64], b: &[f64], d: usize, c: usize, l: usize) -> Vec<f64> {
-    let mut out = vec![0.0f64; c * l];
+fn conv3_into(z: &[f64], w: &[f64], b: &[f64], d: usize, c: usize, l: usize, out: &mut [f64]) {
     for o in 0..c {
         let outrow = &mut out[o * l..(o + 1) * l];
         outrow.fill(b[o]);
@@ -755,8 +888,8 @@ fn conv3(z: &[f64], w: &[f64], b: &[f64], d: usize, c: usize, l: usize) -> Vec<f
             let w1 = w[base + 1];
             let w2 = w[base + 2];
             if d >= l {
-                for t in 0..l {
-                    outrow[t] += w1 * zrow[t];
+                for (o, &zv) in outrow.iter_mut().zip(zrow.iter()) {
+                    *o += w1 * zv;
                 }
                 continue;
             }
@@ -764,22 +897,33 @@ fn conv3(z: &[f64], w: &[f64], b: &[f64], d: usize, c: usize, l: usize) -> Vec<f
                 let t1 = t + d;
                 outrow[t] += w1 * zrow[t] + if t1 < l { w2 * zrow[t1] } else { 0.0 };
             }
-            let hi = l.saturating_sub(d);
+            let hi = l - d;
             if hi > d {
-                for t in d..hi {
-                    outrow[t] += w0 * zrow[t - d] + w1 * zrow[t] + w2 * zrow[t + d];
+                let len = hi - d;
+                let (op, zp, zc, zn) = (
+                    &mut outrow[d..hi],
+                    &zrow[0..len],
+                    &zrow[d..hi],
+                    &zrow[2 * d..hi + d],
+                );
+                for (((o, &a), &b), &c) in op.iter_mut().zip(zp.iter()).zip(zc.iter()).zip(zn.iter()) {
+                    *o += w0 * a + w1 * b + w2 * c;
                 }
             }
             let lo = hi.max(d);
-            for t in lo..l {
-                outrow[t] += w0 * zrow[t - d] + w1 * zrow[t];
+            if lo < l {
+                let (op, zp, zc) = (&mut outrow[lo..l], &zrow[lo - d..l - d], &zrow[lo..l]);
+                for ((o, &a), &b) in op.iter_mut().zip(zp.iter()).zip(zc.iter()) {
+                    *o += w0 * a + w1 * b;
+                }
             }
         }
     }
-    out
 }
 
-fn group_norm(
+/// GroupNorm followed by GELU in one pass (same operation order as the
+/// separate passes, fewer allocations/passes over the activation buffer).
+fn group_norm_gelu(
     h: &[f64],
     gamma: &[f64],
     beta: &[f64],
@@ -787,10 +931,11 @@ fn group_norm(
     c: usize,
     l: usize,
     eps: f64,
-) -> Vec<f64> {
+    out: &mut [f64],
+) {
     let cpg = c / groups;
-    let mut out = vec![0.0f64; c * l];
     let glen = cpg * l;
+    let inv_sqrt2 = 1.0 / 2.0f64.sqrt();
     for g in 0..groups {
         let start = g * cpg;
         let mut mean = 0.0f64;
@@ -816,11 +961,11 @@ fn group_norm(
             let be = beta[ch];
             for t in 0..l {
                 let v = h[ch * l + t];
-                out[ch * l + t] = (v - mean) * inv * ga + be;
+                let z = (v - mean) * inv * ga + be;
+                out[ch * l + t] = gelu_scalar(z, inv_sqrt2);
             }
         }
     }
-    out
 }
 
 fn softmax(z: &[f64]) -> Vec<f64> {

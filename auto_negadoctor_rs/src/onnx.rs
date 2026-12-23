@@ -414,10 +414,65 @@ impl OnnxNet {
         let ocg = oc / group;
 
         // Fast path: 1x1, stride 1, no padding (the majority of MobileNet-v3).
+        // Process four output channels per block: the input plane is read once
+        // per input channel for four outputs while keeping each output pixel's
+        // accumulation order (lic ascending) unchanged.
         if kh == 1 && kw == 1 && sh == 1 && sw == 1 && pt == 0 && pl == 0 && pb == 0 && pr == 0 {
             let hw = h * w_in;
-            for o in 0..oc {
+            let mut o = 0usize;
+            while o < oc {
                 let g = o / ocg;
+                let group_end = (g + 1) * ocg;
+                if o + 4 <= oc && o + 4 <= group_end {
+                    let dst = &mut out[o * hw..(o + 4) * hw];
+                    let (d0, rest) = dst.split_at_mut(hw);
+                    let (d1, rest) = rest.split_at_mut(hw);
+                    let (d2, d3) = rest.split_at_mut(hw);
+                    for lic in 0..icg {
+                        let w0 = w.data[o * icg + lic];
+                        let w1 = w.data[(o + 1) * icg + lic];
+                        let w2 = w.data[(o + 2) * icg + lic];
+                        let w3 = w.data[(o + 3) * icg + lic];
+                        let src = &input.data[(g * icg + lic) * hw..(g * icg + lic + 1) * hw];
+                        // one pass over the source plane updates all four
+                        // outputs (per-output accumulation order unchanged)
+                        for p in 0..hw {
+                            let s = src[p];
+                            d0[p] += w0 * s;
+                            d1[p] += w1 * s;
+                            d2[p] += w2 * s;
+                            d3[p] += w3 * s;
+                        }
+                    }
+                    if let Some(b) = bias {
+                        let bv0 = b[o];
+                        if bv0 != 0.0 {
+                            for v in d0.iter_mut() {
+                                *v += bv0;
+                            }
+                        }
+                        let bv1 = b[o + 1];
+                        if bv1 != 0.0 {
+                            for v in d1.iter_mut() {
+                                *v += bv1;
+                            }
+                        }
+                        let bv2 = b[o + 2];
+                        if bv2 != 0.0 {
+                            for v in d2.iter_mut() {
+                                *v += bv2;
+                            }
+                        }
+                        let bv3 = b[o + 3];
+                        if bv3 != 0.0 {
+                            for v in d3.iter_mut() {
+                                *v += bv3;
+                            }
+                        }
+                    }
+                    o += 4;
+                    continue;
+                }
                 let dst = &mut out[o * hw..(o + 1) * hw];
                 for lic in 0..icg {
                     let wv = w.data[o * icg + lic];
@@ -437,11 +492,14 @@ impl OnnxNet {
                         }
                     }
                 }
+                o += 1;
             }
             return Ok(Tensor::new(vec![oc, ho, wo], out));
         }
 
-        // Generic path (depthwise 3x3/5x5 and the stem 3x3 stride 2).
+        // Generic path (depthwise 3x3/5x5 and the stem 3x3 stride 2). Bounds
+        // are folded into the valid output ranges so the inner loops are
+        // branch-free row/slice updates (accumulation order unchanged).
         let hw_in = h * w_in;
         let hw_out = ho * wo;
         for o in 0..oc {
@@ -456,25 +514,48 @@ impl OnnxNet {
                 let src_base = ic_idx * hw_in;
                 for ky in 0..kh {
                     let iy_base = ky as isize * dh as isize - pt;
+                    let oy_lo_i = (-iy_base).max(0);
+                    let oy_lo = ((oy_lo_i + sh as isize - 1) / sh as isize) as usize;
+                    let oy_hi_raw = (h as isize - 1 - iy_base) / sh as isize;
+                    let oy_hi = if oy_hi_raw < 0 { 0 } else { ((oy_hi_raw + 1) as usize).min(ho) };
+                    if oy_lo >= oy_hi {
+                        continue;
+                    }
                     for kx in 0..kw {
                         let wv = w.data[w_off + ky * kw + kx];
                         if wv == 0.0 {
                             continue;
                         }
                         let ix_base = kx as isize * dw as isize - pl;
-                        for oy in 0..ho {
-                            let iy = oy as isize * sh as isize + iy_base;
-                            if iy < 0 || iy >= h as isize {
-                                continue;
-                            }
-                            let in_row = src_base + iy as usize * w_in;
-                            let out_row = dst_base + oy * wo;
-                            for ox in 0..wo {
-                                let ix = ox as isize * sw as isize + ix_base;
-                                if ix < 0 || ix >= w_in as isize {
-                                    continue;
+                        let ox_lo_i = (-ix_base).max(0);
+                        let ox_lo = ((ox_lo_i + sw as isize - 1) / sw as isize) as usize;
+                        let ox_hi_raw = (w_in as isize - 1 - ix_base) / sw as isize;
+                        let ox_hi = if ox_hi_raw < 0 { 0 } else { ((ox_hi_raw + 1) as usize).min(wo) };
+                        if ox_lo >= ox_hi {
+                            continue;
+                        }
+                        let n_out = ox_hi - ox_lo;
+                        if sw == 1 {
+                            let ix0 = (ox_lo as isize + ix_base) as usize;
+                            for oy in oy_lo..oy_hi {
+                                let iy = (oy as isize * sh as isize + iy_base) as usize;
+                                let in_row = src_base + iy * w_in + ix0;
+                                let out_row = dst_base + oy * wo + ox_lo;
+                                let out_slice = &mut out[out_row..out_row + n_out];
+                                let src_slice = &input.data[in_row..in_row + n_out];
+                                for (d, s) in out_slice.iter_mut().zip(src_slice.iter()) {
+                                    *d += wv * *s;
                                 }
-                                out[out_row + ox] += wv * input.data[in_row + ix as usize];
+                            }
+                        } else {
+                            for oy in oy_lo..oy_hi {
+                                let iy = (oy as isize * sh as isize + iy_base) as usize;
+                                let in_row = src_base + iy * w_in;
+                                let out_row = dst_base + oy * wo;
+                                for ox in ox_lo..ox_hi {
+                                    let ix = (ox as isize * sw as isize + ix_base) as usize;
+                                    out[out_row + ox] += wv * input.data[in_row + ix];
+                                }
                             }
                         }
                     }

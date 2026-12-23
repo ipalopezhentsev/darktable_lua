@@ -523,17 +523,21 @@ struct VigItem {
     data: Vec<f32>,
 }
 
-type VigRaw = (Vec<f32>, usize, usize, (i64, i64, i64, i64), Option<Vec<bool>>);
+struct PreloadedFrame {
+    frame: imageio::LoadedFrame,
+    border: (i64, i64, i64, i64),
+}
+
+type VigRaw<'a> = (&'a [f32], usize, usize, (i64, i64, i64, i64), Option<&'a [bool]>);
 
 fn vignette_envelope(
-    frames_raw: &[Option<VigRaw>],
+    frames_raw: &[Option<VigRaw<'_>>],
     factors: &[f64],
     t: &Tuning,
 ) -> (Option<(Vec<f64>, Vec<f64>)>, usize, Option<&'static str>) {
     let mut items: Vec<VigItem> = Vec::new();
     for (fi, opt) in frames_raw.iter().enumerate() {
-        let Some((lin, w, h, (l, tt, r, b), clip)) = opt else { continue };
-        let (w, h) = (*w, *h);
+        let Some((lin, w, h, (l, tt, r, b), clip)) = *opt else { continue };
         let vig_inset = ((w as f64 * t.vig_inset_frac).round_ties_even() as i64).max(1);
         let vig_ds = ((w as f64 * t.vig_downsample_frac).round_ties_even() as i64).max(1) as usize;
         let y0 = tt + vig_inset;
@@ -555,7 +559,7 @@ fn vignette_envelope(
                 let x = gx * step_x;
                 let mut valid = (y as i64) >= y0 && (y as i64) < y1 && (x as i64) >= x0 && (x as i64) < x1;
                 if valid {
-                    if let Some(cm) = clip.as_ref() {
+                    if let Some(cm) = clip {
                         if cm.get(y * w + x).copied().unwrap_or(false) {
                             valid = false;
                         }
@@ -693,8 +697,10 @@ fn estimate_vignette(
     exif: &std::collections::HashMap<String, Exif>,
     t: &Tuning,
     on_frame: Option<&(dyn Fn() + Sync)>,
-) -> (Option<Vignette>, Value, bool) {
-    // decode every frame uncorrected for the envelope
+) -> (Option<Vignette>, Value, bool, Vec<Result<PreloadedFrame, String>>) {
+    // decode every frame uncorrected for the envelope; keep the decoded frames
+    // so stage A can apply the vignette without reading/decoding every export a
+    // second time
     let factors: Vec<f64> = image_paths
         .iter()
         .map(|p| {
@@ -703,37 +709,79 @@ fn estimate_vignette(
             exposure_factor(&e).0
         })
         .collect();
-    let raw: Vec<Option<VigRaw>> = image_paths
+    let prof = std::env::var("NEGA_PROFILE").ok().as_deref() == Some("1");
+    let t_dec = Instant::now();
+    let dec_border_ns = AtomicU64::new(0);
+    let pre: Vec<Result<PreloadedFrame, String>> = image_paths
         .par_iter()
         .map(|p| {
+            let tb = Instant::now();
             let out = match imageio::load_frame(p, None, None) {
                 Ok(lf) => {
                     let b = detect_dark_border(&lf.lin, lf.width, lf.height, t);
-                    Some((lf.lin, lf.width, lf.height, b, lf.clip_mask))
+                    Ok(PreloadedFrame { frame: lf, border: b })
                 }
-                Err(_) => None,
+                Err(e) => Err(e.to_string()),
             };
+            dec_border_ns.fetch_add(tb.elapsed().as_nanos() as u64, Ordering::Relaxed);
             if let Some(cb) = on_frame {
                 cb();
             }
             out
         })
         .collect();
+    if prof {
+        println!("PROFILE|vignette_decode_border_sum|{:.3}s", dec_border_ns.load(Ordering::Relaxed) as f64 / 1e9);
+        let ip = &imageio::IMAGE_PROF_NS;
+        println!(
+            "PROFILE|image_sub|decode {:.3}s icc {:.3}s color {:.3}s clip {:.3}s",
+            ip[0].load(Ordering::Relaxed) as f64 / 1e9,
+            ip[1].load(Ordering::Relaxed) as f64 / 1e9,
+            ip[2].load(Ordering::Relaxed) as f64 / 1e9,
+            ip[3].load(Ordering::Relaxed) as f64 / 1e9,
+        );
+        println!("PROFILE|vignette_decode_wall|{:.3}s", t_dec.elapsed().as_secs_f64());
+    }
+    let t_env = Instant::now();
+    let raw: Vec<Option<VigRaw>> = pre
+        .iter()
+        .map(|r| {
+            r.as_ref().ok().map(|p| {
+                (
+                    p.frame.lin.as_slice(),
+                    p.frame.width,
+                    p.frame.height,
+                    p.border,
+                    p.frame.clip_mask.as_deref(),
+                )
+            })
+        })
+        .collect();
     let (env, used, reason) = vignette_envelope(&raw, &factors, t);
+    if prof {
+        println!("PROFILE|vignette_envelope|{:.3}s", t_env.elapsed().as_secs_f64());
+    }
     if let Some((r, e)) = env {
+        let t_fit = Instant::now();
         let (vig, info) = fit_vignette_profile(&r, &e, used, t);
+        if prof {
+            println!("PROFILE|vignette_fit|{:.3}s", t_fit.elapsed().as_secs_f64());
+        }
         if vig.is_some() {
-            return (vig, info, false);
+            return (vig, info, false, pre);
         }
         let reason = info
             .get("reason")
             .and_then(|v| v.as_str())
             .unwrap_or("?")
             .to_string();
-        return vignette_fallback(&info, &reason, camera_scan(image_paths, exif));
+        let (vig, info, def) = vignette_fallback(&info, &reason, camera_scan(image_paths, exif));
+        return (vig, info, def, pre);
     }
     let reason = reason.unwrap_or("?");
-    vignette_fallback(&json!({"frames": used, "reason": reason}), reason, camera_scan(image_paths, exif))
+    let (vig, info, def) =
+        vignette_fallback(&json!({"frames": used, "reason": reason}), reason, camera_scan(image_paths, exif));
+    (vig, info, def, pre)
 }
 
 fn camera_scan(image_paths: &[PathBuf], exif: &std::collections::HashMap<String, Exif>) -> bool {
@@ -1074,16 +1122,39 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
     // ---- Stage 0: roll-wide vignette ----
     let t_stage = Instant::now();
     let on_vig = || prog.tick(PROG_W_VIG);
-    let (vig, vig_info, _default_vig) =
+    let (vig, vig_info, _default_vig, preloaded) =
         estimate_vignette(image_paths, &exif_map, t, Some(&on_vig));
     mark!("vignette", t_stage);
 
-    // ---- Stage A: decode with vignette + frame pixels ----
+    // ---- Stage A: vignette-correct the preloaded frames + frame pixels ----
     let t_stage = Instant::now();
     let want_pixels = !t.film_base_nn_model.is_empty() || bw_mode == "auto";
-    let frames: Vec<Frame> = image_paths
-        .par_iter()
-        .map(|p| {
+    // one vignette field per frame shape (all frames of a roll usually share it)
+    let vig_fields: std::collections::HashMap<(usize, usize), Vec<f32>> = match vig.as_ref() {
+        Some(v) if v.strength > 0.0 => {
+            let mut shapes: Vec<(usize, usize)> = Vec::new();
+            for r in &preloaded {
+                if let Ok(p) = r {
+                    let k = (p.frame.width, p.frame.height);
+                    if !shapes.contains(&k) {
+                        shapes.push(k);
+                    }
+                }
+            }
+            shapes
+                .into_iter()
+                .map(|(w, h)| ((w, h), params::vignette_field(h, w, v)))
+                .collect()
+        }
+        _ => std::collections::HashMap::new(),
+    };
+    let pa_vig = AtomicU64::new(0);
+    let pa_px = AtomicU64::new(0);
+    let frames: Vec<Frame> = preloaded
+        .into_par_iter()
+        .enumerate()
+        .map(|(i, pre)| {
+            let p = &image_paths[i];
             let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
             let ta = Instant::now();
             let e = exif_map.get(&stem).cloned().unwrap_or_default();
@@ -1111,20 +1182,28 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
                 params_hex: None,
                 inversion_nn: None,
                 orientation_nn: None,
-                time_a: ta.elapsed().as_secs_f64(),
+                time_a: 0.0,
                 time_crop: 0.0,
                 time_b: 0.0,
                 banding: Vec::new(),
                 band_profile: None,
                 source_16bit_tiff: false,
             };
-            match imageio::load_frame(p, vig.as_ref(), None) {
-                Ok(lf) => {
+            match pre {
+                Ok(pre) => {
+                    let mut lf = pre.frame;
+                    let tv = Instant::now();
+                    if let Some(field) = vig_fields.get(&(lf.width, lf.height)) {
+                        imageio::apply_vignette_field(&mut lf.lin, lf.width, lf.height, field);
+                    }
+                    pa_vig.fetch_add(tv.elapsed().as_nanos() as u64, Ordering::Relaxed);
                     fr.width = lf.width;
                     fr.height = lf.height;
                     fr.source_16bit_tiff = lf.source_16bit_tiff;
                     if want_pixels {
+                        let tp = Instant::now();
                         fr.fbn = Some(film_base::frame_pixels(&lf.lin, lf.width, lf.height, factor));
+                        pa_px.fetch_add(tp.elapsed().as_nanos() as u64, Ordering::Relaxed);
                     }
                     if !camera {
                         fr.band_profile = banding_analysis::frame_profile(&lf.lin, lf.width, lf.height);
@@ -1132,13 +1211,18 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
                     fr.loaded = Some(lf);
                 }
                 Err(e) => {
-                    fr.error = Some(e.to_string());
+                    fr.error = Some(e);
                 }
             }
+            fr.time_a = ta.elapsed().as_secs_f64();
             prog.tick(PROG_W_A);
             fr
         })
         .collect();
+    if prof {
+        println!("PROFILE|stage_a_vignette_sum|{:.3}s", pa_vig.load(Ordering::Relaxed) as f64 / 1e9);
+        println!("PROFILE|stage_a_frame_pixels_sum|{:.3}s", pa_px.load(Ordering::Relaxed) as f64 / 1e9);
+    }
     mark!("stage_a_decode", t_stage);
     let mut frames = frames;
     let n16 = frames
@@ -1428,6 +1512,7 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
 
     // ---- Stage B1a: NN content crop ----
     let t_stage = Instant::now();
+    let pc_prep = AtomicU64::new(0);
     frames.par_iter_mut().for_each(|fr| {
         if fr.error.is_none() {
             let tc = Instant::now();
@@ -1435,7 +1520,10 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
                 let lin = fr.loaded.as_ref().ok_or_else(|| anyhow!("no loaded frame"))?;
                 let dmin = dmin_for_frame(winner_rgb, winner_factor, fr.factor);
                 fr._dmin_base = Some(dmin);
-                crop_model.prepare(&lin.lin, lin.width, lin.height, [dmin[0] as f32, dmin[1] as f32, dmin[2] as f32])
+                let tp = Instant::now();
+                let item = crop_model.prepare(&lin.lin, lin.width, lin.height, [dmin[0] as f32, dmin[1] as f32, dmin[2] as f32]);
+                pc_prep.fetch_add(tp.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                item
             })();
             match res {
                 Ok(item) => fr.crop_item = Some(item),
@@ -1445,6 +1533,7 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
         }
         prog.tick(PROG_W_CROP);
     });
+    let tc_decide = Instant::now();
     {
         let mut idxs: Vec<usize> = Vec::new();
         let mut items: Vec<crop_nn::CropItem> = Vec::new();
@@ -1469,6 +1558,18 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
                 fr.crop_nn = Some(d.info);
             }
         }
+    }
+    if prof {
+        println!("PROFILE|crop_prepare_sum|{:.3}s", pc_prep.load(Ordering::Relaxed) as f64 / 1e9);
+        let cp = &crop_nn::CROP_PROF_NS;
+        println!(
+            "PROFILE|crop_sub|canon {:.3}s pixel_maps {:.3}s refs {:.3}s edges {:.3}s",
+            cp[0].load(Ordering::Relaxed) as f64 / 1e9,
+            cp[1].load(Ordering::Relaxed) as f64 / 1e9,
+            cp[2].load(Ordering::Relaxed) as f64 / 1e9,
+            cp[3].load(Ordering::Relaxed) as f64 / 1e9,
+        );
+        println!("PROFILE|crop_decide|{:.3}s", tc_decide.elapsed().as_secs_f64());
     }
 
     mark!("crop", t_stage);
@@ -1567,6 +1668,8 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
 
     // ---- Stage B2: direct inversion + orientation ----
     let t_stage = Instant::now();
+    let pb_direct = AtomicU64::new(0);
+    let pb_orient = AtomicU64::new(0);
     frames.par_iter_mut().for_each(|fr| {
         if fr.error.is_some() {
             prog.tick(w_b2);
@@ -1585,9 +1688,11 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
             } else {
                 None
             };
+            let tdir = Instant::now();
             let p = direct
                 .predict_frame(&lin.lin, lin.width, lin.height, b4, dmin, &roll_ctx, ratio, bw_active, fr.film_stock, bw_wb)
                 .map_err(|e| anyhow!("direct NN inversion: {e}"))?;
+            pb_direct.fetch_add(tdir.elapsed().as_nanos() as u64, Ordering::Relaxed);
             let mut info = Map::new();
             info.insert("model".into(), Value::String(direct.name()));
             info.insert("tone_mode".into(), Value::String(direct.tone_mode().to_string()));
@@ -1610,6 +1715,7 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
             fr.params = Some(p.clone());
             fr.inversion_nn = Some(Value::Object(info));
             if let Some(om) = orient.as_ref() {
+                let to = Instant::now();
                 let o = match om.predict_frame(&lin.lin, lin.width, lin.height, &p, border, Some(output_dir)) {
                     Ok(mut v) => {
                         if let Some(obj) = v.as_object_mut() {
@@ -1619,6 +1725,7 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
                     }
                     Err(e) => json!({"model_ref": t.orientation_nn_model, "error": e.to_string()}),
                 };
+                pb_orient.fetch_add(to.elapsed().as_nanos() as u64, Ordering::Relaxed);
                 fr.orientation_nn = Some(o);
             }
             Ok(())
@@ -1630,6 +1737,10 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
         prog.tick(w_b2);
     });
 
+    if prof {
+        println!("PROFILE|inversion_direct_sum|{:.3}s", pb_direct.load(Ordering::Relaxed) as f64 / 1e9);
+        println!("PROFILE|orientation_sum|{:.3}s", pb_orient.load(Ordering::Relaxed) as f64 / 1e9);
+    }
     mark!("inversion_orientation", t_stage);
 
     // ---- write results + debug sessions ----
