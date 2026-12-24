@@ -10,7 +10,7 @@ use rayon::prelude::*;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
@@ -24,6 +24,57 @@ macro_rules! bmark {
             println!("PROFILE|{}|{:.3}s", $label, $since.elapsed().as_secs_f64());
         }
     };
+}
+
+/// Progress units allocated to scanner-banding work per roll frame (the
+/// pipeline adds `progress_units(n_frames)` to its total for scanner rolls).
+pub const PROGRESS_UNITS_PER_FRAME: u64 = 1000;
+pub fn progress_units(frames: usize) -> u64 {
+    frames as u64 * PROGRESS_UNITS_PER_FRAME
+}
+
+const PROG_MAIN_READ: u64 = 350; // per scanner file read + strip extraction
+const PROG_MAIN_MEASURE: u64 = 50; // per profile frame (after measurement)
+const PROG_PAT_PREP: u64 = 300; // per frame prepared for the pattern fit
+const PROG_PAT_ALIGN: u64 = 20; // per frame
+const PROG_PAT_REG: u64 = 30; // per frame
+const PROG_PAT_OFF: u64 = 30; // per frame
+const PROG_PAT_FIT: u64 = 60; // per channel per frame
+
+/// Scanner-banding progress sink: forwards delta units to the pipeline's
+/// progress callback (thread-safe, called from rayon/prefetch workers too).
+pub struct BandProgress {
+    cb: Option<Arc<dyn Fn(u64) + Send + Sync>>,
+    done: AtomicU64,
+    total: u64,
+}
+
+impl BandProgress {
+    pub fn new(cb: Option<Arc<dyn Fn(u64) + Send + Sync>>, total: u64) -> Self {
+        Self { cb, done: AtomicU64::new(0), total }
+    }
+    #[inline]
+    pub fn tick(&self, units: u64) {
+        if let Some(cb) = &self.cb {
+            let prev = self.done.fetch_add(units, Ordering::Relaxed);
+            if prev < self.total {
+                let left = self.total - prev;
+                cb(units.min(left));
+            }
+        }
+    }
+    /// Fill any unused budget of this stage so later stages start at the right
+    /// place (e.g. a scanner roll without a main stripe skips the pattern fit).
+    pub fn finish(&self) {
+        if let Some(cb) = &self.cb {
+            let done = self.done.load(Ordering::Relaxed);
+            if self.total > done {
+                let left = self.total - done;
+                self.done.fetch_add(left, Ordering::Relaxed);
+                cb(left);
+            }
+        }
+    }
 }
 
 // --- banding.py constants -------------------------------------------------
@@ -479,6 +530,15 @@ struct PrefetchInner {
     map: Mutex<HashMap<String, PrefetchSlot>>,
     cv: Condvar,
     stop: AtomicBool,
+    progress: Option<Arc<BandProgress>>,
+}
+
+impl PrefetchInner {
+    fn tick_one(&self) {
+        if let Some(p) = &self.progress {
+            p.tick(PROG_MAIN_READ);
+        }
+    }
 }
 
 /// Background reader for the scanner source files: starts decoding them
@@ -491,14 +551,26 @@ pub struct RawPrefetch {
     workers: Vec<std::thread::JoinHandle<()>>,
 }
 
-pub(crate) fn start_prefetch(sources: &HashMap<String, String>) -> Option<RawPrefetch> {
+pub(crate) fn start_prefetch(
+    sources: &HashMap<String, String>,
+    progress: Option<Arc<BandProgress>>,
+) -> Option<RawPrefetch> {
     if sources.is_empty() {
         return None;
     }
     let mut map = HashMap::new();
     let mut paths = HashMap::new();
-    let mut order: Vec<String> = sources.keys().cloned().collect();
-    order.sort();
+    // read the smallest source files first: progress ticks start early even
+    // when one frame is a much larger scan (raw0000 etc.)
+    let mut order: Vec<(u64, String)> = sources
+        .keys()
+        .map(|s| {
+            let size = std::fs::metadata(&sources[s]).map(|m| m.len()).unwrap_or(u64::MAX);
+            (size, s.clone())
+        })
+        .collect();
+    order.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let order: Vec<String> = order.into_iter().map(|(_, s)| s).collect();
     for stem in &order {
         map.insert(stem.clone(), PrefetchSlot::Pending);
         paths.insert(stem.clone(), PathBuf::from(&sources[stem]));
@@ -507,6 +579,7 @@ pub(crate) fn start_prefetch(sources: &HashMap<String, String>) -> Option<RawPre
         map: Mutex::new(map),
         cv: Condvar::new(),
         stop: AtomicBool::new(false),
+        progress,
     });
     let nthreads = 4usize.min(order.len());
     let mut workers = Vec::with_capacity(nthreads);
@@ -539,6 +612,7 @@ pub(crate) fn start_prefetch(sources: &HashMap<String, String>) -> Option<RawPre
                     map.insert(stem, PrefetchSlot::Ready(res));
                 }
                 inner.cv.notify_all();
+                inner.tick_one();
             }
         }));
     }
@@ -550,7 +624,9 @@ impl RawPrefetch {
         let mut map = self.inner.map.lock().unwrap();
         if !map.contains_key(stem) {
             drop(map);
-            return read_raw(path).map(Arc::new);
+            let res = read_raw(path).map(Arc::new);
+            self.inner.tick_one();
+            return res;
         }
         loop {
             match map.get(stem) {
@@ -562,6 +638,8 @@ impl RawPrefetch {
                     let mut map = self.inner.map.lock().unwrap();
                     map.insert(stem.to_string(), PrefetchSlot::Ready(res.clone()));
                     self.inner.cv.notify_all();
+                    drop(map);
+                    self.inner.tick_one();
                     return res;
                 }
                 Some(PrefetchSlot::InProgress) => {
@@ -569,7 +647,9 @@ impl RawPrefetch {
                 }
                 None => {
                     drop(map);
-                    return read_raw(path).map(Arc::new);
+                    let res = read_raw(path).map(Arc::new);
+                    self.inner.tick_one();
+                    return res;
                 }
             }
         }
@@ -1341,6 +1421,7 @@ fn analyse_main(
     sources: &HashMap<String, String>,
     log: bool,
     prefetch: Option<&RawPrefetch>,
+    prog: &BandProgress,
 ) -> MainAnalysis {
     let mut info_bands: Vec<BandInfo> = Vec::new();
     let mut skipped: HashMap<String, String> = HashMap::new();
@@ -1385,45 +1466,53 @@ fn analyse_main(
     }
     let t_read = Instant::now();
     let read_out: Vec<ReadOut> = stems.par_iter().map(|stem| {
-        let t0 = Instant::now();
-        let path = Path::new(&sources[stem]);
-        let raw = match prefetch {
-            Some(pf) => pf.get(stem, path),
-            None => read_raw(path).map(Arc::new),
-        };
-        let raw = match raw {
-            Ok(r) => r,
-            Err(e) => {
-                return ReadOut {
+        let out = (|| -> ReadOut {
+            let t0 = Instant::now();
+            let path = Path::new(&sources[stem]);
+            let raw = match prefetch {
+                Some(pf) => pf.get(stem, path),
+                None => read_raw(path).map(Arc::new),
+            };
+            let raw = match raw {
+                Ok(r) => r,
+                Err(e) => {
+                    return ReadOut {
+                        stem: stem.clone(),
+                        src: None,
+                        err: Some(format!("scanner file unreadable: {}", e)),
+                        raw: None,
+                        decode_s: t0.elapsed().as_secs_f64(),
+                        strips_s: 0.0,
+                    };
+                }
+            };
+            let decode_s = t0.elapsed().as_secs_f64();
+            let t1 = Instant::now();
+            match read_source_strips(&raw, &consensus) {
+                Ok(src) => {
+                    let strips_s = t1.elapsed().as_secs_f64();
+                    let prof = profiles.iter().find(|(s, _)| s == stem).unwrap().1.as_ref().unwrap();
+                    match source_mismatch(prof, &src) {
+                        Some(why) => ReadOut { stem: stem.clone(), src: None, err: Some(why), raw: None, decode_s, strips_s },
+                        None => ReadOut { stem: stem.clone(), src: Some(src), err: None, raw: Some(raw), decode_s, strips_s },
+                    }
+                }
+                Err(e) => ReadOut {
                     stem: stem.clone(),
                     src: None,
                     err: Some(format!("scanner file unreadable: {}", e)),
                     raw: None,
-                    decode_s: t0.elapsed().as_secs_f64(),
-                    strips_s: 0.0,
-                };
+                    decode_s,
+                    strips_s: t1.elapsed().as_secs_f64(),
+                },
             }
-        };
-        let decode_s = t0.elapsed().as_secs_f64();
-        let t1 = Instant::now();
-        match read_source_strips(&raw, &consensus) {
-            Ok(src) => {
-                let strips_s = t1.elapsed().as_secs_f64();
-                let prof = profiles.iter().find(|(s, _)| s == stem).unwrap().1.as_ref().unwrap();
-                match source_mismatch(prof, &src) {
-                    Some(why) => ReadOut { stem: stem.clone(), src: None, err: Some(why), raw: None, decode_s, strips_s },
-                    None => ReadOut { stem: stem.clone(), src: Some(src), err: None, raw: Some(raw), decode_s, strips_s },
-                }
-            }
-            Err(e) => ReadOut {
-                stem: stem.clone(),
-                src: None,
-                err: Some(format!("scanner file unreadable: {}", e)),
-                raw: None,
-                decode_s,
-                strips_s: t1.elapsed().as_secs_f64(),
-            },
+        })();
+        // with a prefetch the per-file tick is emitted when that file becomes
+        // ready (possibly already during the earlier pipeline stages)
+        if prefetch.is_none() {
+            prog.tick(PROG_MAIN_READ);
         }
+        out
     }).collect();
     if prof_on() {
         let dec: f64 = read_out.iter().map(|r| r.decode_s).sum();
@@ -1539,6 +1628,7 @@ fn analyse_main(
         info_bands.push(bi_info);
     }
     bmark!("banding_main_measure", t_band);
+    prog.tick(PROG_MAIN_MEASURE * profiles.len() as u64);
     // one sign per frame: bands of its strongest band's sign
     let mut per_stem: HashMap<String, Vec<Band>> = HashMap::new();
     for (stem, bl) in per_order {
@@ -3361,6 +3451,7 @@ fn analyse_pattern(
     sources: &HashMap<String, String>,
     order: &[String],
     raws: &HashMap<String, Arc<RawImage>>,
+    prog: &BandProgress,
 ) -> PatternAnalysis {
     let mut info_skipped: HashMap<String, String> = HashMap::new();
     let mut note: Option<String> = None;
@@ -3396,26 +3487,30 @@ fn analyse_pattern(
     let t_load = Instant::now();
     let mut loaded: Vec<(Option<PFrame>, Option<String>, f64)> = order.par_iter().map(|stem| {
         let band = &per_stem[stem][0];
-        let local;
-        let raw: &RawImage = match raws.get(stem) {
-            Some(r) => r,
-            None => {
-                match read_raw(Path::new(&sources[stem])) {
-                    Ok(r) => {
-                        local = r;
-                        &local
+        let out = (|| -> (Option<PFrame>, Option<String>, f64) {
+            let local;
+            let raw: &RawImage = match raws.get(stem) {
+                Some(r) => r,
+                None => {
+                    match read_raw(Path::new(&sources[stem])) {
+                        Ok(r) => {
+                            local = r;
+                            &local
+                        }
+                        Err(e) => return (None, Some(format!("{}: {}", stem, e)), 0.0),
                     }
-                    Err(e) => return (None, Some(format!("{}: {}", stem, e)), 0.0),
                 }
-            }
-        };
-        let unit = unit_for(band.n, ref_n);
-        let t0 = Instant::now();
-        let res = match prepare_frame(stem, raw, band, unit) {
-            Ok(f) => (Some(f), None),
-            Err(e) => (None, Some(format!("{}: {}", stem, e))),
-        };
-        (res.0, res.1, t0.elapsed().as_secs_f64())
+            };
+            let unit = unit_for(band.n, ref_n);
+            let t0 = Instant::now();
+            let res = match prepare_frame(stem, raw, band, unit) {
+                Ok(f) => (Some(f), None),
+                Err(e) => (None, Some(format!("{}: {}", stem, e))),
+            };
+            (res.0, res.1, t0.elapsed().as_secs_f64())
+        })();
+        prog.tick(PROG_PAT_PREP);
+        out
     }).collect();
     if prof_on() {
         let sum: f64 = loaded.iter().map(|x| x.2).sum();
@@ -3450,6 +3545,7 @@ fn analyse_pattern(
     let mut grid = Grid::new(&frames);
     grid.update_gi(&mut frames);
     bmark!("banding_pattern_align", t_align);
+    prog.tick(PROG_PAT_ALIGN * frames.len() as u64);
     let t_reg = Instant::now();
     let mut green: Option<(Vec<f64>, HashMap<String, Vec<f32>>)> = None;
     for _round in 0..REG_ROUNDS {
@@ -3463,9 +3559,11 @@ fn analyse_pattern(
         grid.update_gi(&mut frames);
     }
     bmark!("banding_pattern_register", t_reg);
+    prog.tick(PROG_PAT_REG * frames.len() as u64);
     let t_off = Instant::now();
     let (offs, found) = find_offsets(&frames, &grid, &order);
     bmark!("banding_pattern_offsets", t_off);
+    prog.tick(PROG_PAT_OFF * frames.len() as u64);
     for f in frames.iter_mut() {
         if let Some(o) = offs.get(&f.stem) {
             if !o.is_empty() {
@@ -3542,7 +3640,9 @@ fn analyse_pattern(
             let raw = vec![grid.at(f, &tn), grid.at(f, &t_roll)];
             let tn_band = grid.band(&tn);
             let hp = vec![grid.at(f, &tn_band), grid.at(f, &t_hp)];
-            fit_frame(f, ch, &raw, &hp, &grid, None)
+            let out = fit_frame(f, ch, &raw, &hp, &grid, None);
+            prog.tick(PROG_PAT_FIT);
+            out
         }).collect();
         for (i, (w, e)) in fitres.into_iter().enumerate() {
             corr[i][ch] = e;
@@ -3612,7 +3712,10 @@ pub fn scanner_banding(
     stem_to_src: &HashMap<String, String>,
     dirs: &[PathBuf],
     prefetch: Option<&RawPrefetch>,
+    progress: Option<&BandProgress>,
 ) -> Option<ScannerBandingResult> {
+    let dummy = BandProgress::new(None, 0);
+    let prog = progress.unwrap_or(&dummy);
     if !profiles.iter().any(|(_, p)| p.is_some()) {
         return None;
     }
@@ -3632,7 +3735,7 @@ pub fn scanner_banding(
         }
     }
     let t = Instant::now();
-    let mut main = analyse_main(profiles, &sources, false, prefetch);
+    let mut main = analyse_main(profiles, &sources, false, prefetch, prog);
     bmark!("banding_main", t);
     let mut pat_info = PatternAnalysis {
         out: HashMap::new(),
@@ -3646,7 +3749,7 @@ pub fn scanner_banding(
         let mut order: Vec<String> = profiles.iter().map(|(s, _)| s.clone()).collect();
         order.sort();
         let t = Instant::now();
-        pat_info = analyse_pattern(&main.per_stem, &sources, &order, &main.raws);
+        pat_info = analyse_pattern(&main.per_stem, &sources, &order, &main.raws, prog);
         bmark!("banding_pattern", t);
         for (stem, p) in &pat_info.out {
             if let Some(bl) = main.per_stem.get_mut(stem) {

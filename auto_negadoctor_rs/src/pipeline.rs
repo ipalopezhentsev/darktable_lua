@@ -1086,11 +1086,8 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
     mark!("preset", t0);
     let exif_map = parse_exif_params(&output_dir.join("exif_params.txt"));
     let camera = camera_scan(image_paths, &exif_map);
-    // scanner source files: warm-decode them in the background while the
-    // earlier stages (vignette, exports) run; they are only needed later
     let mut scan_dirs: Vec<PathBuf> = Vec::new();
     let mut stem_to_src: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-    let mut prefetch: Option<banding_analysis::RawPrefetch> = None;
     if !camera {
         let mut dir_set = std::collections::BTreeSet::new();
         for p in image_paths {
@@ -1105,19 +1102,34 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
                 stem_to_src.insert(k, v);
             }
         }
+    }
+    let n_frames = image_paths.len() as u64;
+    let w_b2 = PROG_W_B2 + if !t.orientation_nn_model.is_empty() { PROG_W_ORIENT } else { 0 };
+    // film-scanner rolls also run the (network-bound) scanner-banding stage;
+    // give it a real share of the progress budget and tick through its work
+    let band_units = if !camera { banding_analysis::progress_units(image_paths.len()) } else { 0 };
+    let total_units =
+        (PROG_W_VIG + PROG_W_A + PROG_W_CROP + PROG_W_B1 + w_b2) * n_frames + band_units;
+    let prog = Arc::new(Progress::new(opts.progress.clone(), total_units));
+    let band_prog: Option<Arc<banding_analysis::BandProgress>> = if !camera {
+        let p2 = prog.clone();
+        let cb: Arc<dyn Fn(u64) + Send + Sync> = Arc::new(move |u| p2.tick(u));
+        Some(Arc::new(banding_analysis::BandProgress::new(Some(cb), band_units)))
+    } else {
+        None
+    };
+    // scanner source files: warm-decode them in the background while the
+    // earlier stages (vignette, exports) run; they are only needed later
+    let mut prefetch: Option<banding_analysis::RawPrefetch> = None;
+    if let Some(bp) = band_prog.as_ref() {
         let mut existing = std::collections::HashMap::new();
         for (s, p) in &stem_to_src {
             if Path::new(p).is_file() {
                 existing.insert(s.clone(), p.clone());
             }
         }
-        prefetch = banding_analysis::start_prefetch(&existing);
+        prefetch = banding_analysis::start_prefetch(&existing, Some(bp.clone()));
     }
-    let n_frames = image_paths.len() as u64;
-    let w_b2 = PROG_W_B2 + if !t.orientation_nn_model.is_empty() { PROG_W_ORIENT } else { 0 };
-    let total_units =
-        (PROG_W_VIG + PROG_W_A + PROG_W_CROP + PROG_W_B1 + w_b2) * n_frames;
-    let prog = Progress::new(opts.progress.clone(), total_units);
 
     // ---- Stage 0: roll-wide vignette ----
     let t_stage = Instant::now();
@@ -1247,7 +1259,11 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
         for fr in frames.iter_mut() {
             fr.band_profile = None;
         }
-        if let Some(res) = banding_analysis::scanner_banding(&profiles, &stem_to_src, &scan_dirs, prefetch.as_ref()) {
+        let bp = band_prog.as_ref().unwrap();
+        let band_res = banding_analysis::scanner_banding(&profiles, &stem_to_src, &scan_dirs, prefetch.as_ref(), Some(bp.as_ref()));
+        drop(prefetch.take());
+        bp.finish();
+        if let Some(res) = band_res {
             for fr in frames.iter_mut() {
                 if fr.error.is_some() {
                     continue;
