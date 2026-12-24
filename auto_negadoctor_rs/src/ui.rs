@@ -3058,6 +3058,31 @@ impl NegadoctorApp {
         let mut selected: Option<usize> = None;
         let fb_idx = self.film_base_index();
         let unsure_flags: Vec<bool> = self.session.images.iter().map(|im| self.orientation_unsure(im)).collect();
+        // Fit the cards to their widest text (at least the thumbnail width) so
+        // there is no large empty margin left and right of the thumbnails,
+        // while every card still shares the same right edge.
+        let body_font = egui::TextStyle::Body.resolve(ui.style());
+        let small_font = egui::TextStyle::Small.resolve(ui.style());
+        let mut card_w: f32 = 64.0;
+        for (i, img) in self.session.images.iter().enumerate() {
+            let ann = self.session.annotations.get(&img.stem);
+            let edited = ann.map(|a| a.has_any_edit()).unwrap_or(false);
+            let turn = if self.session.images.is_empty() { 0 } else { self.session.turn_of(img) };
+            let unsure = unsure_flags.get(i).copied().unwrap_or(false);
+            let mut label = img.stem.clone();
+            if fb_idx == Some(i) { label = format!("★ {}", label); }
+            let lw = ui.painter().layout_no_wrap(label, body_font.clone(), Color32::WHITE).size().x;
+            card_w = card_w.max(lw);
+            let mut marks = Vec::new();
+            if turn != 0 { marks.push(orientation::describe(turn)); }
+            if unsure && ann.and_then(|a| a.orientation).is_none() { marks.push("⟳?".into()); }
+            if edited { marks.push("edited".into()); }
+            if !marks.is_empty() {
+                let mw = ui.painter().layout_no_wrap(marks.join(" · "), small_font.clone(), Color32::WHITE).size().x;
+                card_w = card_w.max(mw);
+            }
+        }
+        let card_w = card_w.ceil() + 4.0;
         egui::ScrollArea::vertical().show(ui, |ui| {
             for (i, img) in self.session.images.iter().enumerate() {
                 let is_cur = i == self.current;
@@ -3072,27 +3097,38 @@ impl NegadoctorApp {
                     Color32::TRANSPARENT
                 });
                 frame.show(ui, |ui| {
-                    let resp = ui.allocate_ui_with_layout(vec2(150.0, 60.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let resp = ui.allocate_ui_with_layout(vec2(card_w, 0.0), egui::Layout::top_down(egui::Align::Center), |ui| {
+                        // Fixed card width so every frame's bounding box ends
+                        // at the same right edge (portrait thumbs are narrower).
+                        ui.set_min_width(card_w);
+                        ui.set_max_width(card_w);
+                        let (cell, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
                         if let Some(tex) = self.thumbs.get(&img.stem) {
                             let (tw, th) = (tex.resolution()[0] as f32, tex.resolution()[1] as f32);
                             let scale: f32 = (64.0 / tw.max(1.0)).min(64.0 / th.max(1.0));
                             let sz = vec2((tw * scale).max(1.0), (th * scale).max(1.0));
-                            ui.image(egui::load::SizedTexture::new(tex.id(), sz));
+                            let img_rect = egui::Rect::from_min_size(
+                                (cell.center() - sz * 0.5).round(),
+                                sz,
+                            );
+                            ui.painter().image(
+                                tex.id(),
+                                img_rect,
+                                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                                Color32::WHITE,
+                            );
                         } else {
-                            let (r, _p) = ui.allocate_exact_size(vec2(64.0, 48.0), Sense::hover());
-                            ui.painter().rect_filled(r, 2.0, Color32::from_gray(45));
-                            ui.painter().text(r.center(), Align2::CENTER_CENTER, format!("{}", i + 1), FontId::proportional(14.0), Color32::from_gray(170));
+                            ui.painter().rect_filled(cell, 2.0, Color32::from_gray(45));
+                            ui.painter().text(cell.center(), Align2::CENTER_CENTER, format!("{}", i + 1), FontId::proportional(14.0), Color32::from_gray(170));
                         }
-                        ui.vertical(|ui| {
-                            let mut label = img.stem.clone();
-                            if is_winner { label = format!("★ {}", label); }
-                            ui.label(label);
-                            let mut marks = Vec::new();
-                            if turn != 0 { marks.push(orientation::describe(turn)); }
-                            if unsure && ann.and_then(|a| a.orientation).is_none() { marks.push("⟳?".into()); }
-                            if edited { marks.push("edited".into()); }
-                            if !marks.is_empty() { ui.small(marks.join(" · ")); }
-                        });
+                        let mut label = img.stem.clone();
+                        if is_winner { label = format!("★ {}", label); }
+                        ui.label(label);
+                        let mut marks = Vec::new();
+                        if turn != 0 { marks.push(orientation::describe(turn)); }
+                        if unsure && ann.and_then(|a| a.orientation).is_none() { marks.push("⟳?".into()); }
+                        if edited { marks.push("edited".into()); }
+                        if !marks.is_empty() { ui.small(marks.join(" · ")); }
                     });
                     let r = resp.response.interact(Sense::click());
                     if r.clicked() { selected = Some(i); }
@@ -4548,7 +4584,7 @@ impl eframe::App for NegadoctorApp {
         egui::Panel::bottom("status").show(ui, |ui| {
             self.ui_status(ui);
         });
-        egui::Panel::left("frames").resizable(true).default_size(190.0).min_size(150.0).show(ui, |ui| {
+        egui::Panel::left("frames").resizable(true).default_size(150.0).min_size(90.0).show(ui, |ui| {
             self.ui_left(ui, &ctx);
         });
         egui::Panel::right("controls").resizable(true).default_size(360.0).min_size(300.0).show(ui, |ui| {
