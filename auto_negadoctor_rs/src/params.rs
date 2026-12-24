@@ -226,23 +226,114 @@ impl RenderCoeffs {
     }
 
     #[inline]
-    pub fn apply_pixel(&self, rgb: [f64; 3]) -> [f64; 3] {
-        let mut out = [0.0; 3];
-        for c in 0..3 {
-            let pix = rgb[c].max(THR);
-            let log_density = (pix / self.dmin[c]).log10();
-            let corrected = self.wb_high_c[c] * log_density + self.offset_c[c];
-            let print_linear = (-(self.exposure * 10f64.powf(corrected) + self.black_c)).max(0.0);
-            let pg = print_linear.powf(self.gamma);
-            out[c] = if pg > self.soft_clip {
-                self.soft_clip
-                    + (1.0 - (-(pg - self.soft_clip) / self.soft_comp).exp()) * self.soft_comp
-            } else {
-                pg.min(1.0)
-            };
+    pub fn apply_one(&self, c: usize, lin: f64) -> f64 {
+        let pix = lin.max(THR);
+        let log_density = (pix / self.dmin[c]).log10();
+        let corrected = self.wb_high_c[c] * log_density + self.offset_c[c];
+        let print_linear = (-(self.exposure * 10f64.powf(corrected) + self.black_c)).max(0.0);
+        let pg = print_linear.powf(self.gamma);
+        if pg > self.soft_clip {
+            self.soft_clip
+                + (1.0 - (-(pg - self.soft_clip) / self.soft_comp).exp()) * self.soft_comp
+        } else {
+            pg.min(1.0)
         }
-        out
     }
+
+    #[inline]
+    pub fn apply_pixel(&self, rgb: [f64; 3]) -> [f64; 3] {
+        [self.apply_one(0, rgb[0]), self.apply_one(1, rgb[1]), self.apply_one(2, rgb[2])]
+    }
+}
+
+const PREVIEW_E_MIN: i32 = -24;
+const PREVIEW_E_MAX: i32 = 6;
+const PREVIEW_MANT_BITS: usize = 10;
+const PREVIEW_MANT_N: usize = 1 << PREVIEW_MANT_BITS;
+const PREVIEW_ROWS: usize = (PREVIEW_E_MAX - PREVIEW_E_MIN + 2) as usize;
+
+static PREVIEW_SRGB_LUT: std::sync::OnceLock<Vec<f64>> = std::sync::OnceLock::new();
+fn preview_srgb_lut() -> &'static [f64] {
+    PREVIEW_SRGB_LUT.get_or_init(|| {
+        const N: usize = 4096;
+        let mut t = vec![0.0f64; N + 1];
+        for i in 0..=N {
+            t[i] = linear_to_srgb_one(i as f64 / N as f64);
+        }
+        t
+    })
+}
+
+/// Fast interactive-render variant of `render_srgb8` for the UI preview: the
+/// per-channel print transfer function is tabulated per 2^-10 relative step
+/// with linear interpolation (max error ~2.5e-7 linear) and the sRGB OETF is
+/// looked up in a 4096-entry table.  Output is visually identical to
+/// `render_srgb8` (u8 differences only at rare rounding boundaries) while
+/// running an order of magnitude faster during live edits.
+pub fn render_srgb8_preview(lin: &[f32], w: usize, h: usize, params: &Params) -> Vec<u8> {
+    use rayon::prelude::*;
+    let rc = RenderCoeffs::new(params);
+    let stride = PREVIEW_ROWS * PREVIEW_MANT_N;
+    let mut tbl = vec![0.0f64; 3 * stride];
+    tbl.par_chunks_mut(stride).enumerate().for_each(|(c, chunk)| {
+        for ei in 0..PREVIEW_ROWS {
+            let e = PREVIEW_E_MIN + ei as i32;
+            for m in 0..PREVIEW_MANT_N {
+                let bits = (((e + 127) as u32) << 23) | ((m as u32) << (23 - PREVIEW_MANT_BITS));
+                chunk[ei * PREVIEW_MANT_N + m] = rc.apply_one(c, f32::from_bits(bits) as f64);
+            }
+        }
+    });
+    let thr_v = [rc.apply_one(0, THR), rc.apply_one(1, THR), rc.apply_one(2, THR)];
+    let sl = preview_srgb_lut();
+    let low_mask = (1u32 << (23 - PREVIEW_MANT_BITS)) - 1;
+    let low_scale = 1.0 / (1u32 << (23 - PREVIEW_MANT_BITS)) as f64;
+    let mut out = vec![0u8; w * h * 3];
+    let row_fn = |y: usize, row: &mut [u8]| {
+        let base = y * w * 3;
+        for x in 0..w {
+            let i = base + x * 3;
+            let mut pc = [0.0f64; 3];
+            for c in 0..3 {
+                let xv = lin[i + c];
+                pc[c] = if (xv as f64) <= THR {
+                    thr_v[c]
+                } else {
+                    let bits = xv.to_bits();
+                    let exp = ((bits >> 23) & 0xFF) as i32 - 127;
+                    if exp < PREVIEW_E_MIN || exp > PREVIEW_E_MAX {
+                        rc.apply_one(c, xv as f64)
+                    } else {
+                        let m = ((bits >> (23 - PREVIEW_MANT_BITS)) & (PREVIEW_MANT_N as u32 - 1)) as usize;
+                        let low = bits & low_mask;
+                        let idx = c * stride + (exp - PREVIEW_E_MIN) as usize * PREVIEW_MANT_N + m;
+                        let v0 = tbl[idx];
+                        let v1 = tbl[idx + 1];
+                        v0 + (v1 - v0) * (low as f64 * low_scale)
+                    }
+                };
+            }
+            for c in 0..3 {
+                let m = (REC2020_TO_SRGB[c][0] * pc[0]
+                    + REC2020_TO_SRGB[c][1] * pc[1]
+                    + REC2020_TO_SRGB[c][2] * pc[2])
+                    .max(0.0)
+                    .min(1.0);
+                let u = m * 4096.0;
+                let idx = (u as usize).min(4095);
+                let s = sl[idx] + (sl[idx + 1] - sl[idx]) * (u - idx as f64);
+                row[x * 3 + c] = (s * 255.0 + 0.5).floor().max(0.0).min(255.0) as u8;
+            }
+        }
+    };
+    if w * h >= 100_000 {
+        out.par_chunks_mut(w * 3).enumerate().for_each(|(y, row)| row_fn(y, row));
+    } else {
+        for (y, row) in out.chunks_mut(w * 3).enumerate() {
+            row_fn(y, row);
+        }
+    }
+    out
 }
 
 /// Full display path for one linear Rec2020 pixel: render -> Rec2020->sRGB

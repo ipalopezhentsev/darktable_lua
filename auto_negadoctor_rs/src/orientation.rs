@@ -231,7 +231,9 @@ pub fn resolve(raw: Option<i32>, source_path: Option<&Path>) -> Option<i32> {
 
 pub fn frame_state(raw: &RawState, source_path: Option<&Path>) -> FrameState {
     let bc = resolve(Some(raw.base), source_path);
-    let nc = resolve(Some(raw.now), source_path);
+    // both auto (-1) is the common case: the EXIF read needs the source file
+    // (a network round trip for scanner rolls), so don't repeat it
+    let nc = if raw.now == raw.base { bc } else { resolve(Some(raw.now), source_path) };
     let auto = if bc.is_some() && nc.is_some() && raw.base != raw.now {
         relative(bc.unwrap(), nc.unwrap())
     } else { NONE };
@@ -261,10 +263,15 @@ pub fn find_state_file(dirs: &[PathBuf], parents: usize) -> Option<PathBuf> {
 }
 
 pub fn load_states(path: &Path, stem_to_src: &HashMap<String, String>) -> HashMap<String, FrameState> {
+    use rayon::prelude::*;
     let raw = parse_state(path);
-    raw.into_iter().map(|(stem, r)| {
-        let src = stem_to_src.get(&stem).map(PathBuf::from);
-        let st = frame_state(&r, src.as_deref());
-        (stem, st)
-    }).collect()
+    let items: Vec<(String, RawState)> = raw.into_iter().collect();
+    items
+        .into_par_iter()
+        .map(|(stem, r)| {
+            let src = stem_to_src.get(&stem).map(PathBuf::from);
+            let st = frame_state(&r, src.as_deref());
+            (stem, st)
+        })
+        .collect()
 }

@@ -294,7 +294,8 @@ impl MatrixTransform {
     }
 
     fn apply_rgb(&self, rgb: &mut [u8]) {
-        for px in rgb.chunks_exact_mut(3) {
+        use rayon::prelude::*;
+        let apply = |px: &mut [u8]| {
             let s = [
                 self.src_lut[px[0] as usize],
                 self.src_lut[px[1] as usize],
@@ -307,6 +308,17 @@ impl MatrixTransform {
                 out[c] = (v * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
             }
             px.copy_from_slice(&out);
+        };
+        if rgb.len() >= 3 * 4096 {
+            rgb.par_chunks_mut(3 * 4096).for_each(|chunk| {
+                for px in chunk.chunks_exact_mut(3) {
+                    apply(px);
+                }
+            });
+        } else {
+            for px in rgb.chunks_exact_mut(3) {
+                apply(px);
+            }
         }
     }
 }

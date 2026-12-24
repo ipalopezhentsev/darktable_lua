@@ -238,6 +238,132 @@ fn menu_radio_item(ui: &mut egui::Ui, label: &str, selected: bool, shortcut: &st
     ui.add(egui::Button::new(text).shortcut_text(shortcut)).clicked()
 }
 
+#[derive(Clone, Copy, Default)]
+struct SliderOutcome {
+    changed: bool,
+    reset: bool,
+    activate: bool,
+}
+
+fn is_slider_param(name: &str) -> bool {
+    matches!(
+        name,
+        "D_max" | "offset" | "black" | "gamma" | "soft_clip" | "exposure" | "banding_strength"
+    )
+}
+
+/// A two-line parameter control: label on the left, editable numeric value
+/// (and optional reset button) on the right, with the slider rail underneath
+/// taking the full width of the panel.
+///
+/// Wheel editing is opt-in (armed row): plain wheel over an unarmed row falls
+/// through to the panel's ScrollArea and scrolls it. Clicking the label, the
+/// numeric field, or the slider arms the row; wheeling over an armed row then
+/// changes the value (one notch = `step`, Shift = 5x) and consumes the scroll.
+fn full_width_slider(
+    ui: &mut egui::Ui,
+    value: &mut f64,
+    range: std::ops::RangeInclusive<f64>,
+    label: &str,
+    step: f64,
+    show_reset: bool,
+    armed: bool,
+) -> SliderOutcome {
+    let mut changed = false;
+    let mut reset = false;
+    let mut activate = false;
+    let top = ui.horizontal(|ui| {
+        let label_resp = ui.add(egui::Label::new(label).sense(Sense::click()));
+        if label_resp.clicked() {
+            activate = true;
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(8.0);
+            if show_reset && ui.small_button("↺").clicked() {
+                reset = true;
+            }
+            let resp = ui.add(
+                egui::DragValue::new(value)
+                    .speed(step)
+                    .range(range.clone())
+                    .max_decimals(4),
+            );
+            if resp.clicked() {
+                activate = true;
+            }
+            if resp.changed() {
+                changed = true;
+            }
+        });
+    });
+    let avail = ui.available_width();
+    let old_value = *value;
+    let rail_h = ui
+        .text_style_height(&egui::TextStyle::Body)
+        .max(ui.spacing().interact_size.y);
+    let (rect, resp) = ui.allocate_exact_size(vec2(avail, rail_h), Sense::click_and_drag());
+    if resp.clicked() || resp.is_pointer_button_down_on() {
+        activate = true;
+    }
+    let handle_radius = rail_h / 2.5;
+    let x0 = rect.left() + handle_radius;
+    let x1 = rect.right() - handle_radius;
+    // Only an actual drag changes the value; a plain press/click just arms the
+    // row (egui's stock Slider jumps to the click position on press).
+    if resp.dragged() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let t = ((pos.x - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0) as f64;
+            let lo = *range.start();
+            let hi = *range.end();
+            *value = (lo + t * (hi - lo)).clamp(lo.min(hi), lo.max(hi));
+        }
+    }
+    // Paint the rail + fill + handle in the current egui widget style.
+    let painter = ui.painter();
+    let rail_radius = ui.spacing().slider_rail_height * 0.5;
+    let rail = Rect::from_min_max(
+        pos2(rect.left(), rect.center().y - rail_radius),
+        pos2(rect.right(), rect.center().y + rail_radius),
+    );
+    let corner = ui.visuals().widgets.inactive.corner_radius;
+    painter.rect_filled(rail, corner, ui.visuals().widgets.inactive.bg_fill);
+    let lo = *range.start();
+    let hi = *range.end();
+    let norm = if (hi - lo).abs() > 1e-12 {
+        ((*value - lo) / (hi - lo)).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
+    let cx = x0 + norm * (x1 - x0);
+    if cx > rail.left() {
+        let fill = Rect::from_min_max(rail.min, pos2(cx, rail.max.y));
+        painter.rect_filled(fill, corner, ui.visuals().selection.bg_fill);
+    }
+    let vis = ui.style().interact(&resp);
+    let center = pos2(cx, rect.center().y);
+    let hr = handle_radius + vis.expansion;
+    painter.circle_filled(center, hr, vis.bg_fill);
+    painter.circle_stroke(center, hr, vis.fg_stroke);
+    if *value != old_value {
+        changed = true;
+    }
+    if armed && (top.response.hovered() || resp.hovered()) {
+        let (scroll, shift) = ui.input(|i| (i.smooth_scroll_delta.y, i.modifiers.shift));
+        if scroll.abs() > 0.0 {
+            // A Windows wheel notch arrives as ~40 smoothed scroll points.
+            let mult = if shift { 5.0 } else { 1.0 };
+            let delta = (scroll as f64 / 40.0) * step * mult;
+            let new = (*value + delta).clamp(*range.start(), *range.end());
+            if new != *value {
+                *value = new;
+                changed = true;
+            }
+            ui.input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
+        }
+    }
+    SliderOutcome { changed, reset, activate }
+}
+
 const LEGEND_ENTRIES: &[(&str, (u8, u8, u8), &str)] = &[
     ("■", (255, 153, 0), "Film-base box (selected, key 1)"),
     ("★", (255, 215, 0), "GLOBAL film base (its frame: ★: in the strip, G)"),
@@ -347,11 +473,11 @@ pub struct NegadoctorApp {
     thumb_gen_shared: Arc<AtomicU64>,
     show_histogram: bool,
     selected_patch: Option<String>,
+    param_row_rect: Option<Rect>,
     scroll_to_param: Option<String>,
     legend_open: bool,
     shortcuts_open: bool,
     reset_look_all_confirm: Option<usize>,
-    wheel_tex: [TextureHandle; 2],
     clipboard: Option<ClipLook>,
     close_dialog: bool,
     close_apply: bool,
@@ -510,33 +636,95 @@ fn install_symbol_fonts(ctx: &egui::Context) {
     }
 }
 
-fn generate_wheel_texture(kind: &str, n: usize) -> ColorImage {
-    let mut rgba = vec![0u8; n * n * 4];
-    let c = (n as f32 - 1.0) / 2.0;
-    for y in 0..n {
-        for x in 0..n {
-            let px = (x as f32 - c) / c;
-            let py = -(y as f32 - c) / c;
-            let r = (px * px + py * py).sqrt();
-            if r > 1.005 { continue; }
-            let rr = r.min(1.0);
-            let angle = (py as f64).atan2(px as f64);
-            let wb = params::wheel_to_wb(angle, rr as f64, if kind == "low" { "low" } else { "high" });
-            let mx = wb[0].max(wb[1]).max(wb[2]).max(1e-9);
-            let rgb = [
-                params::linear_to_srgb_one(wb[0] / mx * 0.85),
-                params::linear_to_srgb_one(wb[1] / mx * 0.85),
-                params::linear_to_srgb_one(wb[2] / mx * 0.85),
-            ];
-            let i = (y * n + x) * 4;
-            rgba[i] = (rgb[0] * 255.0).round().clamp(0.0, 255.0) as u8;
-            rgba[i + 1] = (rgb[1] * 255.0).round().clamp(0.0, 255.0) as u8;
-            rgba[i + 2] = (rgb[2] * 255.0).round().clamp(0.0, 255.0) as u8;
-            // soften edge
-            rgba[i + 3] = if r > 1.0 { ((1.005 - r) / 0.005 * 255.0).max(0.0) as u8 } else { 255 };
+fn wheel_color(kind: &str, angle: f64, rr: f64) -> Color32 {
+    let wb = params::wheel_to_wb(angle, rr, kind);
+    let mx = wb[0].max(wb[1]).max(wb[2]).max(1e-9);
+    let conv = |v: f64| {
+        (params::linear_to_srgb_one(v / mx * 0.85) * 255.0).round().clamp(0.0, 255.0) as u8
+    };
+    Color32::from_rgb(conv(wb[0]), conv(wb[1]), conv(wb[2]))
+}
+
+struct WheelUnitVert {
+    cos: f32,
+    sin: f32,
+    rr: f32,
+    color: Color32,
+}
+
+struct WheelUnit {
+    verts: Vec<WheelUnitVert>,
+    center_color: Color32,
+}
+
+static WHEEL_UNIT_CACHE: std::sync::OnceLock<Mutex<HashMap<(String, usize, usize), Arc<WheelUnit>>>> =
+    std::sync::OnceLock::new();
+
+fn wheel_unit(kind: &str, segments: usize, rings: usize) -> Arc<WheelUnit> {
+    let cache = WHEEL_UNIT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = (kind.to_string(), segments, rings);
+    if let Ok(map) = cache.lock() {
+        if let Some(u) = map.get(&key) {
+            return u.clone();
         }
     }
-    ColorImage::from_rgba_unmultiplied([n, n], &rgba)
+    let center_color = wheel_color(kind, 0.0, 0.0);
+    let mut verts = Vec::with_capacity(segments * rings);
+    for i in 1..=rings {
+        let rr = i as f64 / rings as f64;
+        for j in 0..segments {
+            let ang = j as f64 / segments as f64 * std::f64::consts::TAU;
+            verts.push(WheelUnitVert {
+                cos: ang.cos() as f32,
+                sin: ang.sin() as f32,
+                rr: rr as f32,
+                color: wheel_color(kind, ang, rr),
+            });
+        }
+    }
+    let unit = Arc::new(WheelUnit { verts, center_color });
+    if let Ok(mut map) = cache.lock() {
+        map.insert(key, unit.clone());
+    }
+    unit
+}
+
+/// Paint the hue/chroma disk as a resolution-independent per-vertex-coloured
+/// mesh (no fixed-resolution bitmap), so resizing the panel stays smooth.
+/// The expensive per-vertex colours are computed once per (kind, segments,
+/// rings) and cached: dragging a wheel no longer recomputes thousands of
+/// exp/pow calls every frame.
+fn paint_wheel_disk(painter: &egui::Painter, rect: Rect, kind: &str) {
+    let c = rect.center();
+    let radius = rect.width().min(rect.height()) * 0.5;
+    let segments = ((radius * 1.5) as usize).clamp(96, 256);
+    let rings = 32usize;
+    let unit = wheel_unit(kind, segments, rings);
+    let mut mesh = egui::Mesh::default();
+    mesh.reserve_vertices(1 + segments * rings);
+    mesh.reserve_triangles(segments * (1 + 2 * (rings - 1)));
+    mesh.colored_vertex(c, unit.center_color);
+    for v in &unit.verts {
+        let rad = v.rr * radius;
+        mesh.colored_vertex(pos2(c.x + v.cos * rad, c.y - v.sin * rad), v.color);
+    }
+    let ring_base = |i: usize, j: usize| -> u32 {
+        (1 + (i - 1) * segments + (j % segments)) as u32
+    };
+    for j in 0..segments {
+        mesh.add_triangle(0, ring_base(1, j), ring_base(1, j + 1));
+    }
+    for i in 1..rings {
+        for j in 0..segments {
+            let a = ring_base(i, j);
+            let b = ring_base(i + 1, j);
+            let c2 = ring_base(i, j + 1);
+            let d = ring_base(i + 1, j + 1);
+            mesh.add_triangle(a, b, c2);
+            mesh.add_triangle(b, d, c2);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 impl NegadoctorApp {
@@ -547,8 +735,6 @@ impl NegadoctorApp {
         let (rtx, rrx) = channel();
         let (rprog_tx, rprog_rx) = channel();
         let (review_prog_tx, review_prog_rx) = channel();
-        let wheel_low = cc.egui_ctx.load_texture("wheel_low", generate_wheel_texture("low", 128), TextureOptions::LINEAR);
-        let wheel_high = cc.egui_ctx.load_texture("wheel_high", generate_wheel_texture("high", 128), TextureOptions::LINEAR);
         let initial = session
             .global_base_override()
             .and_then(|(src, _)| session.images.iter().position(|i| i.stem == src))
@@ -667,11 +853,11 @@ impl NegadoctorApp {
             thumb_gen_shared: Arc::new(AtomicU64::new(0)),
             show_histogram: true,
             selected_patch: None,
+            param_row_rect: None,
             scroll_to_param: None,
             legend_open: false,
             shortcuts_open: false,
             reset_look_all_confirm: None,
-            wheel_tex: [wheel_low, wheel_high],
             clipboard: None,
             close_dialog: false,
             close_apply: apply_mode,
@@ -2431,7 +2617,7 @@ impl NegadoctorApp {
             }
             other => {
                 self.scroll_to_param = Some(other.to_string());
-                self.status = format!("Selected {} - adjust its value on the right, C clears the override.", other);
+                self.status = format!("Selected {} - wheel over its row adjusts it; click elsewhere to disarm, C clears.", other);
             }
         }
     }
@@ -2453,6 +2639,7 @@ impl NegadoctorApp {
         let changed = match name.as_str() {
             "crop" => ann.crop_correction.take().is_some(),
             "film_base" => ann.patch_corrections.remove("film_base").is_some(),
+            "banding_strength" => ann.banding_strength.take().is_some(),
             "shadows" | "wb_shadows" | "highlights" | "wb_highlights" => {
                 let key = if name.contains("shadows") { "shadows" } else { "highlights" };
                 ann.wb_overrides.remove(key).is_some()
@@ -2925,6 +3112,9 @@ impl NegadoctorApp {
         let shown = self.shown_params.clone().or_else(|| img.params.clone());
         let mut scrolled_to: Option<String> = None;
         let mut select_after: Option<String> = None;
+        let mut activated_name: Option<String> = None;
+        let mut activated_rect: Option<Rect> = None;
+        let mut selected_rect: Option<Rect> = None;
 
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.heading(format!("{}", stem));
@@ -2994,46 +3184,66 @@ impl NegadoctorApp {
                     ("soft_clip", p.soft_clip, params::SOFT_CLIP_RANGE),
                     ("exposure", p.exposure, params::EXPOSURE_RANGE),
                 ];
-                for (name, applied, range) in rows.iter_mut() {
-                    let overridden = ann.print_overrides.get(*name).copied();
-                    let mut val = overridden.unwrap_or(*applied);
-                    let label = match *name {
+                let print_label = |name: &str| -> &'static str {
+                    match name {
                         "D_max" => "D max",
                         "offset" => "scan bias",
                         "black" => "paper black",
                         "gamma" => "gamma",
                         "soft_clip" => "gloss",
                         "exposure" => "exposure",
-                        _ => name,
+                        _ => "",
+                    }
+                };
+                for (name, applied, range) in rows.iter_mut() {
+                    let overridden = ann.print_overrides.get(*name).copied();
+                    let mut val = overridden.unwrap_or(*applied);
+                    let label = print_label(name);
+                    let step = match *name {
+                        "D_max" => 0.01,
+                        "offset" => 0.005,
+                        "black" => 0.005,
+                        "gamma" => 0.05,
+                        "soft_clip" => 0.01,
+                        "exposure" => 0.01,
+                        _ => 0.01,
                     };
+                    let has_override = overridden.is_some();
                     let selected = self.selected_patch.as_deref() == Some(*name);
-                    let row = ui.horizontal(|ui| {
+                    let mut activated = false;
+                    let row = ui.vertical(|ui| {
                         // only an actual interaction stores an override: the
-                        // slider's displayed `max_decimals` rounding must not
-                        // turn every untouched frame into an edited one
-                        // (no max_decimals: egui rounds the bound value to it
-                        // and marks the response changed, which would record an
-                        // override for every untouched frame)
-                        let resp = ui.add(
-                            egui::Slider::new(&mut val, range.0..=range.1).text(label),
+                        // slider's displayed rounding must not turn every
+                        // untouched frame into an edited one
+                        let out = full_width_slider(
+                            ui, &mut val, range.0..=range.1, label, step, has_override, selected,
                         );
-                        if resp.changed() {
+                        if out.changed {
                             ann.print_overrides.insert((*name).to_string(), val);
                             act.dirty = true;
                             select_after = Some((*name).to_string());
                         }
-                        if overridden.is_some() && ui.small_button("↺").clicked() {
+                        if out.reset {
                             ann.print_overrides.remove(*name);
                             act.dirty = true;
                         }
+                        if out.activate {
+                            activated = true;
+                            select_after = Some((*name).to_string());
+                        }
                     });
                     if selected {
+                        selected_rect = Some(row.response.rect);
                         ui.painter().rect_stroke(
                             row.response.rect.expand(3.0),
                             2.0,
                             Stroke::new(1.0, ui.visuals().selection.stroke.color),
                             StrokeKind::Outside,
                         );
+                    }
+                    if activated {
+                        activated_rect = Some(row.response.rect);
+                        activated_name = Some((*name).to_string());
                     }
                     if self.scroll_to_param.as_deref() == Some(*name) {
                         ui.scroll_to_rect(row.response.rect, Some(egui::Align::Center));
@@ -3057,19 +3267,35 @@ impl NegadoctorApp {
             // ---------------- WB wheels ----------------
             if !img.bw {
                 ui.strong("White balance wheels");
-                for (wi, (key, kind, param_name)) in [("shadows", "low", "wb_low"), ("highlights", "high", "wb_high")].into_iter().enumerate() {
-                    let p = shown.as_ref();
-                    let mut wb = ann.wb_overrides.get(key).copied().or_else(|| p.map(|p| if key == "shadows" { p.wb_low } else { p.wb_high })).unwrap_or([1.0, 1.0, 1.0]);
+                for (key, kind, param_name) in [("shadows", "low", "wb_low"), ("highlights", "high", "wb_high")] {
+                    // The algorithm's original wb (stored with the frame) is the
+                    // fixed gold pin; the ring is the current override (or the
+                    // same auto value when not overridden).
+                    let auto_wb = img
+                        .params
+                        .as_ref()
+                        .map(|p| if key == "shadows" { p.wb_low } else { p.wb_high })
+                        .or_else(|| shown.as_ref().map(|p| if key == "shadows" { p.wb_low } else { p.wb_high }))
+                        .unwrap_or([1.0, 1.0, 1.0]);
+                    let mut wb = ann.wb_overrides.get(key).copied().unwrap_or(auto_wb);
                     ui.label(format!("{} ({})", key, param_name));
                     let (angle, radius) = params::wb_to_wheel(wb);
-                    let size = 132.0;
+                    let (auto_angle, auto_radius) = params::wb_to_wheel(auto_wb);
+                    let size = ui.available_width().max(64.0);
                     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click_and_drag());
                     let painter = ui.painter_at(rect.expand(2.0));
-                    painter.image(self.wheel_tex[wi].id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    paint_wheel_disk(&painter, rect, kind);
                     painter.circle_stroke(rect.center(), size * 0.5, Stroke::new(1.0, Color32::from_gray(140)));
-                    // marker
                     let c = rect.center();
                     let half = size * 0.5 - 2.0;
+                    // auto pin (fits inside the marker ring when they coincide)
+                    let apos = pos2(
+                        c.x + auto_angle.cos() as f32 * auto_radius as f32 * half,
+                        c.y - auto_angle.sin() as f32 * auto_radius as f32 * half,
+                    );
+                    painter.circle_filled(apos, 3.0, Color32::from_rgb(255, 215, 0));
+                    painter.circle_stroke(apos, 3.0, Stroke::new(1.0, Color32::BLACK));
+                    // marker
                     let mpos = pos2(c.x + angle.cos() as f32 * radius as f32 * half, c.y - angle.sin() as f32 * radius as f32 * half);
                     painter.circle_stroke(mpos, 6.0, Stroke::new(2.0, Color32::WHITE));
                     painter.circle_stroke(mpos, 7.5, Stroke::new(1.0, Color32::BLACK));
@@ -3138,14 +3364,35 @@ impl NegadoctorApp {
                 let has_pattern = img.banding.first().and_then(|b| b.pattern.as_ref()).is_some();
                 if has_pattern {
                     let mut k = ann.banding_strength.unwrap_or(1.0);
-                    let resp = ui.add(
-                        egui::Slider::new(&mut k, 0.0..=session::PATTERN_STRENGTH_MAX)
-                            .text("faint pattern strength"),
-                    );
-                    if resp.changed() {
-                        let kk = (k / 0.05).round() * 0.05;
-                        ann.banding_strength = Some(kk.clamp(0.0, session::PATTERN_STRENGTH_MAX));
-                        act.dirty = true;
+                    let selected = self.selected_patch.as_deref() == Some("banding_strength");
+                    let mut activated = false;
+                    let row = ui.vertical(|ui| {
+                        let out = full_width_slider(
+                            ui, &mut k, 0.0..=session::PATTERN_STRENGTH_MAX,
+                            "faint pattern strength", 0.05, false, selected,
+                        );
+                        if out.changed {
+                            let kk = (k / 0.05).round() * 0.05;
+                            ann.banding_strength = Some(kk.clamp(0.0, session::PATTERN_STRENGTH_MAX));
+                            act.dirty = true;
+                        }
+                        if out.activate {
+                            activated = true;
+                            select_after = Some("banding_strength".to_string());
+                        }
+                    });
+                    if selected {
+                        selected_rect = Some(row.response.rect);
+                        ui.painter().rect_stroke(
+                            row.response.rect.expand(3.0),
+                            2.0,
+                            Stroke::new(1.0, ui.visuals().selection.stroke.color),
+                            StrokeKind::Outside,
+                        );
+                    }
+                    if activated {
+                        activated_rect = Some(row.response.rect);
+                        activated_name = Some("banding_strength".to_string());
                     }
                     if ui.small_button("↺ strength 100%").clicked() {
                         if ann.banding_strength.take().is_some() { act.dirty = true; }
@@ -3211,6 +3458,13 @@ impl NegadoctorApp {
             self.selected_patch = Some(name);
             self.scroll_to_param = None;
         }
+        if let Some(name) = activated_name {
+            self.status = format!(
+                "Selected {} - wheel over this row adjusts it; click elsewhere to disarm.",
+                name
+            );
+        }
+        self.param_row_rect = activated_rect.or(selected_rect);
         let changed = act.dirty || act.reset_frame || act.paste_look || act.copy_look || act.set_global || act.clear_global || act.brighten.is_some() || act.save_now;
         if act.reset_frame { self.tool = Tool::None; }
         self.apply_actions(&stem, ann, act, ctx);
@@ -3476,6 +3730,79 @@ impl NegadoctorApp {
                     pts.push(pos2(x, y));
                 }
                 clip_painter.add(egui::Shape::line(pts, Stroke::new(1.0, colors[ch])));
+            }
+
+            // Clipping meter below the histogram, styled like the Python UI's
+            // recording-level bars: H = blown highlights (red), S = crushed
+            // shadows (blue), filled to CLIP_METER_FULL_PCT with a budget tick.
+            const CLIP_METER_FULL_PCT: f64 = 2.0;
+            const CLIP_BUDGET_PCT: f64 = 0.3;
+            let mrect = Rect::from_min_size(
+                pos2(hrect.min.x, hrect.max.y + 4.0),
+                vec2(hrect.width(), 50.0),
+            );
+            clip_painter.rect_filled(mrect, 4.0, Color32::from_rgba_unmultiplied(0, 0, 0, 160));
+            let title_color = if self.show_clipping {
+                Color32::from_rgb(255, 136, 136)
+            } else {
+                Color32::from_gray(230)
+            };
+            clip_painter.text(
+                pos2(mrect.min.x + 6.0, mrect.min.y + 4.0),
+                Align2::LEFT_TOP,
+                if self.show_clipping { "Clipping  (L: ON)" } else { "Clipping  (L)" },
+                FontId::proportional(12.0),
+                title_color,
+            );
+            let pad = 4.0;
+            let row_h = 12.0;
+            let label_w = 16.0;
+            let pct_w = 48.0;
+            let bx0 = mrect.min.x + pad + label_w;
+            let bx1 = mrect.max.x - pad - pct_w;
+            let rows = [
+                ("H", Color32::from_rgb(255, 48, 48), self.clip_hi_pct, true),
+                ("S", Color32::from_rgb(64, 128, 255), self.clip_lo_pct, false),
+            ];
+            for (ri, (lab, color, val, is_hi)) in rows.iter().enumerate() {
+                let ry = mrect.min.y + 22.0 + ri as f32 * (row_h + 4.0);
+                let cy = ry + row_h * 0.5;
+                let mono = FontId::monospace(11.0);
+                clip_painter.text(
+                    pos2(mrect.min.x + pad, cy),
+                    Align2::LEFT_CENTER,
+                    *lab,
+                    mono.clone(),
+                    Color32::from_gray(204),
+                );
+                let bar = Rect::from_min_max(pos2(bx0, ry), pos2(bx1, ry + row_h));
+                clip_painter.rect_filled(bar, 0.0, Color32::BLACK);
+                let frac = (*val / CLIP_METER_FULL_PCT).clamp(0.0, 1.0) as f32;
+                if frac > 0.0 {
+                    let fill = Rect::from_min_size(bar.min, vec2(bar.width() * frac, bar.height()));
+                    clip_painter.rect_filled(fill, 0.0, *color);
+                }
+                clip_painter.rect_stroke(
+                    bar,
+                    0.0,
+                    Stroke::new(1.0, Color32::from_gray(85)),
+                    StrokeKind::Inside,
+                );
+                if *is_hi {
+                    let tx = bx0 + (bx1 - bx0) * (CLIP_BUDGET_PCT / CLIP_METER_FULL_PCT) as f32;
+                    clip_painter.line_segment(
+                        [pos2(tx, ry - 1.0), pos2(tx, ry + row_h + 1.0)],
+                        Stroke::new(1.0, Color32::from_rgb(255, 215, 0)),
+                    );
+                }
+                let over = *is_hi && *val > CLIP_BUDGET_PCT;
+                clip_painter.text(
+                    pos2(bx1 + 3.0, cy),
+                    Align2::LEFT_CENTER,
+                    format!("{:.2}%", val),
+                    mono,
+                    if over { Color32::from_rgb(255, 96, 96) } else { Color32::from_gray(204) },
+                );
             }
         }
         // pipette readout
@@ -4207,6 +4534,21 @@ impl eframe::App for NegadoctorApp {
         egui::CentralPanel::no_frame().show(ui, |ui| {
             self.ui_canvas(ui, &ctx);
         });
+        // A click anywhere outside the armed slider row disarms wheel editing
+        // on that parameter (clicking a label / number / rail arms it again).
+        if self.selected_patch.as_deref().map(is_slider_param).unwrap_or(false) {
+            if let Some(rect) = self.param_row_rect {
+                let clicked_outside = ctx.input(|i| {
+                    i.pointer.any_click()
+                        && i.pointer
+                            .interact_pos()
+                            .map_or(false, |p| !rect.contains(p))
+                });
+                if clicked_outside {
+                    self.selected_patch = None;
+                }
+            }
+        }
         self.ui_close_dialog(&ctx);
         self.ui_gt_dialog(&ctx);
         self.ui_gt_roll_dialog(&ctx);
@@ -4366,7 +4708,7 @@ fn render_job(
         }
         out
     } else if let Some(p) = &params {
-        params::render_srgb8(&preview, pw, ph, p)
+        params::render_srgb8_preview(&preview, pw, ph, p)
     } else {
         vec![0u8; pw * ph * 3]
     };

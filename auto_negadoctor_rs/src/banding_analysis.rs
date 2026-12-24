@@ -28,18 +28,21 @@ macro_rules! bmark {
 
 /// Progress units allocated to scanner-banding work per roll frame (the
 /// pipeline adds `progress_units(n_frames)` to its total for scanner rolls).
-pub const PROGRESS_UNITS_PER_FRAME: u64 = 1000;
+/// Units are millisecond-scale wall estimates calibrated to the current
+/// per-stage speeds (sum 2282 + the per-frame remainder filled by finish()).
+pub const PROGRESS_UNITS_PER_FRAME: u64 = 2300;
 pub fn progress_units(frames: usize) -> u64 {
     frames as u64 * PROGRESS_UNITS_PER_FRAME
 }
 
-const PROG_MAIN_READ: u64 = 350; // per scanner file read + strip extraction
-const PROG_MAIN_MEASURE: u64 = 50; // per profile frame (after measurement)
-const PROG_PAT_PREP: u64 = 300; // per frame prepared for the pattern fit
-const PROG_PAT_ALIGN: u64 = 20; // per frame
-const PROG_PAT_REG: u64 = 30; // per frame
+const PROG_MAIN_READ: u64 = 1700; // per scanner file read + strip extraction
+const PROG_MAIN_MEASURE: u64 = 40; // per profile frame (after measurement)
+const PROG_PAT_PREP: u64 = 200; // per frame prepared for the pattern fit
+const PROG_PAT_ALIGN: u64 = 2; // per frame
+const PROG_PAT_REG: u64 = 70; // per frame
 const PROG_PAT_OFF: u64 = 30; // per frame
-const PROG_PAT_FIT: u64 = 60; // per channel per frame
+const PROG_PAT_FIT: u64 = 60; // per channel per frame (3 channels = 180)
+pub const PROG_APPLY: u64 = 60; // per frame: apply_export to the loaded export
 
 /// Scanner-banding progress sink: forwards delta units to the pipeline's
 /// progress callback (thread-safe, called from rayon/prefetch workers too).
@@ -189,6 +192,77 @@ fn median_slice(vals: &[f64]) -> f64 {
     median_f64(&mut v)
 }
 
+#[inline]
+fn f64_sort_key(v: f64) -> u64 {
+    let b = v.to_bits();
+    let mask = ((b as i64) >> 63) as u64;
+    b ^ (mask | 0x8000_0000_0000_0000)
+}
+
+#[inline]
+fn sort_key_to_f64(k: u64) -> f64 {
+    let b = if k & 0x8000_0000_0000_0000 != 0 { k ^ 0x8000_0000_0000_0000 } else { !k };
+    f64::from_bits(b)
+}
+
+#[inline]
+fn f32_sort_key(v: f32) -> u32 {
+    let b = v.to_bits();
+    let mask = ((b as i32) >> 31) as u32;
+    b ^ (mask | 0x8000_0000)
+}
+
+#[inline]
+fn sort_key_to_f32(k: u32) -> f32 {
+    let b = if k & 0x8000_0000 != 0 { k ^ 0x8000_0000 } else { !k };
+    f32::from_bits(b)
+}
+
+/// Median of sort keys (ascending u64 order); the caller fills them from
+/// f64 values with `f64_sort_key`.
+fn median_keys(keys: &mut [u64]) -> f64 {
+    let n = keys.len();
+    if n == 0 {
+        return f64::NAN;
+    }
+    let mid = n / 2;
+    keys.select_nth_unstable(mid);
+    if n % 2 == 1 {
+        sort_key_to_f64(keys[mid])
+    } else {
+        let hi = sort_key_to_f64(keys[mid]);
+        let lo_k = *keys[..mid].iter().max().unwrap_or(&0);
+        let lo = sort_key_to_f64(lo_k);
+        0.5 * (lo + hi)
+    }
+}
+
+/// numpy.quantile(vals, q) linear interpolation from f32 sort keys.
+fn quantile_linear_keys(mut keys: Vec<u32>, q: f64) -> f64 {
+    let n = keys.len();
+    if n == 0 {
+        return f64::NAN;
+    }
+    let pos = (n as f64 - 1.0) * q;
+    let lo = pos.floor() as usize;
+    let hi = pos.ceil() as usize;
+    keys.select_nth_unstable(lo);
+    let vlo = sort_key_to_f32(keys[lo]) as f64;
+    if lo == hi {
+        return vlo;
+    }
+    let k = hi - lo - 1;
+    let vhi = if k == 0 {
+        sort_key_to_f32(*keys[lo + 1..].iter().min().unwrap()) as f64
+    } else {
+        let rest = &mut keys[lo + 1..];
+        rest.select_nth_unstable(k);
+        sort_key_to_f32(rest[k]) as f64
+    };
+    let t = pos - lo as f64;
+    vlo + (vhi - vlo) * t
+}
+
 fn median_f32(vals: &[f32]) -> f32 {
     if vals.is_empty() {
         return f32::NAN;
@@ -217,6 +291,7 @@ fn nanmedian(vals: &[f64]) -> f64 {
 }
 
 /// numpy.quantile(vals, q) linear interpolation; vals are finite.
+#[allow(dead_code)]
 fn quantile_linear(vals: &[f64], q: f64) -> f64 {
     let n = vals.len();
     if n == 0 {
@@ -237,27 +312,6 @@ fn quantile_linear(vals: &[f64], q: f64) -> f64 {
 
 /// quantile of an owned vector without a full sort (same linear
 /// interpolation as numpy.quantile)
-fn quantile_linear_owned(mut v: Vec<f64>, q: f64) -> f64 {
-    let n = v.len();
-    if n == 0 {
-        return f64::NAN;
-    }
-    let pos = (n as f64 - 1.0) * q;
-    let lo = pos.floor() as usize;
-    let hi = pos.ceil() as usize;
-    v.select_nth_unstable_by(lo, |a, b| a.total_cmp(b));
-    let vlo = v[lo];
-    if lo == hi {
-        return vlo;
-    }
-    let rest = &mut v[lo + 1..];
-    let k = hi - lo - 1;
-    rest.select_nth_unstable_by(k, |a, b| a.total_cmp(b));
-    let vhi = rest[k];
-    let t = pos - lo as f64;
-    vlo + (vhi - vlo) * t
-}
-
 fn reflect_index(i: isize, n: usize, reflect101: bool) -> usize {
     if n <= 1 {
         return 0;
@@ -288,7 +342,23 @@ fn blur1d_f64(src: &[f64], k: usize, reflect101: bool) -> Vec<f64> {
         sum += src[reflect_index(j as isize - anchor, n, reflect101)];
     }
     out[0] = sum / inv;
-    for i in 1..n {
+    let n_i = n as isize;
+    let i_lo = (anchor + 1).max(1) as usize;
+    let i_hi_raw = n as isize + anchor - k as isize + 1;
+    let i_hi = if i_hi_raw < 0 { 0 } else { (i_hi_raw as usize).min(n) };
+    for i in 1..i_lo.min(n) {
+        let out_i = reflect_index(i as isize - 1 - anchor, n, reflect101);
+        let in_i = reflect_index(i as isize + k as isize - 1 - anchor, n, reflect101);
+        sum += src[in_i] - src[out_i];
+        out[i] = sum / inv;
+    }
+    for i in i_lo..i_hi {
+        let oi = (i as isize - 1 - anchor) as usize;
+        sum += src[oi + k] - src[oi];
+        out[i] = sum / inv;
+    }
+    for i in i_hi.max(i_lo)..n {
+        let _ = n_i;
         let out_i = reflect_index(i as isize - 1 - anchor, n, reflect101);
         let in_i = reflect_index(i as isize + k as isize - 1 - anchor, n, reflect101);
         sum += src[in_i] - src[out_i];
@@ -320,18 +390,36 @@ fn blur2d_f32(src: &[f32], rows: usize, cols: usize, k: usize) -> Vec<f32> {
         out[c] = (sums[c] / inv) as f32;
     }
     let rows_i = rows as isize;
-    for r in 1..rows {
+    let r_lo = (anchor + 1).max(1) as usize;
+    let r_hi_raw = rows as isize + anchor - k as isize + 1;
+    let r_hi = if r_hi_raw < 0 { 0 } else { (r_hi_raw as usize).min(rows) };
+    let update_row = |sums: &mut [f64], ob: usize, ib: usize, dst: usize, out: &mut [f32]| {
+        let ob_slice = &tmp[ob..ob + cols];
+        let ib_slice = &tmp[ib..ib + cols];
+        let out_row = &mut out[dst..dst + cols];
+        for c in 0..cols {
+            sums[c] += ib_slice[c] as f64 - ob_slice[c] as f64;
+            out_row[c] = (sums[c] / inv) as f32;
+        }
+    };
+    for r in 1..r_lo.min(rows) {
         let oi = r as isize - 1 - anchor;
         let ii = r as isize + k as isize - 1 - anchor;
         let orow = if oi < 0 || oi >= rows_i { reflect_index(oi, rows, true) } else { oi as usize };
         let irow = if ii < 0 || ii >= rows_i { reflect_index(ii, rows, true) } else { ii as usize };
-        let ob = orow * cols;
-        let ib = irow * cols;
-        let dst = r * cols;
-        for c in 0..cols {
-            sums[c] += tmp[ib + c] as f64 - tmp[ob + c] as f64;
-            out[dst + c] = (sums[c] / inv) as f32;
-        }
+        update_row(&mut sums, orow * cols, irow * cols, r * cols, &mut out);
+    }
+    for r in r_lo..r_hi {
+        let oi = (r as isize - 1 - anchor) as usize;
+        let ib = (oi + k) * cols;
+        update_row(&mut sums, oi * cols, ib, r * cols, &mut out);
+    }
+    for r in r_hi.max(r_lo)..rows {
+        let oi = r as isize - 1 - anchor;
+        let ii = r as isize + k as isize - 1 - anchor;
+        let orow = if oi < 0 || oi >= rows_i { reflect_index(oi, rows, true) } else { oi as usize };
+        let irow = if ii < 0 || ii >= rows_i { reflect_index(ii, rows, true) } else { ii as usize };
+        update_row(&mut sums, orow * cols, irow * cols, r * cols, &mut out);
     }
     out
 }
@@ -345,22 +433,40 @@ fn blur_rows_f32(src: &[f32], rows: usize, cols: usize, k: usize) -> Vec<f32> {
     let anchor = (k / 2) as isize;
     let inv = k as f64;
     let mut out = vec![0.0f32; rows * cols];
+    let cols_i = cols as isize;
+    let c_lo = (anchor + 1).max(1) as usize;
+    let c_hi_raw = cols as isize + anchor - k as isize + 1;
+    let c_hi = if c_hi_raw < 0 { 0 } else { (c_hi_raw as usize).min(cols) };
     for r in 0..rows {
         let base = r * cols;
+        let src_row = &src[base..base + cols];
+        let out_row = &mut out[base..base + cols];
         let mut sum = 0.0f64;
         for j in 0..k {
             let idx = reflect_index(j as isize - anchor, cols, true);
-            sum += src[base + idx] as f64;
+            sum += src_row[idx] as f64;
         }
-        out[base] = (sum / inv) as f32;
-        let cols_i = cols as isize;
-        for c in 1..cols {
+        out_row[0] = (sum / inv) as f32;
+        for c in 1..c_lo.min(cols) {
             let oi = c as isize - 1 - anchor;
             let ii = c as isize + k as isize - 1 - anchor;
             let oi = if oi < 0 || oi >= cols_i { reflect_index(oi, cols, true) } else { oi as usize };
             let ii = if ii < 0 || ii >= cols_i { reflect_index(ii, cols, true) } else { ii as usize };
-            sum += src[base + ii] as f64 - src[base + oi] as f64;
-            out[base + c] = (sum / inv) as f32;
+            sum += src_row[ii] as f64 - src_row[oi] as f64;
+            out_row[c] = (sum / inv) as f32;
+        }
+        for c in c_lo..c_hi {
+            let oi = (c as isize - 1 - anchor) as usize;
+            sum += src_row[oi + k] as f64 - src_row[oi] as f64;
+            out_row[c] = (sum / inv) as f32;
+        }
+        for c in c_hi.max(c_lo)..cols {
+            let oi = c as isize - 1 - anchor;
+            let ii = c as isize + k as isize - 1 - anchor;
+            let oi = if oi < 0 || oi >= cols_i { reflect_index(oi, cols, true) } else { oi as usize };
+            let ii = if ii < 0 || ii >= cols_i { reflect_index(ii, cols, true) } else { ii as usize };
+            sum += src_row[ii] as f64 - src_row[oi] as f64;
+            out_row[c] = (sum / inv) as f32;
         }
     }
     out
@@ -455,6 +561,9 @@ impl RawImage {
 }
 
 fn raw_from_tiff(path: &Path) -> Result<RawImage, String> {
+    if let Some((w, h, data)) = crate::imageio::fast_read_u16_rgb_tiff_lzw(path) {
+        return Ok(RawImage { w, h, channels: 3, scale: 65535.0, data: RawData::U16(data) });
+    }
     use tiff::decoder::DecodingResult as DR;
     let file = std::fs::File::open(path).map_err(|e| format!("cannot read {}: {}", path.display(), e))?;
     let mut dec = tiff::decoder::Decoder::new(std::io::BufReader::new(file))
@@ -581,7 +690,10 @@ pub(crate) fn start_prefetch(
         stop: AtomicBool::new(false),
         progress,
     });
-    let nthreads = 4usize.min(order.len());
+    // SMB reads (the film-scanner originals live on a NAS here) scale much
+    // better with a few more concurrent reads than with 4; the earlier stages
+    // they overlap are mostly CPU work on the 4 cores.
+    let nthreads = 8usize.min(order.len());
     let mut workers = Vec::with_capacity(nthreads);
     for _ in 0..nthreads {
         let inner = inner.clone();
@@ -620,6 +732,10 @@ pub(crate) fn start_prefetch(
 }
 
 impl RawPrefetch {
+    fn has(&self, stem: &str) -> bool {
+        self.inner.map.lock().map(|m| m.contains_key(stem)).unwrap_or(false)
+    }
+
     fn get(&self, stem: &str, path: &Path) -> Result<Arc<RawImage>, String> {
         let mut map = self.inner.map.lock().unwrap();
         if !map.contains_key(stem) {
@@ -1766,6 +1882,96 @@ fn source_lum<T: Copy, F: Fn(T) -> f32>(
 /// prepare's per-channel log bin sums straight from the raw buffer (same
 /// arithmetic and accumulation order as logging the RGB frame first)
 #[allow(clippy::too_many_arguments)]
+static LN_U16_TABLE: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
+
+fn ln_u16_table() -> &'static [f32] {
+    LN_U16_TABLE.get_or_init(|| {
+        let mut t = vec![0.0f32; 65536];
+        let scale = 65535.0f32;
+        for x in 1..65536usize {
+            t[x] = (x as f32 / scale).ln();
+        }
+        t[0] = 1e-5f32.ln();
+        t
+    })
+}
+
+/// U16 fast path of `source_l_all`: log of each sample via a 64K lookup table
+/// plus the column gain's log (exact clamp path for small gains).
+#[allow(clippy::too_many_arguments)]
+fn source_l_all_u16(
+    src: &[u16],
+    raw: &RawImage,
+    axis_x: bool,
+    cols: usize,
+    scale: f32,
+    gf32: &[f32],
+    r_bins: usize,
+    b: usize,
+    keep: &[bool],
+    cnt: &[i32],
+    outs: &mut [Vec<f32>; 3],
+) {
+    let w = raw.w;
+    let table = ln_u16_table();
+    let ln_min = 1e-5f32.ln() as f64;
+    let mut sums: [Vec<f64>; 3] = [
+        vec![0.0f64; r_bins * cols],
+        vec![0.0f64; r_bins * cols],
+        vec![0.0f64; r_bins * cols],
+    ];
+    for row in 0..r_bins * b {
+        let rbin = row / b;
+        let base = row * cols;
+        for c in 0..cols {
+            if !keep[base + c] {
+                continue;
+            }
+            let pi = if axis_x { row * w + c } else { c * w + row };
+            let ki = rbin * cols + c;
+            let g = gf32[c];
+            if g >= 0.656 {
+                let ln_g = g.ln();
+                if raw.channels == 3 {
+                    let s = pi * 3;
+                    let l0 = if src[s] == 0 { ln_min } else { (table[src[s] as usize] + ln_g) as f64 };
+                    let l1 = if src[s + 1] == 0 { ln_min } else { (table[src[s + 1] as usize] + ln_g) as f64 };
+                    let l2 = if src[s + 2] == 0 { ln_min } else { (table[src[s + 2] as usize] + ln_g) as f64 };
+                    sums[0][ki] += l0;
+                    sums[1][ki] += l1;
+                    sums[2][ki] += l2;
+                } else {
+                    let x = src[pi] as usize;
+                    let lv = if x == 0 { ln_min } else { (table[x] + ln_g) as f64 };
+                    sums[0][ki] += lv;
+                    sums[1][ki] += lv;
+                    sums[2][ki] += lv;
+                }
+            } else if raw.channels == 3 {
+                let s = pi * 3;
+                for ch in 0..3 {
+                    let v = ((src[s + ch] as f32 / scale) * g).max(1e-5f32);
+                    sums[ch][ki] += v.ln() as f64;
+                }
+            } else {
+                let v = ((src[pi] as f32 / scale) * g).max(1e-5f32);
+                let lv = v.ln() as f64;
+                sums[0][ki] += lv;
+                sums[1][ki] += lv;
+                sums[2][ki] += lv;
+            }
+        }
+    }
+    for ch in 0..3 {
+        let out = &mut outs[ch];
+        for i in 0..r_bins * cols {
+            let den = cnt[i].max(1) as f64;
+            out[i] = (sums[ch][i] / den) as f32;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn source_l_all<T: Copy, F: Fn(T) -> f32>(
     src: &[T],
     conv: F,
@@ -1889,22 +2095,20 @@ fn prepare_frame(stem: &str, raw: &RawImage, band: &Band, unit: f64) -> Result<P
     for v in tex.iter_mut() {
         *v = v.max(0.0).sqrt();
     }
-    let mut valid_vals: Vec<f64> = Vec::new();
-    let mut valid = vec![false; h * n];
+    let mut valid_keys: Vec<u32> = Vec::with_capacity(h * n);
     for i in 0..h * n {
         if lum[i] > FLOOR {
-            valid[i] = true;
-            valid_vals.push(tex[i] as f64);
+            valid_keys.push(f32_sort_key(tex[i]));
         }
     }
-    if valid_vals.len() < 1000 {
+    if valid_keys.len() < 1000 {
         return Err("frame too dark".to_string());
     }
-    let q20 = quantile_linear_owned(valid_vals, 0.2);
+    let q20 = quantile_linear_keys(valid_keys, 0.2);
     let thr = TEX_REL * q20;
     let mut keep = vec![false; h * n];
     for i in 0..h * n {
-        keep[i] = valid[i] && (tex[i] as f64) <= thr;
+        keep[i] = lum[i] > FLOOR && (tex[i] as f64) <= thr;
     }
     let b = (py_round_i((h.min(n)) as f64 * BIN_FRAC)).max(2) as usize;
     let r_bins = h / b;
@@ -1941,9 +2145,15 @@ fn prepare_frame(stem: &str, raw: &RawImage, band: &Band, unit: f64) -> Result<P
     ];
     match &raw.data {
         RawData::U8(v) => source_l_all(v, |x| x as f32, raw, axis_x, n, scale, &gf32, r_bins, b, &keep, &cnt, &mut l),
-        RawData::U16(v) => source_l_all(v, |x| x as f32, raw, axis_x, n, scale, &gf32, r_bins, b, &keep, &cnt, &mut l),
+        RawData::U16(v) => {
+            if scale == 65535.0 {
+                source_l_all_u16(v, raw, axis_x, n, scale, &gf32, r_bins, b, &keep, &cnt, &mut l)
+            } else {
+                source_l_all(v, |x| x as f32, raw, axis_x, n, scale, &gf32, r_bins, b, &keep, &cnt, &mut l)
+            }
+        }
         RawData::F32(v) => source_l_all(v, |x| x, raw, axis_x, n, scale, &gf32, r_bins, b, &keep, &cnt, &mut l),
-    }
+    };
     let pos = band.pos;
     let dir = if pos / (n as f64) < 0.5 { -1.0 } else { 1.0 };
     let mut s = vec![0.0f64; n];
@@ -2058,13 +2268,18 @@ fn chunk_fit(f: &PFrame, y: &[f64], use_mask: &[bool]) -> (Vec<f64>, Vec<f64>) {
     let mut c1 = vec![0.0f64; nr];
     let mut c2 = vec![0.0f64; nr];
     for r in 0..nr {
+        let start = f.starts[r];
+        let end = f.starts[r + 1];
+        let len = end - start;
+        // every run is a contiguous segment of the flattened (r_bins, n) grid
+        let base = f.flat[start] as usize;
+        let ys = &y[base..base + len];
+        let us = &f.u[start..end];
         let mut sy = 0.0f64;
         let mut suy = 0.0f64;
         let mut su2y = 0.0f64;
         let mut syy = 0.0f64;
-        for idx in f.starts[r]..f.starts[r + 1] {
-            let yv = y[f.flat[idx]];
-            let u = f.u[idx];
+        for (&yv, &u) in ys.iter().zip(us.iter()) {
             sy += yv;
             suy += yv * u;
             su2y += yv * u * u;
@@ -2086,10 +2301,15 @@ fn chunk_fit(f: &PFrame, y: &[f64], use_mask: &[bool]) -> (Vec<f64>, Vec<f64>) {
         if !use_mask.get(r).copied().unwrap_or(false) {
             continue;
         }
-        for idx in f.starts[r]..f.starts[r + 1] {
-            let cell = f.flat[idx];
-            let u = f.u[idx];
-            fit[cell] = c0[r] + c1[r] * u + c2[r] * u * u;
+        let start = f.starts[r];
+        let end = f.starts[r + 1];
+        let len = end - start;
+        let base = f.flat[start] as usize;
+        let us = &f.u[start..end];
+        let fit_slice = &mut fit[base..base + len];
+        let (a0, a1, a2) = (c0[r], c1[r], c2[r]);
+        for (fv, &u) in fit_slice.iter_mut().zip(us.iter()) {
+            *fv = a0 + a1 * u + a2 * u * u;
         }
     }
     (fit, rms)
@@ -2103,18 +2323,31 @@ struct ColMedian {
 fn colmedian(e: &[f64], rows: usize, cols: usize) -> ColMedian {
     let mut m = vec![f64::NAN; cols];
     let mut cnt = vec![0usize; cols];
-    let mut vals: Vec<f64> = Vec::with_capacity(rows);
-    for c in 0..cols {
-        vals.clear();
-        for r in 0..rows {
-            let v = e[r * cols + c];
-            if v.is_finite() {
-                vals.push(v);
+    // transpose the sort keys into column-major layout with 16x16 tiles so
+    // each column's median selects from a contiguous slice
+    const T: usize = 16;
+    let mut keys_col = vec![0u64; rows * cols];
+    for r0 in (0..rows).step_by(T) {
+        let r1 = (r0 + T).min(rows);
+        for c0 in (0..cols).step_by(T) {
+            let c1 = (c0 + T).min(cols);
+            for r in r0..r1 {
+                let base = r * cols;
+                for c in c0..c1 {
+                    let v = e[base + c];
+                    if v.is_finite() {
+                        let n = cnt[c];
+                        keys_col[c * rows + n] = f64_sort_key(v);
+                        cnt[c] = n + 1;
+                    }
+                }
             }
         }
-        cnt[c] = vals.len();
-        if !vals.is_empty() {
-            m[c] = median_f64(&mut vals);
+    }
+    for c in 0..cols {
+        let n = cnt[c];
+        if n > 0 {
+            m[c] = median_keys(&mut keys_col[c * rows..c * rows + n]);
         }
     }
     ColMedian { m, cnt }
@@ -2607,18 +2840,18 @@ fn roll_template(
         // F: nanmedian over frames + support
         let mut g = vec![0.0f64; grid.size];
         let mut sup = vec![false; grid.size];
-        let mut colbuf: Vec<f64> = Vec::with_capacity(nf);
+        let mut colbuf: Vec<u64> = Vec::with_capacity(nf);
         for j in 0..grid.size {
             colbuf.clear();
             let mut cnt = 0usize;
             for i in 0..nf {
                 let v = profs_rows[i][j];
                 if v.is_finite() {
-                    colbuf.push(v as f64);
+                    colbuf.push(f64_sort_key(v as f64));
                     cnt += 1;
                 }
             }
-            let med = if colbuf.is_empty() { f64::NAN } else { median_f64(&mut colbuf) };
+            let med = if colbuf.is_empty() { f64::NAN } else { median_keys(&mut colbuf) };
             if med.is_finite() && cnt >= MIN_FRAMES {
                 sup[j] = true;
                 g[j] = med;
@@ -2691,19 +2924,35 @@ fn roll_template(
 
 /// colmedian of (f.L[ch] - fit) with cnt<MIN_BINS -> nan, as f32 profile row.
 fn colmedian_minus_l(f: &PFrame, ch: usize, fit: &[f64]) -> Vec<f32> {
-    let mut m = vec![f64::NAN; f.n];
-    let mut vals: Vec<f64> = Vec::with_capacity(f.r_bins);
-    for c in 0..f.n {
-        vals.clear();
-        for r in 0..f.r_bins {
-            let idx = r * f.n + c;
-            let fv = fit[idx];
-            if fv.is_finite() {
-                vals.push(f.l[ch][idx] as f64 - fv);
+    let rows = f.r_bins;
+    let cols = f.n;
+    let l = &f.l[ch];
+    let mut m = vec![f64::NAN; cols];
+    let mut cnt = vec![0usize; cols];
+    const T: usize = 16;
+    let mut keys_col = vec![0u64; rows * cols];
+    for r0 in (0..rows).step_by(T) {
+        let r1 = (r0 + T).min(rows);
+        for c0 in (0..cols).step_by(T) {
+            let c1 = (c0 + T).min(cols);
+            for r in r0..r1 {
+                let base = r * cols;
+                for c in c0..c1 {
+                    let idx = base + c;
+                    let fv = fit[idx];
+                    if fv.is_finite() {
+                        let n = cnt[c];
+                        keys_col[c * rows + n] = f64_sort_key(l[idx] as f64 - fv);
+                        cnt[c] = n + 1;
+                    }
+                }
             }
         }
-        if vals.len() >= MIN_BINS {
-            m[c] = median_f64(&mut vals);
+    }
+    for c in 0..cols {
+        let n = cnt[c];
+        if n >= MIN_BINS {
+            m[c] = median_keys(&mut keys_col[c * rows..c * rows + n]);
         }
     }
     m.iter().map(|&v| v as f32).collect()
@@ -2727,18 +2976,18 @@ fn near_template(
     pick.sort_by_key(|&idx| (idx.abs_diff(me), idx));
     pick.truncate(NEAR + 1);
     let mut t = vec![f64::NAN; grid_size];
-    let mut buf: Vec<f64> = Vec::with_capacity(pick.len());
+    let mut buf: Vec<u64> = Vec::with_capacity(pick.len());
     let min_need = MIN_FRAMES.min(pick.len());
     for j in 0..grid_size {
         buf.clear();
         for &idx in &pick {
             let v = profs[&order[idx]][j];
             if v.is_finite() {
-                buf.push(v as f64);
+                buf.push(f64_sort_key(v as f64));
             }
         }
         if buf.len() >= min_need {
-            t[j] = median_f64(&mut buf);
+            t[j] = median_keys(&mut buf);
         }
     }
     t
@@ -3721,16 +3970,32 @@ pub fn scanner_banding(
     }
     let mut sources: HashMap<String, String> = HashMap::new();
     let mut missing: HashMap<String, String> = HashMap::new();
-    for (stem, _p) in profiles {
-        match stem_to_src.get(stem) {
-            Some(p) if Path::new(p).is_file() => {
-                sources.insert(stem.clone(), p.clone());
+    if let Some(pf) = prefetch {
+        for (stem, _p) in profiles {
+            match stem_to_src.get(stem) {
+                Some(p) if pf.has(stem) => {
+                    sources.insert(stem.clone(), p.clone());
+                }
+                Some(p) => {
+                    missing.insert(stem.clone(), format!("scanner file not found: {}", p));
+                }
+                None => {
+                    missing.insert(stem.clone(), "no scanner file (source_paths.txt)".to_string());
+                }
             }
-            Some(p) => {
-                missing.insert(stem.clone(), format!("scanner file not found: {}", p));
-            }
-            None => {
-                missing.insert(stem.clone(), "no scanner file (source_paths.txt)".to_string());
+        }
+    } else {
+        for (stem, _p) in profiles {
+            match stem_to_src.get(stem) {
+                Some(p) if Path::new(p).is_file() => {
+                    sources.insert(stem.clone(), p.clone());
+                }
+                Some(p) => {
+                    missing.insert(stem.clone(), format!("scanner file not found: {}", p));
+                }
+                None => {
+                    missing.insert(stem.clone(), "no scanner file (source_paths.txt)".to_string());
+                }
             }
         }
     }

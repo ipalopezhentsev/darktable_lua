@@ -988,14 +988,15 @@ pub struct AnalyzeOptions {
     pub progress: Option<ProgressCb>,
 }
 
-// Per-frame wall-cost weights (100x Python's `_PROG_W_*`), so the bar advances
-// ~uniformly in time across the differently-priced stages.
-const PROG_W_VIG: u64 = 90;
-const PROG_W_A: u64 = 100;
-const PROG_W_CROP: u64 = 240;
+// Per-frame/global wall-cost weights in millisecond-scale units, calibrated
+// to the current Rust pipeline speeds (camera scans vs film-scanner rolls),
+// so the progress bar advances ~uniformly in time.
 const PROG_W_B1: u64 = 2;
-const PROG_W_B2: u64 = 6;
-const PROG_W_ORIENT: u64 = 25;
+const PROG_W_FILM_BASE: u64 = 160;
+const PROG_W_MODEL_LOAD: u64 = 110;
+const PROG_W_SUMMARIES: u64 = 180;
+const PROG_W_FILM_TYPE_CAMERA: u64 = 1000;
+const PROG_W_FILM_TYPE_SCANNER: u64 = 2100;
 
 struct Progress {
     cb: Option<ProgressCb>,
@@ -1104,12 +1105,18 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
         }
     }
     let n_frames = image_paths.len() as u64;
-    let w_b2 = PROG_W_B2 + if !t.orientation_nn_model.is_empty() { PROG_W_ORIENT } else { 0 };
+    let (w_vig, w_a, w_crop, w_b2, w_orient, w_film_type) = if camera {
+        (60u64, 38u64, 199u64, 9u64, 93u64, PROG_W_FILM_TYPE_CAMERA)
+    } else {
+        (80u64, 90u64, 234u64, 12u64, 106u64, PROG_W_FILM_TYPE_SCANNER)
+    };
+    let w_b2 = w_b2 + if !t.orientation_nn_model.is_empty() { w_orient } else { 0 };
     // film-scanner rolls also run the (network-bound) scanner-banding stage;
     // give it a real share of the progress budget and tick through its work
     let band_units = if !camera { banding_analysis::progress_units(image_paths.len()) } else { 0 };
+    let global_units = w_film_type + PROG_W_FILM_BASE + PROG_W_MODEL_LOAD + PROG_W_SUMMARIES;
     let total_units =
-        (PROG_W_VIG + PROG_W_A + PROG_W_CROP + PROG_W_B1 + w_b2) * n_frames + band_units;
+        (w_vig + w_a + w_crop + PROG_W_B1 + w_b2) * n_frames + global_units + band_units;
     let prog = Arc::new(Progress::new(opts.progress.clone(), total_units));
     let band_prog: Option<Arc<banding_analysis::BandProgress>> = if !camera {
         let p2 = prog.clone();
@@ -1122,10 +1129,16 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
     // earlier stages (vignette, exports) run; they are only needed later
     let mut prefetch: Option<banding_analysis::RawPrefetch> = None;
     if let Some(bp) = band_prog.as_ref() {
+        // existence checks on a network share are slow (metadata round trip):
+        // run them in parallel and once
+        let checks: Vec<(String, String, bool)> = stem_to_src
+            .par_iter()
+            .map(|(s, p)| (s.clone(), p.clone(), Path::new(p).is_file()))
+            .collect();
         let mut existing = std::collections::HashMap::new();
-        for (s, p) in &stem_to_src {
-            if Path::new(p).is_file() {
-                existing.insert(s.clone(), p.clone());
+        for (s, p, ok) in checks {
+            if ok {
+                existing.insert(s, p);
             }
         }
         prefetch = banding_analysis::start_prefetch(&existing, Some(bp.clone()));
@@ -1133,7 +1146,7 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
 
     // ---- Stage 0: roll-wide vignette ----
     let t_stage = Instant::now();
-    let on_vig = || prog.tick(PROG_W_VIG);
+    let on_vig = || prog.tick(w_vig);
     let (vig, vig_info, _default_vig, preloaded) =
         estimate_vignette(image_paths, &exif_map, t, Some(&on_vig));
     mark!("vignette", t_stage);
@@ -1227,7 +1240,7 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
                 }
             }
             fr.time_a = ta.elapsed().as_secs_f64();
-            prog.tick(PROG_W_A);
+            prog.tick(w_a);
             fr
         })
         .collect();
@@ -1262,23 +1275,23 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
         let bp = band_prog.as_ref().unwrap();
         let band_res = banding_analysis::scanner_banding(&profiles, &stem_to_src, &scan_dirs, prefetch.as_ref(), Some(bp.as_ref()));
         drop(prefetch.take());
-        bp.finish();
         if let Some(res) = band_res {
             for fr in frames.iter_mut() {
-                if fr.error.is_some() {
-                    continue;
-                }
-                if let Some(bands) = res.per_stem.get(&fr.stem) {
-                    if !bands.is_empty() {
-                        if let Some(lf) = fr.loaded.as_mut() {
-                            banding::apply_export(&mut lf.lin, lf.width, lf.height, bands, None);
+                if fr.error.is_none() {
+                    if let Some(bands) = res.per_stem.get(&fr.stem) {
+                        if !bands.is_empty() {
+                            if let Some(lf) = fr.loaded.as_mut() {
+                                banding::apply_export(&mut lf.lin, lf.width, lf.height, bands, None);
+                            }
+                            fr.banding = bands.clone();
                         }
-                        fr.banding = bands.clone();
                     }
                 }
+                bp.tick(banding_analysis::PROG_APPLY);
             }
             band_roll = Some(res.summary);
         }
+        bp.finish();
     }
     drop(prefetch);
     mark!("scanner_banding", t_stage);
@@ -1328,6 +1341,7 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
     }
 
     mark!("film_type", t_stage);
+    prog.tick(w_film_type);
     let t_stage = Instant::now();
     let mut base_nn: Option<Value> = None;
     let mut winner_stem: Option<String> = None;
@@ -1392,6 +1406,7 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
     drop(fps);
     drop(cells);
     mark!("film_base_nn", t_stage);
+    prog.tick(PROG_W_FILM_BASE);
 
     // User base override (saved global_base in annotations)
     let override_val = opts
@@ -1503,6 +1518,7 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
         }
     }
     mark!("model_load", t_stage);
+    prog.tick(PROG_W_MODEL_LOAD);
     if let Some(msg) = fail {
         for fr in &mut frames {
             if fr.error.is_none() {
@@ -1547,7 +1563,7 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
             }
             fr.time_crop = tc.elapsed().as_secs_f64();
         }
-        prog.tick(PROG_W_CROP);
+        prog.tick(w_crop);
     });
     let tc_decide = Instant::now();
     {
@@ -1681,6 +1697,7 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
     let summaries: Vec<Vec<f64>> = summary_opts.into_iter().flatten().collect();
     let roll_ctx = nn_direct::roll_context(&summaries);
     mark!("summaries", t_stage);
+    prog.tick(PROG_W_SUMMARIES);
 
     // ---- Stage B2: direct inversion + orientation ----
     let t_stage = Instant::now();

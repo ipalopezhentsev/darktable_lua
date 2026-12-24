@@ -3,8 +3,14 @@
 //! The repo's backbone ONNX file contains only a small, fixed op set:
 //! `Conv`, `HardSwish`, `Relu`, `Add`, `GlobalAveragePool`, `HardSigmoid`,
 //! `Mul`; float32 initializers carry raw little-endian data.  This module
-//! parses the protobuf wire format by hand (no external crate) and runs the
-//! graph in NCHW layout.
+//! parses the protobuf wire format by hand (no external crate).
+//!
+//! Activations are kept in HWC layout internally (channels contiguous): the
+//! 1x1 convolutions that dominate MobileNet become cache-friendly GEMMs and
+//! the depthwise 3x3/5x5 convolutions become channel-vectorized loops.  The
+//! public `Tensor` interface stays in CHW (its `shape` is `[C,H,W]`).
+
+#![allow(unsafe_op_in_unsafe_fn)]
 
 use anyhow::{anyhow, bail, Result};
 use std::collections::HashMap;
@@ -62,9 +68,45 @@ impl OnnxNode {
     }
 }
 
+/// Preprocessed convolution: weights packed for the HWC kernels.
+#[allow(dead_code)]
+struct ConvPlan {
+    ic: usize,
+    oc: usize,
+    /// input channels per group / output channels per group
+    icg: usize,
+    ocg: usize,
+    group: usize,
+    kh: usize,
+    kw: usize,
+    sh: usize,
+    sw: usize,
+    dh: usize,
+    dw: usize,
+    pt: isize,
+    pl: isize,
+    pb: isize,
+    pr: isize,
+    kind: ConvKind,
+}
+
+enum ConvKind {
+    /// 1x1, stride 1, no padding, one group.  `w_t` is `[ic][oc_padded]`.
+    Pointwise { w_t: Vec<f32>, oc_pad: usize, bias: Vec<f32> },
+    /// Depthwise (groups == channels == output channels).  `w_dw` is
+    /// `[kh*kw][c_padded]`.
+    Depthwise { w_dw: Vec<f32>, c_pad: usize, bias: Vec<f32> },
+    /// General convolution (one group, e.g. the 3x3 stride-2 stem).  `w` is
+    /// `[ic][kh*kw][oc_padded]`.
+    General { w: Vec<f32>, oc_pad: usize, bias: Vec<f32> },
+}
+
 pub struct OnnxNet {
     nodes: Vec<OnnxNode>,
+    #[allow(dead_code)]
     initializers: HashMap<String, Tensor>,
+    convs: Vec<Option<ConvPlan>>,
+    refcount: HashMap<String, usize>,
 }
 
 fn read_varint(data: &[u8], pos: &mut usize) -> Result<u64> {
@@ -268,60 +310,265 @@ fn parse_node(data: &[u8]) -> Result<OnnxNode> {
     Ok(OnnxNode { op, inputs, outputs, attrs })
 }
 
-fn broadcast_bin(a: &Tensor, b: &Tensor, add: bool) -> Result<Tensor> {
-    let nd = a.shape.len().max(b.shape.len());
-    let mut out_shape = vec![0usize; nd];
-    for k in 0..nd {
-        let da = if k < nd - a.shape.len() { 1 } else { a.shape[k - (nd - a.shape.len())] };
-        let db = if k < nd - b.shape.len() { 1 } else { b.shape[k - (nd - b.shape.len())] };
-        if da != db && da != 1 && db != 1 {
-            bail!("broadcast: shapes {:?} vs {:?}", a.shape, b.shape);
-        }
-        out_shape[k] = da.max(db);
+fn pad8(n: usize) -> usize {
+    (n + 7) & !7
+}
+
+fn build_conv_plan(node: &OnnxNode, inits: &HashMap<String, Tensor>) -> Result<ConvPlan> {
+    let w = node
+        .inputs
+        .get(1)
+        .and_then(|name| inits.get(name))
+        .ok_or_else(|| anyhow!("Conv: weight not found"))?;
+    if w.shape.len() != 4 {
+        bail!("Conv: weight shape {:?}", w.shape);
     }
-    let total: usize = out_shape.iter().product();
-    let mut out = Vec::with_capacity(total);
-    let stride_of = |shape: &[usize]| -> Vec<usize> {
-        let mut st = vec![1usize; nd];
-        let off = nd - shape.len();
-        let mut acc = 1usize;
-        for k in (0..shape.len()).rev() {
-            st[off + k] = acc;
-            acc *= shape[k];
-        }
-        for k in 0..off {
-            st[k] = 0;
-        }
-        st
+    let (oc, icg, kh, kw) = (w.shape[0], w.shape[1], w.shape[2], w.shape[3]);
+    let group = node.attr_i("group", 1).max(1) as usize;
+    let ocg = oc / group;
+    let ic = icg * group;
+    if ocg * group != oc {
+        bail!("Conv: weight shape {:?} incompatible with group {group}", w.shape);
+    }
+    let mut strides = node.attr_ints("strides", &[1, 1]);
+    let mut dilations = node.attr_ints("dilations", &[1, 1]);
+    let mut pads = node.attr_ints("pads", &[0, 0, 0, 0]);
+    while strides.len() < 2 {
+        strides.push(1);
+    }
+    while dilations.len() < 2 {
+        dilations.push(1);
+    }
+    while pads.len() < 4 {
+        pads.push(0);
+    }
+    let (sh, sw) = (strides[0] as usize, strides[1] as usize);
+    let (dh, dw) = (dilations[0] as usize, dilations[1] as usize);
+    let (pt, pl, pb, pr) = (
+        pads[0] as isize,
+        pads[1] as isize,
+        pads[2] as isize,
+        pads[3] as isize,
+    );
+    let bias_raw: Option<&[f32]> = match node.inputs.get(2) {
+        Some(name) if !name.is_empty() => inits.get(name).map(|t| t.data.as_slice()),
+        _ => None,
     };
-    let sa = stride_of(&a.shape);
-    let sb = stride_of(&b.shape);
-    let mut coord = vec![0usize; nd];
-    for _ in 0..total {
-        let mut ia = 0usize;
-        let mut ib = 0usize;
-        for k in 0..nd {
-            let da = if k < nd - a.shape.len() { 1 } else { a.shape[k - (nd - a.shape.len())] };
-            let db = if k < nd - b.shape.len() { 1 } else { b.shape[k - (nd - b.shape.len())] };
-            if da != 1 {
-                ia += coord[k] * sa[k];
-            }
-            if db != 1 {
-                ib += coord[k] * sb[k];
+    let is_pointwise = kh == 1
+        && kw == 1
+        && sh == 1
+        && sw == 1
+        && dh == 1
+        && dw == 1
+        && pt == 0
+        && pl == 0
+        && pb == 0
+        && pr == 0
+        && group == 1;
+    let is_depthwise = icg == 1 && oc == group;
+    let kind = if is_pointwise {
+        let oc_pad = pad8(oc);
+        let mut w_t = vec![0.0f32; ic * oc_pad];
+        for o in 0..oc {
+            for i in 0..ic {
+                w_t[i * oc_pad + o] = w.data[o * ic + i];
             }
         }
-        let va = a.data[ia];
-        let vb = b.data[ib];
-        out.push(if add { va + vb } else { va * vb });
-        for k in (0..nd).rev() {
-            coord[k] += 1;
-            if coord[k] < out_shape[k] {
-                break;
+        let mut bias = vec![0.0f32; oc_pad];
+        if let Some(b) = bias_raw {
+            bias[..b.len().min(oc)].copy_from_slice(&b[..b.len().min(oc)]);
+        }
+        ConvKind::Pointwise { w_t, oc_pad, bias }
+    } else if is_depthwise {
+        let c = ic;
+        let c_pad = pad8(c);
+        let mut w_dw = vec![0.0f32; kh * kw * c_pad];
+        for ch in 0..c {
+            for ky in 0..kh {
+                for kx in 0..kw {
+                    w_dw[(ky * kw + kx) * c_pad + ch] = w.data[ch * kh * kw + ky * kw + kx];
+                }
             }
-            coord[k] = 0;
+        }
+        let mut bias = vec![0.0f32; c_pad];
+        if let Some(b) = bias_raw {
+            bias[..b.len().min(c)].copy_from_slice(&b[..b.len().min(c)]);
+        }
+        ConvKind::Depthwise { w_dw, c_pad, bias }
+    } else {
+        if group != 1 {
+            bail!("Conv: grouped non-depthwise conv unsupported (ic {ic}, oc {oc}, group {group})");
+        }
+        let oc_pad = pad8(oc);
+        let mut w_packed = vec![0.0f32; ic * kh * kw * oc_pad];
+        for i in 0..ic {
+            for ky in 0..kh {
+                for kx in 0..kw {
+                    let base = ((i * kh + ky) * kw + kx) * oc_pad;
+                    for o in 0..oc {
+                        w_packed[base + o] = w.data[o * ic * kh * kw + (i * kh + ky) * kw + kx];
+                    }
+                }
+            }
+        }
+        let mut bias = vec![0.0f32; oc_pad];
+        if let Some(b) = bias_raw {
+            bias[..b.len().min(oc)].copy_from_slice(&b[..b.len().min(oc)]);
+        }
+        ConvKind::General { w: w_packed, oc_pad, bias }
+    };
+    Ok(ConvPlan {
+        ic,
+        oc,
+        icg,
+        ocg,
+        group,
+        kh,
+        kw,
+        sh,
+        sw,
+        dh,
+        dw,
+        pt,
+        pl,
+        pb,
+        pr,
+        kind,
+    })
+}
+
+fn chw_to_hwc(data: &[f32], c: usize, h: usize, w: usize) -> Vec<f32> {
+    let hw = h * w;
+    let mut out = vec![0.0f32; c * hw];
+    for ch in 0..c {
+        let src = &data[ch * hw..(ch + 1) * hw];
+        for p in 0..hw {
+            out[p * c + ch] = src[p];
         }
     }
-    Ok(Tensor::new(out_shape, out))
+    out
+}
+
+fn hwc_to_chw(data: &[f32], c: usize, h: usize, w: usize) -> Vec<f32> {
+    let hw = h * w;
+    let mut out = vec![0.0f32; c * hw];
+    for ch in 0..c {
+        let dst = &mut out[ch * hw..(ch + 1) * hw];
+        for p in 0..hw {
+            dst[p] = data[p * c + ch];
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Conv kernels (HWC)
+// ---------------------------------------------------------------------------
+
+#[inline]
+fn pointwise_conv(plan: &ConvPlan, input: &[f32], p: usize, out: &mut [f32], w_t: &[f32], oc_pad: usize, bias: &[f32]) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
+            unsafe { pointwise_conv_avx2(plan.ic, plan.oc, w_t, bias, input, p, out, oc_pad) };
+            return;
+        }
+    }
+    pointwise_conv_scalar(plan.ic, plan.oc, w_t, bias, input, p, out, oc_pad);
+}
+
+fn pointwise_conv_scalar(ic: usize, oc: usize, w_t: &[f32], bias: &[f32], input: &[f32], p: usize, out: &mut [f32], oc_pad: usize) {
+    for px in 0..p {
+        let in_row = &input[px * ic..(px + 1) * ic];
+        let out_row = &mut out[px * oc..(px + 1) * oc];
+        for o in 0..oc {
+            let mut acc = 0.0f32;
+            for i in 0..ic {
+                acc += in_row[i] * w_t[i * oc_pad + o];
+            }
+            out_row[o] = acc + bias[o];
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn pointwise_conv_avx2(
+    ic: usize,
+    oc: usize,
+    w_t: &[f32],
+    bias: &[f32],
+    input: &[f32],
+    p: usize,
+    out: &mut [f32],
+    oc_pad: usize,
+) {
+    use std::arch::x86_64::*;
+    let oc8 = oc & !7;
+    let w_ptr = w_t.as_ptr();
+    let in_ptr = input.as_ptr();
+    let out_ptr = out.as_mut_ptr();
+    let zero = _mm256_setzero_ps();
+    for o in (0..oc8).step_by(8) {
+        let bv = _mm256_loadu_ps(bias.as_ptr().add(o));
+        let mut p0 = 0usize;
+        // 6 output pixels per block: 6 accumulator registers + weight + temp
+        // fits the 16 ymm registers with room to spare.
+        while p0 + 6 <= p {
+            let mut a0 = zero;
+            let mut a1 = zero;
+            let mut a2 = zero;
+            let mut a3 = zero;
+            let mut a4 = zero;
+            let mut a5 = zero;
+            for i in 0..ic {
+                let wv = _mm256_loadu_ps(w_ptr.add(i * oc_pad + o));
+                let base = p0 * ic + i;
+                let x0 = _mm256_set1_ps(*in_ptr.add(base));
+                let x1 = _mm256_set1_ps(*in_ptr.add(base + ic));
+                let x2 = _mm256_set1_ps(*in_ptr.add(base + 2 * ic));
+                let x3 = _mm256_set1_ps(*in_ptr.add(base + 3 * ic));
+                let x4 = _mm256_set1_ps(*in_ptr.add(base + 4 * ic));
+                let x5 = _mm256_set1_ps(*in_ptr.add(base + 5 * ic));
+                a0 = _mm256_fmadd_ps(x0, wv, a0);
+                a1 = _mm256_fmadd_ps(x1, wv, a1);
+                a2 = _mm256_fmadd_ps(x2, wv, a2);
+                a3 = _mm256_fmadd_ps(x3, wv, a3);
+                a4 = _mm256_fmadd_ps(x4, wv, a4);
+                a5 = _mm256_fmadd_ps(x5, wv, a5);
+            }
+            _mm256_storeu_ps(out_ptr.add(p0 * oc + o), _mm256_add_ps(a0, bv));
+            _mm256_storeu_ps(out_ptr.add((p0 + 1) * oc + o), _mm256_add_ps(a1, bv));
+            _mm256_storeu_ps(out_ptr.add((p0 + 2) * oc + o), _mm256_add_ps(a2, bv));
+            _mm256_storeu_ps(out_ptr.add((p0 + 3) * oc + o), _mm256_add_ps(a3, bv));
+            _mm256_storeu_ps(out_ptr.add((p0 + 4) * oc + o), _mm256_add_ps(a4, bv));
+            _mm256_storeu_ps(out_ptr.add((p0 + 5) * oc + o), _mm256_add_ps(a5, bv));
+            p0 += 6;
+        }
+        while p0 < p {
+            let mut a0 = zero;
+            let base = p0 * ic;
+            for i in 0..ic {
+                let wv = _mm256_loadu_ps(w_ptr.add(i * oc_pad + o));
+                a0 = _mm256_fmadd_ps(_mm256_set1_ps(*in_ptr.add(base + i)), wv, a0);
+            }
+            _mm256_storeu_ps(out_ptr.add(p0 * oc + o), _mm256_add_ps(a0, bv));
+            p0 += 1;
+        }
+    }
+    if oc8 < oc {
+        for px in 0..p {
+            let in_row = std::slice::from_raw_parts(in_ptr.add(px * ic), ic);
+            let out_row = std::slice::from_raw_parts_mut(out_ptr.add(px * oc + oc8), oc - oc8);
+            for (k, o) in (oc8..oc).enumerate() {
+                let mut acc = 0.0f32;
+                for i in 0..ic {
+                    acc += in_row[i] * w_t[i * oc_pad + o];
+                }
+                out_row[k] = acc + bias[o];
+            }
+        }
+    }
 }
 
 impl OnnxNet {
@@ -349,223 +596,51 @@ impl OnnxNet {
         if nodes.is_empty() {
             bail!("ONNX graph has no nodes");
         }
-        Ok(OnnxNet { nodes, initializers })
+        let mut convs = Vec::with_capacity(nodes.len());
+        for node in &nodes {
+            if node.op == "Conv" {
+                convs.push(Some(build_conv_plan(node, &initializers)?));
+            } else {
+                convs.push(None);
+            }
+        }
+        let mut refcount: HashMap<String, usize> = HashMap::new();
+        for node in &nodes {
+            for inp in &node.inputs {
+                *refcount.entry(inp.clone()).or_insert(0) += 1;
+            }
+        }
+        Ok(OnnxNet { nodes, initializers, convs, refcount })
     }
 
-    fn conv(&self, node: &OnnxNode, input: &Tensor) -> Result<Tensor> {
-        let w = node
-            .inputs
-            .get(1)
-            .and_then(|name| self.initializers.get(name))
-            .ok_or_else(|| anyhow!("Conv {}: weight not found", node.op))?;
-        let bias = match node.inputs.get(2) {
-            Some(name) if !name.is_empty() => self
-                .initializers
-                .get(name)
-                .map(|t| t.data.as_slice()),
-            _ => None,
-        };
-        if input.shape.len() != 3 {
-            bail!("Conv: expected CHW input, got {:?}", input.shape);
-        }
-        let (ic, h, w_in) = (input.shape[0], input.shape[1], input.shape[2]);
-        if w.shape.len() != 4 {
-            bail!("Conv: weight shape {:?}", w.shape);
-        }
-        let (oc, icg, kh, kw) = (w.shape[0], w.shape[1], w.shape[2], w.shape[3]);
-        let group = node.attr_i("group", 1).max(1) as usize;
-        if icg * group != ic || oc % group != 0 {
-            bail!(
-                "Conv: incompatible shapes input {:?} weight {:?} group {group}",
-                input.shape,
-                w.shape
-            );
-        }
-        let mut strides = node.attr_ints("strides", &[1, 1]);
-        let mut dilations = node.attr_ints("dilations", &[1, 1]);
-        let mut pads = node.attr_ints("pads", &[0, 0, 0, 0]);
-        while strides.len() < 2 {
-            strides.push(1);
-        }
-        while dilations.len() < 2 {
-            dilations.push(1);
-        }
-        while pads.len() < 4 {
-            pads.push(0);
-        }
-        let (sh, sw) = (strides[0] as usize, strides[1] as usize);
-        let (dh, dw) = (dilations[0] as usize, dilations[1] as usize);
-        let (pt, pl, pb, pr) = (
-            pads[0] as isize,
-            pads[1] as isize,
-            pads[2] as isize,
-            pads[3] as isize,
-        );
-        let eff_kh = dh * (kh - 1) + 1;
-        let eff_kw = dw * (kw - 1) + 1;
-        let (pt_u, pl_u, pb_u, pr_u) = (pt as usize, pl as usize, pb as usize, pr as usize);
-        if (h + pt_u + pb_u) < eff_kh || (w_in + pl_u + pr_u) < eff_kw {
-            bail!("Conv: input too small");
-        }
-        let ho = (h + pt_u + pb_u - eff_kh) / sh + 1;
-        let wo = (w_in + pl_u + pr_u - eff_kw) / sw + 1;
-        let out_len = oc * ho * wo;
-        let mut out = vec![0.0f32; out_len];
-        let ocg = oc / group;
-
-        // Fast path: 1x1, stride 1, no padding (the majority of MobileNet-v3).
-        // Process four output channels per block: the input plane is read once
-        // per input channel for four outputs while keeping each output pixel's
-        // accumulation order (lic ascending) unchanged.
-        if kh == 1 && kw == 1 && sh == 1 && sw == 1 && pt == 0 && pl == 0 && pb == 0 && pr == 0 {
-            let hw = h * w_in;
-            let mut o = 0usize;
-            while o < oc {
-                let g = o / ocg;
-                let group_end = (g + 1) * ocg;
-                if o + 4 <= oc && o + 4 <= group_end {
-                    let dst = &mut out[o * hw..(o + 4) * hw];
-                    let (d0, rest) = dst.split_at_mut(hw);
-                    let (d1, rest) = rest.split_at_mut(hw);
-                    let (d2, d3) = rest.split_at_mut(hw);
-                    for lic in 0..icg {
-                        let w0 = w.data[o * icg + lic];
-                        let w1 = w.data[(o + 1) * icg + lic];
-                        let w2 = w.data[(o + 2) * icg + lic];
-                        let w3 = w.data[(o + 3) * icg + lic];
-                        let src = &input.data[(g * icg + lic) * hw..(g * icg + lic + 1) * hw];
-                        // one pass over the source plane updates all four
-                        // outputs (per-output accumulation order unchanged)
-                        for p in 0..hw {
-                            let s = src[p];
-                            d0[p] += w0 * s;
-                            d1[p] += w1 * s;
-                            d2[p] += w2 * s;
-                            d3[p] += w3 * s;
-                        }
-                    }
-                    if let Some(b) = bias {
-                        let bv0 = b[o];
-                        if bv0 != 0.0 {
-                            for v in d0.iter_mut() {
-                                *v += bv0;
-                            }
-                        }
-                        let bv1 = b[o + 1];
-                        if bv1 != 0.0 {
-                            for v in d1.iter_mut() {
-                                *v += bv1;
-                            }
-                        }
-                        let bv2 = b[o + 2];
-                        if bv2 != 0.0 {
-                            for v in d2.iter_mut() {
-                                *v += bv2;
-                            }
-                        }
-                        let bv3 = b[o + 3];
-                        if bv3 != 0.0 {
-                            for v in d3.iter_mut() {
-                                *v += bv3;
-                            }
-                        }
-                    }
-                    o += 4;
-                    continue;
-                }
-                let dst = &mut out[o * hw..(o + 1) * hw];
-                for lic in 0..icg {
-                    let wv = w.data[o * icg + lic];
-                    if wv == 0.0 {
-                        continue;
-                    }
-                    let src = &input.data[(g * icg + lic) * hw..(g * icg + lic + 1) * hw];
-                    for p in 0..hw {
-                        dst[p] += wv * src[p];
-                    }
-                }
-                if let Some(b) = bias {
-                    let bv = b[o];
-                    if bv != 0.0 {
-                        for p in 0..hw {
-                            dst[p] += bv;
-                        }
-                    }
-                }
-                o += 1;
-            }
-            return Ok(Tensor::new(vec![oc, ho, wo], out));
-        }
-
-        // Generic path (depthwise 3x3/5x5 and the stem 3x3 stride 2). Bounds
-        // are folded into the valid output ranges so the inner loops are
-        // branch-free row/slice updates (accumulation order unchanged).
-        let hw_in = h * w_in;
-        let hw_out = ho * wo;
-        for o in 0..oc {
-            let g = o / ocg;
-            let dst_base = o * hw_out;
-            if let Some(b) = bias {
-                out[dst_base..dst_base + hw_out].fill(b[o]);
-            }
-            for lic in 0..icg {
-                let ic_idx = g * icg + lic;
-                let w_off = (o * icg + lic) * kh * kw;
-                let src_base = ic_idx * hw_in;
-                for ky in 0..kh {
-                    let iy_base = ky as isize * dh as isize - pt;
-                    let oy_lo_i = (-iy_base).max(0);
-                    let oy_lo = ((oy_lo_i + sh as isize - 1) / sh as isize) as usize;
-                    let oy_hi_raw = (h as isize - 1 - iy_base) / sh as isize;
-                    let oy_hi = if oy_hi_raw < 0 { 0 } else { ((oy_hi_raw + 1) as usize).min(ho) };
-                    if oy_lo >= oy_hi {
-                        continue;
-                    }
-                    for kx in 0..kw {
-                        let wv = w.data[w_off + ky * kw + kx];
-                        if wv == 0.0 {
-                            continue;
-                        }
-                        let ix_base = kx as isize * dw as isize - pl;
-                        let ox_lo_i = (-ix_base).max(0);
-                        let ox_lo = ((ox_lo_i + sw as isize - 1) / sw as isize) as usize;
-                        let ox_hi_raw = (w_in as isize - 1 - ix_base) / sw as isize;
-                        let ox_hi = if ox_hi_raw < 0 { 0 } else { ((ox_hi_raw + 1) as usize).min(wo) };
-                        if ox_lo >= ox_hi {
-                            continue;
-                        }
-                        let n_out = ox_hi - ox_lo;
-                        if sw == 1 {
-                            let ix0 = (ox_lo as isize + ix_base) as usize;
-                            for oy in oy_lo..oy_hi {
-                                let iy = (oy as isize * sh as isize + iy_base) as usize;
-                                let in_row = src_base + iy * w_in + ix0;
-                                let out_row = dst_base + oy * wo + ox_lo;
-                                let out_slice = &mut out[out_row..out_row + n_out];
-                                let src_slice = &input.data[in_row..in_row + n_out];
-                                for (d, s) in out_slice.iter_mut().zip(src_slice.iter()) {
-                                    *d += wv * *s;
-                                }
-                            }
-                        } else {
-                            for oy in oy_lo..oy_hi {
-                                let iy = (oy as isize * sh as isize + iy_base) as usize;
-                                let in_row = src_base + iy * w_in;
-                                let out_row = dst_base + oy * wo;
-                                for ox in ox_lo..ox_hi {
-                                    let ix = (ox as isize * sw as isize + ix_base) as usize;
-                                    out[out_row + ox] += wv * input.data[in_row + ix];
-                                }
-                            }
-                        }
+    fn unary_activate(op: &str, node: &OnnxNode, data: &mut [f32]) {
+        match op {
+            "Relu" => {
+                for v in data.iter_mut() {
+                    if !(*v > 0.0) {
+                        *v = 0.0;
                     }
                 }
             }
+            "HardSwish" => {
+                for v in data.iter_mut() {
+                    let x = *v;
+                    *v = x * (x + 3.0).clamp(0.0, 6.0) / 6.0;
+                }
+            }
+            "HardSigmoid" => {
+                let alpha = node.attr_f("alpha", 0.2);
+                let beta = node.attr_f("beta", 0.5);
+                for v in data.iter_mut() {
+                    *v = (alpha * *v + beta).clamp(0.0, 1.0);
+                }
+            }
+            _ => {}
         }
-        Ok(Tensor::new(vec![oc, ho, wo], out))
     }
 
-    fn run_node(&self, node: &OnnxNode, vals: &HashMap<String, Tensor>) -> Result<Tensor> {
+    /// Run one node on HWC-layout activations (`shape` still `[C,H,W]`).
+    fn run_node_hwc(&self, node: &OnnxNode, vals: &HashMap<String, Tensor>) -> Result<Tensor> {
         let get_in = |i: usize| -> Result<&Tensor> {
             let name = node
                 .inputs
@@ -575,13 +650,10 @@ impl OnnxNet {
                 .ok_or_else(|| anyhow!("{}: input {name} not computed", node.op))
         };
         match node.op.as_str() {
-            "Conv" => self.conv(node, get_in(0)?),
             "Relu" => {
                 let a = get_in(0)?;
-                Ok(Tensor::new(
-                    a.shape.clone(),
-                    a.data.iter().map(|&v| v.max(0.0)).collect(),
-                ))
+                let data = a.data.iter().map(|&v| if v > 0.0 { v } else { 0.0 }).collect();
+                Ok(Tensor::new(a.shape.clone(), data))
             }
             "HardSwish" => {
                 let a = get_in(0)?;
@@ -606,7 +678,7 @@ impl OnnxNet {
             "Add" | "Mul" => {
                 let a = get_in(0)?;
                 let b = get_in(1)?;
-                broadcast_bin(a, b, node.op == "Add")
+                broadcast_bin_hwc(a, b, node.op == "Add")
             }
             "GlobalAveragePool" => {
                 let a = get_in(0)?;
@@ -617,8 +689,10 @@ impl OnnxNet {
                 let hw = h * w;
                 let mut data = vec![0.0f32; c];
                 for ch in 0..c {
-                    let plane = &a.data[ch * hw..(ch + 1) * hw];
-                    let s: f64 = plane.iter().map(|&v| v as f64).sum();
+                    let mut s = 0.0f64;
+                    for p in 0..hw {
+                        s += a.data[p * c + ch] as f64;
+                    }
                     data[ch] = (s / hw as f64) as f32;
                 }
                 Ok(Tensor::new(vec![c, 1, 1], data))
@@ -627,20 +701,471 @@ impl OnnxNet {
         }
     }
 
-    /// Run the graph on one CHW input tensor; returns the final output tensor.
+    /// Run the graph on one CHW input tensor; returns the final CHW output.
     pub fn forward(&self, input: Tensor) -> Result<Tensor> {
+        if input.shape.len() != 3 {
+            bail!("ONNX input: expected CHW, got {:?}", input.shape);
+        }
+        let (c0, h0, w0) = (input.shape[0], input.shape[1], input.shape[2]);
         let mut vals: HashMap<String, Tensor> = HashMap::new();
-        vals.insert("x".to_string(), input);
-        for node in &self.nodes {
-            let out = self.run_node(node, &vals)?;
+        vals.insert(
+            "x".to_string(),
+            Tensor::new(input.shape.clone(), chw_to_hwc(&input.data, c0, h0, w0)),
+        );
+        let mut idx = 0usize;
+        while idx < self.nodes.len() {
+            let node = &self.nodes[idx];
+            let mut fuse_next = false;
+            if node.op == "Conv" && idx + 1 < self.nodes.len() {
+                let next = &self.nodes[idx + 1];
+                let unary = matches!(next.op.as_str(), "Relu" | "HardSwish" | "HardSigmoid");
+                if unary
+                    && next.inputs.len() == 1
+                    && node.outputs.len() == 1
+                    && next.inputs[0] == node.outputs[0]
+                    && self.refcount.get(&node.outputs[0]).copied().unwrap_or(0) == 1
+                {
+                    fuse_next = true;
+                }
+            }
+            if node.op == "Conv" {
+                let input = {
+                    let name = node
+                        .inputs
+                        .first()
+                        .ok_or_else(|| anyhow!("Conv: missing input 0"))?;
+                    vals.get(name)
+                        .ok_or_else(|| anyhow!("Conv: input {name} not computed"))?
+                };
+                let plan = self.convs[idx]
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("Conv: missing plan"))?;
+                let mut out = conv_hwc(plan, input)?;
+                let name = if fuse_next {
+                    let next = &self.nodes[idx + 1];
+                    Self::unary_activate(&next.op, next, &mut out.data);
+                    next.outputs
+                        .first()
+                        .ok_or_else(|| anyhow!("ONNX node {} has no output", next.op))?
+                        .clone()
+                } else {
+                    node.outputs
+                        .first()
+                        .ok_or_else(|| anyhow!("ONNX node {} has no output", node.op))?
+                        .clone()
+                };
+                vals.insert(name, out);
+                idx += if fuse_next { 2 } else { 1 };
+                continue;
+            }
+            let out = self.run_node_hwc(node, &vals)?;
             let name = node
                 .outputs
                 .first()
                 .ok_or_else(|| anyhow!("ONNX node {} has no output", node.op))?
                 .clone();
             vals.insert(name, out);
+            idx += 1;
         }
-        vals.remove("f")
-            .ok_or_else(|| anyhow!("ONNX graph did not produce output 'f'"))
+        let f = vals
+            .remove("f")
+            .ok_or_else(|| anyhow!("ONNX graph did not produce output 'f'"))?;
+        if f.shape.len() == 3 {
+            let (c, h, w) = (f.shape[0], f.shape[1], f.shape[2]);
+            Ok(Tensor::new(f.shape.clone(), hwc_to_chw(&f.data, c, h, w)))
+        } else {
+            Ok(f)
+        }
     }
 }
+
+fn broadcast_bin_hwc(a: &Tensor, b: &Tensor, add: bool) -> Result<Tensor> {
+    if a.shape == b.shape {
+        let data = if add {
+            a.data.iter().zip(b.data.iter()).map(|(&x, &y)| x + y).collect()
+        } else {
+            a.data.iter().zip(b.data.iter()).map(|(&x, &y)| x * y).collect()
+        };
+        return Ok(Tensor::new(a.shape.clone(), data));
+    }
+    let product = |s: &[usize]| -> usize { s.iter().product() };
+    // per-channel [C,1,1] scaled/multiplied against [C,H,W]
+    let is_channel = |t: &Tensor| t.shape.len() == 3 && t.shape[1] == 1 && t.shape[2] == 1;
+    if a.shape.len() == 3 && b.shape.len() == 3 && a.shape[0] == b.shape[0] && is_channel(b) {
+        let (c, h, w) = (a.shape[0], a.shape[1], a.shape[2]);
+        let p = h * w;
+        let mut out = vec![0.0f32; c * p];
+        for px in 0..p {
+            let arow = &a.data[px * c..(px + 1) * c];
+            let orow = &mut out[px * c..(px + 1) * c];
+            for ch in 0..c {
+                orow[ch] = if add { arow[ch] + b.data[ch] } else { arow[ch] * b.data[ch] };
+            }
+        }
+        return Ok(Tensor::new(a.shape.clone(), out));
+    }
+    if a.shape.len() == 3 && b.shape.len() == 3 && a.shape[0] == b.shape[0] && is_channel(a) {
+        return broadcast_bin_hwc(b, a, add);
+    }
+    if product(&b.shape) == 1 && !b.data.is_empty() {
+        let bv = b.data[0];
+        let data = a
+            .data
+            .iter()
+            .map(|&x| if add { x + bv } else { x * bv })
+            .collect();
+        return Ok(Tensor::new(a.shape.clone(), data));
+    }
+    if product(&a.shape) == 1 && !a.data.is_empty() {
+        let av = a.data[0];
+        let data = b
+            .data
+            .iter()
+            .map(|&x| if add { av + x } else { av * x })
+            .collect();
+        return Ok(Tensor::new(b.shape.clone(), data));
+    }
+    bail!("broadcast: shapes {:?} vs {:?}", a.shape, b.shape)
+}
+
+fn conv_hwc(plan: &ConvPlan, input: &Tensor) -> Result<Tensor> {
+    if input.shape.len() != 3 {
+        bail!("Conv: expected CHW input, got {:?}", input.shape);
+    }
+    let (ic, h, w_in) = (input.shape[0], input.shape[1], input.shape[2]);
+    if ic != plan.ic {
+        bail!("Conv: input channels {ic} != plan {}", plan.ic);
+    }
+    let eff_kh = plan.dh * (plan.kh - 1) + 1;
+    let eff_kw = plan.dw * (plan.kw - 1) + 1;
+    let pad_h = (plan.pt + plan.pb) as usize;
+    let pad_w = (plan.pl + plan.pr) as usize;
+    if (h + pad_h) < eff_kh || (w_in + pad_w) < eff_kw {
+        bail!("Conv: input too small");
+    }
+    let ho = (h + pad_h - eff_kh) / plan.sh + 1;
+    let wo = (w_in + pad_w - eff_kw) / plan.sw + 1;
+    let out_len = plan.oc * ho * wo;
+    let mut out = vec![0.0f32; out_len];
+    match &plan.kind {
+        ConvKind::Pointwise { w_t, oc_pad, bias } => {
+            pointwise_conv(plan, &input.data, h * w_in, &mut out, w_t, *oc_pad, bias);
+        }
+        ConvKind::Depthwise { w_dw, c_pad, bias } => {
+            depthwise_conv_run(plan, h, w_in, ho, wo, &input.data, &mut out, w_dw, *c_pad, bias);
+        }
+        ConvKind::General { w: w_packed, oc_pad, bias } => {
+            general_conv(plan, h, w_in, ho, wo, &input.data, &mut out, w_packed, *oc_pad, bias);
+        }
+    }
+    Ok(Tensor::new(vec![plan.oc, ho, wo], out))
+}
+
+fn depthwise_conv_run(
+    plan: &ConvPlan,
+    h: usize,
+    w: usize,
+    ho: usize,
+    wo: usize,
+    input: &[f32],
+    out: &mut [f32],
+    w_dw: &[f32],
+    c_pad: usize,
+    bias: &[f32],
+) {
+    let c = plan.oc;
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
+            unsafe {
+                depthwise_avx2(
+                    h, w, ho, wo, plan.kh, plan.kw, plan.sh, plan.sw, plan.dh, plan.dw, plan.pt, plan.pl,
+                    c, c_pad, input, out, w_dw, bias,
+                )
+            };
+            return;
+        }
+    }
+    depthwise_scalar(
+        h, w, ho, wo, plan.kh, plan.kw, plan.sh, plan.sw, plan.dh, plan.dw, plan.pt, plan.pl,
+        c, c_pad, input, out, w_dw, bias,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn depthwise_scalar(
+    h: usize,
+    w: usize,
+    ho: usize,
+    wo: usize,
+    kh: usize,
+    kw: usize,
+    sh: usize,
+    sw: usize,
+    dh: usize,
+    dw: usize,
+    pt: isize,
+    pl: isize,
+    c: usize,
+    c_pad: usize,
+    input: &[f32],
+    out: &mut [f32],
+    w_dw: &[f32],
+    bias: &[f32],
+) {
+    for oy in 0..ho {
+        for ox in 0..wo {
+            let dst = (oy * wo + ox) * c;
+            for ch in 0..c {
+                let mut acc = bias[ch];
+                for ky in 0..kh {
+                    let iy = (oy * sh) as isize + (ky * dh) as isize - pt;
+                    if iy < 0 || iy >= h as isize {
+                        continue;
+                    }
+                    for kx in 0..kw {
+                        let ix = (ox * sw) as isize + (kx * dw) as isize - pl;
+                        if ix < 0 || ix >= w as isize {
+                            continue;
+                        }
+                        let iv = input[((iy as usize) * w + ix as usize) * c + ch];
+                        acc += iv * w_dw[(ky * kw + kx) * c_pad + ch];
+                    }
+                }
+                out[dst + ch] = acc;
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[allow(clippy::too_many_arguments)]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn depthwise_avx2(
+    h: usize,
+    w: usize,
+    ho: usize,
+    wo: usize,
+    kh: usize,
+    kw: usize,
+    sh: usize,
+    sw: usize,
+    dh: usize,
+    dw: usize,
+    pt: isize,
+    pl: isize,
+    c: usize,
+    c_pad: usize,
+    input: &[f32],
+    out: &mut [f32],
+    w_dw: &[f32],
+    bias: &[f32],
+) {
+    use std::arch::x86_64::*;
+    let c8 = c & !7;
+    let in_ptr = input.as_ptr();
+    let out_ptr = out.as_mut_ptr();
+    let w_ptr = w_dw.as_ptr();
+    let b_ptr = bias.as_ptr();
+    for oy in 0..ho {
+        let iy_base = (oy * sh) as isize - pt;
+        for ox in 0..wo {
+            let ix_base = (ox * sw) as isize - pl;
+            let dst = out_ptr.add((oy * wo + ox) * c);
+            // out row starts as the bias, then each valid tap streams the
+            // input row and the tap's weight row contiguously across channels
+            // (per-channel accumulation order stays ky, kx ascending)
+            let mut c0 = 0usize;
+            while c0 < c8 {
+                _mm256_storeu_ps(dst.add(c0), _mm256_loadu_ps(b_ptr.add(c0)));
+                c0 += 8;
+            }
+            while c0 < c {
+                *dst.add(c0) = bias[c0];
+                c0 += 1;
+            }
+            for ky in 0..kh {
+                let iy = iy_base + (ky * dh) as isize;
+                if iy < 0 || iy >= h as isize {
+                    continue;
+                }
+                let row_base = (iy as usize) * w;
+                for kx in 0..kw {
+                    let ix = ix_base + (kx * dw) as isize;
+                    if ix < 0 || ix >= w as isize {
+                        continue;
+                    }
+                    let src = in_ptr.add((row_base + ix as usize) * c);
+                    let wp = w_ptr.add((ky * kw + kx) * c_pad);
+                    let mut c0 = 0usize;
+                    while c0 < c8 {
+                        let iv = _mm256_loadu_ps(src.add(c0));
+                        let wv = _mm256_loadu_ps(wp.add(c0));
+                        let acc = _mm256_loadu_ps(dst.add(c0));
+                        _mm256_storeu_ps(dst.add(c0), _mm256_fmadd_ps(iv, wv, acc));
+                        c0 += 8;
+                    }
+                    while c0 < c {
+                        *dst.add(c0) += *src.add(c0) * *wp.add(c0);
+                        c0 += 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn general_conv(
+    plan: &ConvPlan,
+    h: usize,
+    w: usize,
+    ho: usize,
+    wo: usize,
+    input: &[f32],
+    out: &mut [f32],
+    w_packed: &[f32],
+    oc_pad: usize,
+    bias: &[f32],
+) {
+    let (ic, oc, kh, kw) = (plan.ic, plan.oc, plan.kh, plan.kw);
+    let (sh, sw, dh, dw, pt, pl) = (plan.sh, plan.sw, plan.dh, plan.dw, plan.pt, plan.pl);
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") && oc >= 8 {
+            unsafe {
+                general_conv_avx2(
+                    ic, oc, kh, kw, sh, sw, dh, dw, pt, pl, h, w, ho, wo, input, out, w_packed, oc_pad, bias,
+                )
+            };
+            return;
+        }
+    }
+    for oy in 0..ho {
+        for ox in 0..wo {
+            let dst = (oy * wo + ox) * oc;
+            for o in 0..oc {
+                let mut acc = bias[o];
+                for i in 0..ic {
+                    for ky in 0..kh {
+                        let iy = (oy * sh) as isize + (ky * dh) as isize - pt;
+                        if iy < 0 || iy >= h as isize {
+                            continue;
+                        }
+                        for kx in 0..kw {
+                            let ix = (ox * sw) as isize + (kx * dw) as isize - pl;
+                            if ix < 0 || ix >= w as isize {
+                                continue;
+                            }
+                            let iv = input[((iy as usize) * w + ix as usize) * ic + i];
+                            acc += iv * w_packed[((i * kh + ky) * kw + kx) * oc_pad + o];
+                        }
+                    }
+                }
+                out[dst + o] = acc;
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[allow(clippy::too_many_arguments)]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn general_conv_avx2(
+    ic: usize,
+    oc: usize,
+    kh: usize,
+    kw: usize,
+    sh: usize,
+    sw: usize,
+    dh: usize,
+    dw: usize,
+    pt: isize,
+    pl: isize,
+    h: usize,
+    w: usize,
+    ho: usize,
+    wo: usize,
+    input: &[f32],
+    out: &mut [f32],
+    w_packed: &[f32],
+    oc_pad: usize,
+    bias: &[f32],
+) {
+    use std::arch::x86_64::*;
+    let oc8 = oc & !7;
+    // Explicit zero-padded HWC input removes all bounds tests from the inner
+    // loop (the map is tiny for the stem conv).
+    let top = pt.max(0) as usize;
+    let left = pl.max(0) as usize;
+    let max_y = (ho - 1) * sh + (kh - 1) * dh;
+    let max_x = (wo - 1) * sw + (kw - 1) * dw;
+    let bot = (max_y + 1).saturating_sub(top + h);
+    let right = (max_x + 1).saturating_sub(left + w);
+    let wp = w + left + right;
+    let hp = h + top + bot;
+    let mut padded = vec![0.0f32; hp * wp * ic];
+    for y in 0..h {
+        let src = &input[y * w * ic..(y + 1) * w * ic];
+        let dst = &mut padded[((y + top) * wp + left) * ic..((y + top) * wp + left + w) * ic];
+        dst.copy_from_slice(src);
+    }
+    let w_ptr = w_packed.as_ptr();
+    let b_ptr = bias.as_ptr();
+    let in_ptr = padded.as_ptr();
+    let out_ptr = out.as_mut_ptr();
+    for oy in 0..ho {
+        for ox in 0..wo {
+            let dst = out_ptr.add((oy * wo + ox) * oc);
+            let mut o0 = 0usize;
+            while o0 + 16 <= oc8 {
+                let mut a0 = _mm256_loadu_ps(b_ptr.add(o0));
+                let mut a1 = _mm256_loadu_ps(b_ptr.add(o0 + 8));
+                for i in 0..ic {
+                    for ky in 0..kh {
+                        let row = (oy * sh + ky * dh) * wp;
+                        for kx in 0..kw {
+                            let iv = _mm256_set1_ps(*in_ptr.add((row + ox * sw + kx * dw) * ic + i));
+                            let base = ((i * kh + ky) * kw + kx) * oc_pad + o0;
+                            a0 = _mm256_fmadd_ps(iv, _mm256_loadu_ps(w_ptr.add(base)), a0);
+                            a1 = _mm256_fmadd_ps(iv, _mm256_loadu_ps(w_ptr.add(base + 8)), a1);
+                        }
+                    }
+                }
+                _mm256_storeu_ps(dst.add(o0), a0);
+                _mm256_storeu_ps(dst.add(o0 + 8), a1);
+                o0 += 16;
+            }
+            while o0 < oc8 {
+                let mut acc = _mm256_loadu_ps(b_ptr.add(o0));
+                for i in 0..ic {
+                    for ky in 0..kh {
+                        let row = (oy * sh + ky * dh) * wp;
+                        for kx in 0..kw {
+                            let iv = _mm256_set1_ps(*in_ptr.add((row + ox * sw + kx * dw) * ic + i));
+                            let wv = _mm256_loadu_ps(w_ptr.add(((i * kh + ky) * kw + kx) * oc_pad + o0));
+                            acc = _mm256_fmadd_ps(iv, wv, acc);
+                        }
+                    }
+                }
+                _mm256_storeu_ps(dst.add(o0), acc);
+                o0 += 8;
+            }
+            while o0 < oc {
+                let mut acc = bias[o0];
+                for i in 0..ic {
+                    for ky in 0..kh {
+                        let row = (oy * sh + ky * dh) * wp;
+                        for kx in 0..kw {
+                            let iv = padded[(row + ox * sw + kx * dw) * ic + i];
+                            acc += iv * w_packed[((i * kh + ky) * kw + kx) * oc_pad + o0];
+                        }
+                    }
+                }
+                *dst.add(o0) = acc;
+                o0 += 1;
+            }
+        }
+    }
+}
+

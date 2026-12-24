@@ -544,6 +544,166 @@ fn rows_min(a: usize, b: usize) -> usize {
     if a < b { a } else { b }
 }
 
+/// Fast path for film-scanner TIFFs: 16-bit RGB LZW (compression 5) with
+/// optional horizontal predictor (2), one or more row strips, no tiles.
+/// Reads the file once and decodes each strip directly with weezl (the tiff
+/// crate's per-read streaming loop is an order of magnitude slower here).
+pub fn fast_read_u16_rgb_tiff_lzw(path: &Path) -> Option<(usize, usize, Vec<u16>)> {
+    let data = std::fs::read(path).ok()?;
+    if data.len() < 8 {
+        return None;
+    }
+    let le = match &data[0..2] {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    let u16_at = |b: &[u8]| {
+        if le {
+            u16::from_le_bytes([b[0], b[1]])
+        } else {
+            u16::from_be_bytes([b[0], b[1]])
+        }
+    };
+    let u32_at = |b: &[u8]| {
+        if le {
+            u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+        } else {
+            u32::from_be_bytes([b[0], b[1], b[2], b[3]])
+        }
+    };
+    if u16_at(&data[2..4]) != 42 {
+        return None;
+    }
+    let ifd = u32_at(&data[4..8]) as usize;
+    if ifd == 0 || ifd + 2 > data.len() {
+        return None;
+    }
+    let n = u16_at(&data[ifd..ifd + 2]) as usize;
+    let entries = data.get(ifd + 2..ifd + 2 + n * 12)?;
+    let mut width = 0usize;
+    let mut height = 0usize;
+    let mut compression = 0u64;
+    let mut photometric = 0u64;
+    let mut spp = 0u64;
+    let mut rows_per_strip = 0u64;
+    let mut planar = 1u64;
+    let mut predictor = 1u64;
+    let mut bps_ok = false;
+    let mut sfmt_ok = true;
+    let mut strip_offsets: Option<Vec<u64>> = None;
+    let mut strip_counts: Option<Vec<u64>> = None;
+    for i in 0..n {
+        let e = &entries[i * 12..(i + 1) * 12];
+        let tag = u16_at(&e[0..2]);
+        let typ = u16_at(&e[2..4]);
+        let cnt = u32_at(&e[4..8]) as usize;
+        match tag {
+            256 => width = tiff_tag_values(&data, le, typ, cnt, e)?.first().copied()? as usize,
+            257 => height = tiff_tag_values(&data, le, typ, cnt, e)?.first().copied()? as usize,
+            258 => {
+                let v = tiff_tag_values(&data, le, typ, cnt, e)?;
+                bps_ok = v.len() == 3 && v.iter().all(|&x| x == 16);
+            }
+            259 => compression = tiff_tag_values(&data, le, typ, cnt, e)?.first().copied()?,
+            262 => photometric = tiff_tag_values(&data, le, typ, cnt, e)?.first().copied()?,
+            273 => strip_offsets = Some(tiff_tag_values(&data, le, typ, cnt, e)?),
+            277 => spp = tiff_tag_values(&data, le, typ, cnt, e)?.first().copied()?,
+            278 => rows_per_strip = tiff_tag_values(&data, le, typ, cnt, e)?.first().copied()?,
+            279 => strip_counts = Some(tiff_tag_values(&data, le, typ, cnt, e)?),
+            284 => planar = tiff_tag_values(&data, le, typ, cnt, e)?.first().copied()?,
+            317 => predictor = tiff_tag_values(&data, le, typ, cnt, e)?.first().copied()?,
+            322 | 323 | 324 | 325 => return None,
+            339 => {
+                let v = tiff_tag_values(&data, le, typ, cnt, e)?;
+                sfmt_ok = v.iter().all(|&x| x == 1 || x == 0);
+            }
+            _ => {}
+        }
+    }
+    if width == 0
+        || height == 0
+        || compression != 5
+        || photometric != 2
+        || spp != 3
+        || planar != 1
+        || !(predictor == 1 || predictor == 2)
+        || !bps_ok
+        || !sfmt_ok
+    {
+        return None;
+    }
+    let offsets = strip_offsets?;
+    let counts = strip_counts?;
+    let rps = if rows_per_strip == 0 || rows_per_strip > height as u64 {
+        height
+    } else {
+        rows_per_strip as usize
+    };
+    let n_strips = (height + rps - 1) / rps;
+    if offsets.len() < n_strips || counts.len() < n_strips {
+        return None;
+    }
+    let row_vals = width.checked_mul(3)?;
+    let row_bytes = row_vals.checked_mul(2)?;
+    let strip_max_bytes = rows_min(rps, height).checked_mul(row_bytes)?;
+    let mut out = vec![0u16; width.checked_mul(height)?.checked_mul(3)?];
+    let mut scratch = vec![0u8; strip_max_bytes];
+    let mut dec = weezl::decode::Configuration::with_tiff_size_switch(weezl::BitOrder::Msb, 8).build();
+    for s in 0..n_strips {
+        let y0 = s * rps;
+        let rows = rows_min(rps, height - y0);
+        let expected = rows * row_bytes;
+        let off = offsets[s] as usize;
+        let len = counts[s] as usize;
+        let comp = data.get(off..off.checked_add(len)?)?;
+        let mut in_pos = 0usize;
+        let mut out_pos = 0usize;
+        dec.reset();
+        loop {
+            let r = dec.decode_bytes(&comp[in_pos..], &mut scratch[out_pos..expected]);
+            in_pos += r.consumed_in;
+            out_pos += r.consumed_out;
+            match r.status {
+                Ok(weezl::LzwStatus::Done) => break,
+                Ok(weezl::LzwStatus::Ok) => {
+                    if out_pos >= expected {
+                        break;
+                    }
+                    if r.consumed_in == 0 && r.consumed_out == 0 {
+                        return None;
+                    }
+                }
+                Ok(weezl::LzwStatus::NoProgress) => {
+                    if out_pos >= expected {
+                        break;
+                    }
+                    return None;
+                }
+                Err(_) => return None,
+            }
+        }
+        if out_pos != expected {
+            return None;
+        }
+        for r in 0..rows {
+            let sb = r * row_bytes;
+            let db = (y0 + r) * row_vals;
+            if predictor == 2 {
+                for i in 0..row_vals {
+                    let v = u16_at(&scratch[sb + i * 2..sb + i * 2 + 2]);
+                    out[db + i] = if i >= 3 { v.wrapping_add(out[db + i - 3]) } else { v };
+                }
+            } else {
+                for i in 0..row_vals {
+                    out[db + i] = u16_at(&scratch[sb + i * 2..sb + i * 2 + 2]);
+                }
+            }
+        }
+    }
+    Some((width, height, out))
+}
+
 /// Load a frame with optional vignette and banding correction.
 pub fn load_frame(
     path: &Path,

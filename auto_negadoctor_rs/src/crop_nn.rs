@@ -468,34 +468,67 @@ fn median_f32(vals: &mut [f32]) -> f32 {
 
 /// Collect the values at the requested sorted, unique order-statistic indices
 /// with quickselect (O(n) per partition level, not a full sort).
-fn nth_values(vals: &mut [f32], base: usize, idxs: &[usize], out: &mut Vec<(usize, f32)>) {
+#[inline]
+fn f32_sort_key(v: f32) -> u32 {
+    let b = v.to_bits();
+    let mask = ((b as i32) >> 31) as u32;
+    b ^ (mask | 0x8000_0000)
+}
+
+#[inline]
+fn sort_key_to_f32(k: u32) -> f32 {
+    let b = if k & 0x8000_0000 != 0 { k ^ 0x8000_0000 } else { !k };
+    f32::from_bits(b)
+}
+
+/// Order-statistic selection over u32 sort keys (ascending).  Integer
+/// comparisons and select_nth_unstable are much faster than f32 total_cmp
+/// over the same slice; the mapping is order-preserving for every f32 bit
+/// pattern (including total_cmp's NaN ordering).
+fn nth_values(vals: &mut [u32], base: usize, idxs: &[usize], out: &mut [(usize, u32); 6]) {
     if idxs.is_empty() {
         return;
     }
     let piv_idx = idxs[idxs.len() / 2];
     let piv_pos = piv_idx - base;
-    vals.select_nth_unstable_by(piv_pos, |a, b| a.total_cmp(b));
+    vals.select_nth_unstable(piv_pos);
     let piv_val = vals[piv_pos];
-    let mut left = Vec::new();
-    let mut right = Vec::new();
+    let mut left = [0usize; 6];
+    let mut nl = 0usize;
+    let mut right = [0usize; 6];
+    let mut nr = 0usize;
     for &i in idxs {
         if i == piv_idx {
-            out.push((i, piv_val));
+            for slot in out.iter_mut() {
+                if slot.0 == usize::MAX {
+                    *slot = (i, piv_val);
+                    break;
+                }
+            }
         } else if i < piv_idx {
-            left.push(i);
+            left[nl] = i;
+            nl += 1;
         } else {
-            right.push(i);
+            right[nr] = i;
+            nr += 1;
         }
     }
     let (lslice, rslice) = vals.split_at_mut(piv_pos);
-    nth_values(lslice, base, &left, out);
-    nth_values(&mut rslice[1..], piv_idx + 1, &right, out);
+    nth_values(lslice, base, &left[..nl], out);
+    nth_values(&mut rslice[1..], piv_idx + 1, &right[..nr], out);
 }
 
 /// Linear-interpolated percentiles at LREL_Q (10, 50, 90) on an UNSORTED
 /// slice, using one shared quickselect tree over the six needed order stats.
-fn lrel_percentiles(vals: &mut [f32]) -> [f64; 3] {
+fn lrel_percentiles(vals: &[f32], keys: &mut Vec<u32>) -> [f64; 3] {
     let n = vals.len();
+    if keys.len() < n {
+        keys.resize(n, 0);
+    }
+    for (k, &v) in keys[..n].iter_mut().zip(vals.iter()) {
+        *k = f32_sort_key(v);
+    }
+    let keys = &mut keys[..n];
     if n == 0 {
         return [0.0; 3];
     }
@@ -504,23 +537,29 @@ fn lrel_percentiles(vals: &mut [f32]) -> [f64; 3] {
         return [v; 3];
     }
     let mut specs = [(0usize, 0usize, 0.0f64); 3];
-    let mut wanted: Vec<usize> = Vec::with_capacity(6);
+    let mut wanted = [0usize; 6];
+    let mut nw = 0usize;
     for (qi, &q) in LREL_Q.iter().enumerate() {
         let rank = q / 100.0 * (n - 1) as f64;
         let lo = rank.floor() as usize;
         let hi = rank.ceil() as usize;
         specs[qi] = (lo, hi, rank - lo as f64);
         for idx in [lo, hi] {
-            if !wanted.contains(&idx) {
-                wanted.push(idx);
+            if !wanted[..nw].contains(&idx) {
+                wanted[nw] = idx;
+                nw += 1;
             }
         }
     }
-    wanted.sort_unstable();
-    let mut got: Vec<(usize, f32)> = Vec::with_capacity(wanted.len());
-    nth_values(vals, 0, &wanted, &mut got);
+    let ws = &mut wanted[..nw];
+    ws.sort_unstable();
+    let mut got = [(usize::MAX, 0u32); 6];
+    nth_values(keys, 0, ws, &mut got);
     let find = |i: usize| -> f64 {
-        got.iter().find(|(k, _)| *k == i).map(|(_, v)| *v as f64).unwrap_or(0.0)
+        got.iter()
+            .find(|(k, _)| *k == i)
+            .map(|(_, v)| sort_key_to_f32(*v) as f64)
+            .unwrap_or(0.0)
     };
     let mut out = [0.0f64; 3];
     for qi in 0..3 {
@@ -554,6 +593,7 @@ fn line_feats(
     let hue_t: [f32; 6] = HUE_T.map(|t| t as f32);
     let mut out = vec![vec![0.0f32; depth]; N_LINE];
     let mut vals = Vec::with_capacity(n);
+    let mut keys: Vec<u32> = Vec::with_capacity(n);
     let mut f = vec![0.0f64; N_LINE];
     let mut hist_dmax = [0u32; 14];
     let mut hist_dminp = [0u32; 4];
@@ -646,7 +686,7 @@ fn line_feats(
         f[30] = db_mean / nf;
         f[31] = lmean;
         f[32] = lstd;
-        let ps = lrel_percentiles(&mut vals);
+        let ps = lrel_percentiles(&vals, &mut keys);
         f[33] = ps[0];
         f[34] = ps[1];
         f[35] = ps[2];
@@ -760,22 +800,70 @@ pub fn edge_profiles(
                     acc[1] += can[si + 1] as f64;
                     acc[2] += can[si + 2] as f64;
                 }
+                cs[d] = acc;
             } else {
-                let x = if e == 0 { d } else { wc - 1 - d };
-                for p in 0..line_len {
-                    let src = p * wc + x;
-                    let dst = dst_base + p;
-                    dens_s[dst * 3] = pm.dens[src * 3];
-                    dens_s[dst * 3 + 1] = pm.dens[src * 3 + 1];
-                    dens_s[dst * 3 + 2] = pm.dens[src * 3 + 2];
-                    lrel_s[dst] = pm.lrel[src];
-                    hue_s[dst] = pm.hue[src];
-                    acc[0] += can[src * 3] as f64;
-                    acc[1] += can[src * 3 + 1] as f64;
-                    acc[2] += can[src * 3 + 2] as f64;
+                // Column edges: fill the whole (depth x line_len) transposed
+                // buffers with cache-blocked 16x16 transposes instead of a
+                // column-strided per-depth loop.
+            }
+        }
+        if e == 0 || e == 2 {
+            // transposed copies for the left/right column edges
+            const T: usize = 16;
+            let mut td = [0.0f32; T * T * 3];
+            let mut tc = [0.0f32; T * T * 3];
+            let mut tl = [0.0f32; T * T];
+            let mut th = [0.0f32; T * T];
+            let mut can_s = vec![0.0f32; depth * line_len * 3];
+            for d0 in (0..depth).step_by(T) {
+                let d1 = (d0 + T).min(depth);
+                for p0 in (0..line_len).step_by(T) {
+                    let p1 = (p0 + T).min(line_len);
+                    for (pl, p) in (p0..p1).enumerate() {
+                        let row = p * wc;
+                        for (dl, d) in (d0..d1).enumerate() {
+                            let x = if e == 0 { d } else { wc - 1 - d };
+                            let src = row + x;
+                            let ti = pl * T + dl;
+                            td[ti * 3] = pm.dens[src * 3];
+                            td[ti * 3 + 1] = pm.dens[src * 3 + 1];
+                            td[ti * 3 + 2] = pm.dens[src * 3 + 2];
+                            tc[ti * 3] = can[src * 3];
+                            tc[ti * 3 + 1] = can[src * 3 + 1];
+                            tc[ti * 3 + 2] = can[src * 3 + 2];
+                            tl[ti] = pm.lrel[src];
+                            th[ti] = pm.hue[src];
+                        }
+                    }
+                    for (dl, d) in (d0..d1).enumerate() {
+                        let dst_base = d * line_len;
+                        for (pl, p) in (p0..p1).enumerate() {
+                            let ti = pl * T + dl;
+                            let dst = dst_base + p;
+                            dens_s[dst * 3] = td[ti * 3];
+                            dens_s[dst * 3 + 1] = td[ti * 3 + 1];
+                            dens_s[dst * 3 + 2] = td[ti * 3 + 2];
+                            can_s[dst * 3] = tc[ti * 3];
+                            can_s[dst * 3 + 1] = tc[ti * 3 + 1];
+                            can_s[dst * 3 + 2] = tc[ti * 3 + 2];
+                            lrel_s[dst] = tl[ti];
+                            hue_s[dst] = th[ti];
+                        }
+                    }
                 }
             }
-            cs[d] = acc;
+            // cumulative channel sums in depth order (same order as before)
+            let mut acc = [0.0f64; 3];
+            for d in 0..depth {
+                let s0 = d * line_len;
+                for p in 0..line_len {
+                    let si = (s0 + p) * 3;
+                    acc[0] += can_s[si] as f64;
+                    acc[1] += can_s[si + 1] as f64;
+                    acc[2] += can_s[si + 2] as f64;
+                }
+                cs[d] = acc;
+            }
         }
         let a = line_len / 4;
         let b = 3 * line_len / 4;
@@ -872,9 +960,36 @@ fn erf(x: f64) -> f64 {
     sign * (1.0 - poly * fast_exp(-ax * ax))
 }
 
+const ERF_TABLE_N: usize = 16384;
+const ERF_TABLE_MAX: f64 = 8.0;
+static ERF_TABLE: std::sync::OnceLock<Vec<f64>> = std::sync::OnceLock::new();
+
+fn erf_table() -> &'static [f64] {
+    ERF_TABLE.get_or_init(|| {
+        let inv_sqrt2 = 1.0 / 2.0f64.sqrt();
+        let scale = ERF_TABLE_N as f64 / ERF_TABLE_MAX;
+        let mut t = vec![0.0f64; ERF_TABLE_N + 1];
+        for i in 0..=ERF_TABLE_N {
+            let ax = i as f64 / scale;
+            t[i] = erf(ax * inv_sqrt2);
+        }
+        t
+    })
+}
+
 #[inline]
-fn gelu_scalar(z: f64, inv_sqrt2: f64) -> f64 {
-    0.5 * z * (1.0 + erf(z * inv_sqrt2))
+fn gelu_scalar(z: f64, _inv_sqrt2: f64) -> f64 {
+    let ax = z.abs();
+    if ax >= ERF_TABLE_MAX {
+        return if z > 0.0 { z } else { 0.0 };
+    }
+    let table = erf_table();
+    let u = ax * (ERF_TABLE_N as f64 / ERF_TABLE_MAX);
+    let i = u as usize;
+    let f = u - i as f64;
+    let e = table[i] + f * (table[i + 1] - table[i]);
+    let es = if z < 0.0 { -e } else { e };
+    0.5 * z * (1.0 + es)
 }
 
 fn conv3_into(z: &[f64], w: &[f64], b: &[f64], d: usize, c: usize, l: usize, out: &mut [f64]) {
