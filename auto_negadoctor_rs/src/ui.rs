@@ -3267,6 +3267,20 @@ impl NegadoctorApp {
             // ---------------- WB wheels ----------------
             if !img.bw {
                 ui.strong("White balance wheels");
+                // wb_low only acts through offset_c = wb_high * offset * wb_low,
+                // so a POSITIVE effective scan bias flips the shadows wheel's
+                // output cast (dragging toward magenta would green the shadows).
+                // Rotate the shadows wheel mapping 180° in that case, exactly like
+                // Python's ColorWheel.invert. The stored wb stays the true
+                // negadoctor vector; wb_high also drives the main gain term and
+                // never flips.
+                let effective_offset = ann
+                    .print_overrides
+                    .get("offset")
+                    .copied()
+                    .or_else(|| shown.as_ref().map(|p| p.offset))
+                    .or_else(|| img.params.as_ref().map(|p| p.offset))
+                    .unwrap_or(0.0);
                 for (key, kind, param_name) in [("shadows", "low", "wb_low"), ("highlights", "high", "wb_high")] {
                     // The algorithm's original wb (stored with the frame) is the
                     // fixed gold pin; the ring is the current override (or the
@@ -3278,9 +3292,13 @@ impl NegadoctorApp {
                         .or_else(|| shown.as_ref().map(|p| if key == "shadows" { p.wb_low } else { p.wb_high }))
                         .unwrap_or([1.0, 1.0, 1.0]);
                     let mut wb = ann.wb_overrides.get(key).copied().unwrap_or(auto_wb);
+                    let invert = kind == "low" && effective_offset > 0.0;
+                    let turn = if invert { std::f64::consts::PI } else { 0.0 };
                     ui.label(format!("{} ({})", key, param_name));
                     let (angle, radius) = params::wb_to_wheel(wb);
                     let (auto_angle, auto_radius) = params::wb_to_wheel(auto_wb);
+                    let angle = angle + turn;
+                    let auto_angle = auto_angle + turn;
                     let size = ui.available_width().max(64.0);
                     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click_and_drag());
                     let painter = ui.painter_at(rect.expand(2.0));
@@ -3304,7 +3322,7 @@ impl NegadoctorApp {
                             let px = (pos.x - c.x) / half;
                             let py = -(pos.y - c.y) / half;
                             let r = ((px * px + py * py).sqrt() as f64).min(1.0);
-                            let a = (py as f64).atan2(px as f64);
+                            let a = (py as f64).atan2(px as f64) + turn;
                             let new_wb = params::wheel_to_wb(a, r, kind);
                             ann.wb_overrides.insert(key.to_string(), new_wb);
                             true
