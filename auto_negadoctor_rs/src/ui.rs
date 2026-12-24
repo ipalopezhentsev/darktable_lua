@@ -3116,6 +3116,10 @@ impl NegadoctorApp {
         let mut activated_rect: Option<Rect> = None;
         let mut selected_rect: Option<Rect> = None;
 
+        // A solid scroll bar reserves its own width; the default floating one
+        // draws on top of the controls and covers the panel's right padding.
+        let prev_scroll_style = ui.spacing().scroll;
+        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.heading(format!("{}", stem));
             ui.small(format!("{} x {} px  {}", img.width, img.height, if img.bw { "[B&W]" } else { "" }));
@@ -3466,6 +3470,7 @@ impl NegadoctorApp {
                 act.save_now = true;
             }
         });
+        ui.spacing_mut().scroll = prev_scroll_style;
 
         if let Some(name) = scrolled_to {
             if self.scroll_to_param.as_deref() == Some(name.as_str()) {
