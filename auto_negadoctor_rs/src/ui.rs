@@ -2292,6 +2292,18 @@ impl NegadoctorApp {
                 print.insert("gamma".into(), p.gamma);
                 print.insert("soft_clip".into(), p.soft_clip);
                 print.insert("exposure".into(), p.exposure);
+                // Keep some text on the OS clipboard: egui-winit only delivers
+                // Ctrl+V as Event::Paste when the clipboard holds non-empty text,
+                // so a later paste in this app needs our copy to leave text there.
+                let mut text = String::from("nega-look");
+                for (k, v) in &print {
+                    text.push_str(&format!(" {}={:.6}", k, v));
+                }
+                text.push_str(&format!(
+                    " wb_low={:.6},{:.6},{:.6} wb_high={:.6},{:.6},{:.6}",
+                    p.wb_low[0], p.wb_low[1], p.wb_low[2], p.wb_high[0], p.wb_high[1], p.wb_high[2]
+                ));
+                ctx.copy_text(text);
                 self.clipboard = Some(ClipLook { print, wb: Some((p.wb_low, p.wb_high)) });
                 self.status = "Look copied".into();
             }
@@ -4351,7 +4363,9 @@ impl NegadoctorApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        let wants_kb = ctx.text_edit_focused() || ctx.egui_wants_keyboard_input();
+        // Only a focused text edit should swallow the single-key shortcuts; other
+        // widgets (sliders, etc.) are not typing text.
+        let wants_kb = ctx.text_edit_focused();
         let mut next_frame = false;
         let mut prev_frame = false;
         let mut turn: Option<i32> = None;
@@ -4393,6 +4407,15 @@ impl NegadoctorApp {
             if i.key_pressed(egui::Key::Minus) { zoom = Some(0.5); }
             if i.modifiers.ctrl && i.key_pressed(egui::Key::CloseBracket) { turn = Some(1); }
             if i.modifiers.ctrl && i.key_pressed(egui::Key::OpenBracket) { turn = Some(-1); }
+            // egui-winit turns Ctrl+C / Ctrl+V into Event::Copy / Event::Paste
+            // (they never arrive as Event::Key(C/V)), so listen for those.
+            for ev in &i.events {
+                match ev {
+                    egui::Event::Copy => copy_look = true,
+                    egui::Event::Paste(_) => paste_look = true,
+                    _ => {}
+                }
+            }
             if i.modifiers.ctrl && i.key_pressed(egui::Key::C) { copy_look = true; }
             if i.modifiers.ctrl && i.key_pressed(egui::Key::V) { paste_look = true; }
             if i.modifiers.ctrl { return; }
