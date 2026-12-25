@@ -1897,6 +1897,12 @@ impl NegadoctorApp {
                 self.status = format!("Re-analysis failed: {e}");
             }
             Ok((new_images, new_consts)) => {
+                let rejected_base = new_images.iter().find_map(|im| {
+                    im.film_base
+                        .get("base_override_rejected")
+                        .filter(|v| !v.is_null())
+                        .cloned()
+                });
                 if let Some(key) = o.cache_key.as_ref() {
                     self.preset_cache
                         .insert(key.clone(), (new_images.clone(), new_consts.clone()));
@@ -1973,8 +1979,20 @@ impl NegadoctorApp {
                 self.session.images = merged;
                 self.session.constants = new_consts;
                 let mut note = String::new();
+                if let Some(rej) = rejected_base.as_ref() {
+                    for a in self.session.annotations.values_mut() {
+                        a.global_base = None;
+                    }
+                    let src = rej.get("source_stem").and_then(|v| v.as_str()).unwrap_or("an earlier session");
+                    let frac = rej.get("brighter_frac").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    note = format!(
+                        "Saved global film-base override from {src} was ignored: {:.0}% of the roll's pixels are brighter than it (impossible for a film base). The roll was analyzed with the automatic film base and the stale override was removed.",
+                        frac * 100.0
+                    );
+                }
                 if let Some(cap) = o.capture.as_ref() {
-                    note = reanalyze::materialize_gt(&mut self.session, cap, &o.frozen);
+                    let gt_note = reanalyze::materialize_gt(&mut self.session, cap, &o.frozen);
+                    note = if note.is_empty() { gt_note } else if gt_note.is_empty() { note } else { format!("{note}\n{gt_note}") };
                 }
                 self.current_preset_label = o.label.clone();
                 self.bw_mode = o.bw_mode.clone();

@@ -884,6 +884,66 @@ fn dmin_for_frame(winner_rgb: [f64; 3], winner_factor: f64, frame_factor: f64) -
     [clamp_dmin(winner_rgb[0] * scale), clamp_dmin(winner_rgb[1] * scale), clamp_dmin(winner_rgb[2] * scale)]
 }
 
+// A film base is the unexposed, lightest part of the negative: no real film
+// pixel can be CLEARER than it. A stale saved override (seeded from an old
+// durable sidecar) can sit below the roll's own pixels and then the NN crop
+// gives up on the roll (roll 2205-07-1, 2026-12-25: 36 of 40 frames failed).
+// Reject an override that more than BASE_OVERRIDE_MAX_BRIGHTER_FRAC of the
+// roll's pixels (median frame) exceed — the same rule as Python
+// auto_negadoctor.base_override_brighter_frac.
+pub const BASE_OVERRIDE_BRIGHTER_TOL: f64 = 1.05;
+pub const BASE_OVERRIDE_MAX_BRIGHTER_FRAC: f64 = 0.20;
+
+fn base_override_brighter_frac(frames: &[Frame], rgb: [f64; 3], fac: f64) -> Option<f64> {
+    let vals: Vec<f64> = frames
+        .par_iter()
+        .filter_map(|fr| {
+            if fr.error.is_some() {
+                return None;
+            }
+            let lf = fr.loaded.as_ref()?;
+            let (w, h) = (lf.width, lf.height);
+            let longest = w.max(h);
+            let small: Vec<f32>;
+            let (sw, sh, data): (usize, usize, &[f32]) = if longest > 800 {
+                let s = 800.0 / longest as f64;
+                let dw = ((w as f64 * s).round()).max(1.0) as usize;
+                let dh = ((h as f64 * s).round()).max(1.0) as usize;
+                small = film_base::area_resize(&lf.lin, w, h, 3, dw, dh);
+                (dw, dh, &small)
+            } else {
+                (w, h, &lf.lin)
+            };
+            let dmin = dmin_for_frame(rgb, fac, fr.factor);
+            let thr = [
+                dmin[0] * BASE_OVERRIDE_BRIGHTER_TOL,
+                dmin[1] * BASE_OVERRIDE_BRIGHTER_TOL,
+                dmin[2] * BASE_OVERRIDE_BRIGHTER_TOL,
+            ];
+            let total = sw * sh;
+            if total == 0 {
+                return None;
+            }
+            let mut n = 0usize;
+            for i in 0..total {
+                if data[i * 3] as f64 > thr[0]
+                    || data[i * 3 + 1] as f64 > thr[1]
+                    || data[i * 3 + 2] as f64 > thr[2]
+                {
+                    n += 1;
+                }
+            }
+            Some(n as f64 / total as f64)
+        })
+        .collect();
+    if vals.is_empty() {
+        return None;
+    }
+    let mut v = vals;
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    Some(v[v.len() / 2])
+}
+
 fn normalize_wb(wb: [f64; 3], kind: &str) -> [f64; 3] {
     let m = if kind == "shadows" {
         wb[0].max(wb[1]).max(wb[2])
@@ -930,6 +990,8 @@ fn frame_constants(t: &Tuning) -> Value {
     ins("BORDER_DARK_THR", json!(t.border_dark_thr));
     ins("BORDER_MAX_FRAC", json!(t.border_max_frac));
     ins("BORDER_PAD_FRAC", json!(t.border_pad_frac));
+    ins("BASE_OVERRIDE_BRIGHTER_TOL", json!(BASE_OVERRIDE_BRIGHTER_TOL));
+    ins("BASE_OVERRIDE_MAX_BRIGHTER_FRAC", json!(BASE_OVERRIDE_MAX_BRIGHTER_FRAC));
     ins("BW_FIT_STRIDE_FRAC", json!(0.003));
     ins("BW_MODES", json!(["auto", "on", "off"]));
     ins("CLIP_BUDGET", json!(0.003));
@@ -1025,6 +1087,9 @@ pub struct AnalyzeOutput {
     pub frames_ok: usize,
     pub frames_err: usize,
     pub wall_time_s: f64,
+    /// Set when a saved/explicit film-base override was ignored as impossible
+    /// (darker than the roll's own pixels); the run used the automatic base.
+    pub base_override_rejected: Option<Value>,
 }
 
 fn read_saved_base_override(dir: &Path) -> Option<Value> {
@@ -1415,6 +1480,7 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
         .or_else(|| read_saved_base_override(output_dir));
     let mut auto_base: Option<Value> = None;
     let mut base_override_rec: Option<Value> = None;
+    let mut rejected_override: Option<Value> = None;
     if let Some(ov) = override_val {
         let ok = (|| -> Option<(String, [f64; 3], f64)> {
             let rgb = ov.get("winner_rgb")?.as_array()?;
@@ -1430,26 +1496,42 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
             Some((src.unwrap_or_default(), [v[0], v[1], v[2]], fac))
         })();
         if let Some((src, rgb, fac)) = ok {
-            auto_base = Some(json!({
-                "stem": winner_stem,
-                "winner_rgb": winner_rgb,
-                "winner_factor": winner_factor,
-                "rect": winner_rect,
-            }));
-            let src_stem = if !src.is_empty() {
-                Some(src)
+            let br = base_override_brighter_frac(&frames, rgb, fac);
+            if let Some(b) = br.filter(|b| *b > BASE_OVERRIDE_MAX_BRIGHTER_FRAC) {
+                let src_val = ov.get("source_stem").cloned().unwrap_or(Value::Null);
+                println!(
+                    "WARNING: ignoring the film-base override from {} rgb=[{:.4},{:.4},{:.4}]: {:.0}% of the roll's pixels are brighter than it (impossible for a film base) -- using the automatic base",
+                    src_val.as_str().unwrap_or(""),
+                    rgb[0], rgb[1], rgb[2], b * 100.0
+                );
+                rejected_override = Some(json!({
+                    "source_stem": src_val,
+                    "winner_rgb": rgb,
+                    "winner_factor": fac,
+                    "brighter_frac": round_n(b, 4),
+                }));
             } else {
-                winner_stem.clone().or_else(|| Some("(override)".into()))
-            };
-            winner_stem = src_stem;
-            winner_rgb = Some(rgb);
-            winner_factor = Some(fac);
-            winner_rect = None;
-            base_override_rec = Some(json!({
-                "source_stem": ov.get("source_stem"),
-                "winner_rgb": rgb,
-                "winner_factor": fac,
-            }));
+                auto_base = Some(json!({
+                    "stem": winner_stem,
+                    "winner_rgb": winner_rgb,
+                    "winner_factor": winner_factor,
+                    "rect": winner_rect,
+                }));
+                let src_stem = if !src.is_empty() {
+                    Some(src)
+                } else {
+                    winner_stem.clone().or_else(|| Some("(override)".into()))
+                };
+                winner_stem = src_stem;
+                winner_rgb = Some(rgb);
+                winner_factor = Some(fac);
+                winner_rect = None;
+                base_override_rec = Some(json!({
+                    "source_stem": ov.get("source_stem"),
+                    "winner_rgb": rgb,
+                    "winner_factor": fac,
+                }));
+            }
         }
     }
 
@@ -1533,6 +1615,7 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
             frames_ok: 0,
             frames_err: frames.len(),
             wall_time_s: wall_time,
+            base_override_rejected: rejected_override,
         });
     }
 
@@ -1791,6 +1874,9 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
         "base_override": base_override_rec,
         "auto_base": auto_base,
     });
+    if let (Some(rej), Some(obj)) = (rejected_override.as_ref(), roll_info.as_object_mut()) {
+        obj.insert("base_override_rejected".into(), rej.clone());
+    }
     if let Some(br) = band_roll.as_ref() {
         if let Some(obj) = roll_info.as_object_mut() {
             obj.insert("banding".into(), br.clone());
@@ -1812,7 +1898,12 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
 
     let ok = frames.iter().filter(|f| f.error.is_none()).count();
     let err = frames.len() - ok;
-    Ok(AnalyzeOutput { frames_ok: ok, frames_err: err, wall_time_s: wall_time })
+    Ok(AnalyzeOutput {
+        frames_ok: ok,
+        frames_err: err,
+        wall_time_s: wall_time,
+        base_override_rejected: rejected_override,
+    })
 }
 
 fn fmt3(v: &[f64; 3]) -> String {
@@ -1908,6 +1999,9 @@ fn write_debug_sessions(
         if let Some(base_override) = roll.get("base_override").filter(|v| !v.is_null()) {
             film_base.insert("base_override".into(), base_override.clone());
             film_base.insert("auto_base".into(), roll.get("auto_base").cloned().unwrap_or_else(|| json!({})));
+        }
+        if let Some(rej) = roll.get("base_override_rejected").filter(|v| !v.is_null()) {
+            film_base.insert("base_override_rejected".into(), rej.clone());
         }
         if let Some(base_nn) = roll.get("base_nn").filter(|v| !v.is_null()) {
             film_base.insert("nn".into(), base_nn.clone());

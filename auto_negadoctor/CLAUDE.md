@@ -1037,6 +1037,28 @@ Verified on a hard-linked copy of that roll: 3 frames + the override restored
 → Clear → all 38, raw0000's file without the override, `applied_results.txt`
 38 frames.
 
+**An IMPOSSIBLE saved override is now ignored automatically (2026-12-25, roll
+2205-07-1, PrimeFilm XEs):** a stale durable sidecar (raw0000) still carried a
+`global_base` override from an older session at rgb 0.571/0.214/0.068, while the
+roll's pixels are as bright as 0.907/0.443/0.224 — 9–89% of every frame's pixels
+were clearer than the override (median 65%). Both UIs seeded it and opened with
+only 4 of 40 frames: 36 failed "NN crop: degenerate NN crop … (no roll median to
+use)", the other 4 got nonsense crops (up to 60% margins). Fix in BOTH
+pipelines (`auto_negadoctor.base_override_brighter_frac` /
+`pipeline::base_override_brighter_frac`): before applying an override, measure
+on a downscaled copy of every good frame the fraction of pixels with any channel
+above that frame's Dmin × `BASE_OVERRIDE_BRIGHTER_TOL` (1.05); if the roll's
+median exceeds `BASE_OVERRIDE_MAX_BRIGHTER_FRAC` (0.20), the override is
+physically impossible for a film base — print a warning, ignore it (use the
+automatic NN base), and record `base_override_rejected` in the roll / each
+frame's `film_base`. A valid override (the auto base: median ~0.01%; a
+deliberately darker synthetic test override [0.9,0.5,0.3]: 12.7%) is still
+honored. Python drops the rejected `global_base` from the annotations (`_drop_rejected_base_override`)
+and says so in the info panel; Rust clears it from the session annotations + the
+durable sidecars (`durable::clear_global_base_override`) and shows the note in
+the UI. Test: `tests/test_base_override.py` (synthetic roll: valid override
+applied, too-dark override rejected → all frames analyzed with auto base).
+
 **Film-scanner rolls (2026-12-11, roll 2208-1, PrimeFilm XEs).** The scanner crops
 each frame itself (17 sizes in 38 frames, 1999x1334…1360, + 4 portrait), its TIFFs
 carry no shutter time / aperture / ISO / lens, and no frame shows a holder,

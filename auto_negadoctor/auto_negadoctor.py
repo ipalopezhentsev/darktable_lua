@@ -1675,6 +1675,61 @@ def _valid_base_override(base_override):
     return out
 
 
+# A film base is the unexposed, lightest part of the negative: no real film
+# pixel can be CLEARER than it (scene detail only makes film denser). A saved
+# override (continuous edit seeds it from the durable sidecar) can go stale —
+# e.g. set from an old model's dark patch — and then the NN crop reads every
+# edge against an impossible base and gives up on the roll (roll 2208-1,
+# 2026-12-10; roll 2205-07-1, 2026-12-25: 36 of 40 frames failed). So measure
+# the fraction of the roll's pixels brighter than the override (on a
+# downscaled copy, with a small tolerance for noise/vignette/clipping); a
+# real base leaves only a small minority of bright pixels (a valid override
+# ~0-1% on a real roll; up to ~13% on a synthetic roll with a large base
+# patch), while the stale override in those rolls was below 9–89% of every
+# frame (median 65%). Threshold 20% accepts the valid cases and rejects the
+# impossible override by a wide margin.
+BASE_OVERRIDE_BRIGHTER_TOL = 1.05
+BASE_OVERRIDE_MAX_BRIGHTER_FRAC = 0.20
+
+
+def base_override_brighter_frac(frames, override, workers=None):
+    """Median over the roll's good frames of the fraction of pixels that are
+    brighter than `override`'s base (any channel > that frame's Dmin ×
+    BASE_OVERRIDE_BRIGHTER_TOL). None when no frame can be read. The frames
+    must carry `_loaded` (decoded, vignette-corrected lin)."""
+    rgb = override["winner_rgb"]
+    fac = override["winner_factor"]
+    good = [fr for fr in frames
+            if not fr.get("error") and fr.get("_loaded") is not None]
+    if not good:
+        return None
+
+    def one(fr):
+        try:
+            _enc, lin = _get_loaded(fr)
+            h, w = lin.shape[:2]
+            longest = max(h, w)
+            if longest > 800:
+                s = 800.0 / longest
+                small = cv2.resize(
+                    np.ascontiguousarray(lin, dtype=np.float32),
+                    (max(1, int(round(w * s))), max(1, int(round(h * s)))),
+                    interpolation=cv2.INTER_AREA)
+            else:
+                small = lin
+            dmin = dmin_for_frame(rgb, fac, fr.get("exposure_factor") or 1.0)
+            thr = np.asarray(dmin, dtype=np.float32) * BASE_OVERRIDE_BRIGHTER_TOL
+            return float(np.mean(np.any(small > thr, axis=2)))
+        except Exception:
+            return None
+
+    vals = [v for v in _map_frames(one, good, workers or _proc_workers(len(good)))
+            if v is not None]
+    if not vals:
+        return None
+    return float(np.median(vals))
+
+
 def inversion_model_for(cfg, bw):
     """(the direct NN model that inverts this roll, None) or (None, why not):
     the preset's INVERSION_NN_MODEL — on a black & white roll only when the
@@ -1779,7 +1834,26 @@ def process_roll(image_paths, exif_by_stem, progress=None,
     # User film-base override: replaces the auto winner for stage B onwards.
     # The auto winner is kept (auto_base) so the UI can show / revert to it.
     override = _valid_base_override(base_override)
+    rejected_override = None
     auto_base = None
+    if override is not None:
+        # A film base can't be darker than the roll's own pixels: a stale
+        # override (seeded from an old sidecar) would make the NN crop fail
+        # every frame. Ignore an impossible one and use the auto base.
+        br = base_override_brighter_frac(frames, override, workers)
+        if br is not None and br > BASE_OVERRIDE_MAX_BRIGHTER_FRAC:
+            rejected_override = {
+                "source_stem": override.get("source_stem"),
+                "winner_rgb": list(override["winner_rgb"]),
+                "winner_factor": override["winner_factor"],
+                "brighter_frac": round(float(br), 4),
+            }
+            print(f"WARNING: ignoring the film-base override from "
+                  f"{override.get('source_stem')} rgb="
+                  f"{['%.4f' % v for v in override['winner_rgb']]}: "
+                  f"{br:.0%} of the roll's pixels are brighter than it "
+                  "(impossible for a film base) -- using the automatic base")
+            override = None
     if override is not None:
         auto_base = {"stem": winner_stem,
                      "winner_rgb": list(winner_rgb) if winner_rgb else None,
@@ -1923,6 +1997,8 @@ def process_roll(image_paths, exif_by_stem, progress=None,
                                  "winner_rgb": list(winner_rgb),
                                  "winner_factor": winner_factor}
         roll["auto_base"] = auto_base
+    if rejected_override is not None:
+        roll["base_override_rejected"] = rejected_override
 
     if not inversion:
         for fr in frames:
@@ -2105,6 +2181,9 @@ def frame_session_dict(fr, roll, wall_time_s=None):
     if roll and roll.get("base_override"):
         data["film_base"]["base_override"] = dict(roll["base_override"])
         data["film_base"]["auto_base"] = dict(roll.get("auto_base") or {})
+    if roll and roll.get("base_override_rejected"):
+        data["film_base"]["base_override_rejected"] = dict(
+            roll["base_override_rejected"])
     # NN film base provenance (specs/10): the model + its colour (or why it failed)
     if roll and roll.get("base_nn"):
         data["film_base"]["nn"] = roll["base_nn"]

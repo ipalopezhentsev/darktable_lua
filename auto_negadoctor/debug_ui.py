@@ -955,6 +955,9 @@ class NegadoctorDebugUI(DebugUIBase):
         # Now that the run finished, the saved-state baseline = the start preset's
         # constants/name (the init-time capture saw an empty session).
         self._capture_exported_baseline()
+        rej = self._rejected_base_override(self.images)
+        if rej:
+            self._drop_rejected_base_override(rej)
         self._restore_global_base_override()
         if self.images:
             self._neg_cache_key = None
@@ -965,6 +968,10 @@ class NegadoctorDebugUI(DebugUIBase):
             self._base_reanalysis_pending = False
             self.after_idle(self._reanalyze_for_base)
         self._report_failed_frames()
+        if rej:
+            cur = self._failed_frames_text()
+            note = self._base_override_rejected_text(rej)
+            self._set_info_text(note + ("\n\n" + cur if cur else ""))
 
     def _missing_failed_frames(self):
         """{stem: error} of the frames the latest analysis failed that the strip
@@ -2017,6 +2024,39 @@ class NegadoctorDebugUI(DebugUIBase):
         # restore a saved global film-base override (the source frame's
         # annotation carries the snapshot)
         self._restore_global_base_override()
+
+    def _rejected_base_override(self, images):
+        """The film-base override the last analysis ignored as impossible (a
+        frame's film_base.base_override_rejected: a base darker than the roll's
+        own pixels), or None."""
+        for im in images or []:
+            rej = (im.get("film_base") or {}).get("base_override_rejected")
+            if rej:
+                return rej
+        return None
+
+    def _base_override_rejected_text(self, rej):
+        src = rej.get("source_stem") or "an earlier session"
+        try:
+            frac = float(rej.get("brighter_frac") or 0.0)
+        except (TypeError, ValueError):
+            frac = 0.0
+        return (f"Saved global film-base override from {src} was ignored: "
+                f"{frac:.0%} of the roll's pixels are brighter than it, which "
+                "is impossible for a film base. The roll was analyzed with the "
+                "automatic film base and the stale override was removed.")
+
+    def _drop_rejected_base_override(self, rej):
+        """Remove an impossible saved film-base override from the annotations
+        (shown frames + the unshown frames' files), so it is not restored or
+        persisted back to the durable sidecar and cannot break the next run."""
+        for s, a in self.annotations.items():
+            if a.get("global_base"):
+                a["global_base"] = None
+                self._auto_save(s)
+        self._drop_unshown_global_bases()
+        self.global_base_source = None
+        self.global_base_override = None
 
     def _restore_global_base_override(self):
         """Activate a saved global film-base override from the per-frame
@@ -3886,6 +3926,10 @@ class NegadoctorDebugUI(DebugUIBase):
             return
         # Memoize so a later switch back to this preset (+ film base) is instant
         # (see _preset_cache note in init_selection_state).
+        rej = self._rejected_base_override(result.get("images"))
+        if rej:
+            result["base_override"] = None
+            self._drop_rejected_base_override(rej)
         ovr = result.get("base_override")
         self._preset_cache[self._analysis_cache_key(result["preset"], ovr)] = \
             copy.deepcopy(result["images"])
@@ -3895,6 +3939,10 @@ class NegadoctorDebugUI(DebugUIBase):
         self._apply_reanalysis_result(result["images"], result["preset"],
                                       result.get("intent", "preset"))
         self._report_failed_frames()
+        if rej:
+            cur = self._failed_frames_text()
+            note = self._base_override_rejected_text(rej)
+            self._set_info_text(note + ("\n\n" + cur if cur else ""))
         # the film base changed again while this run was busy -> catch up
         if self._base_reanalysis_pending:
             self._base_reanalysis_pending = False

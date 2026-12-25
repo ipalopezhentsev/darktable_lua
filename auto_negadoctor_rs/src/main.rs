@@ -967,6 +967,15 @@ fn run(args: Vec<String>) -> anyhow::Result<()> {
             nega_rs::durable::seed_session_annotations(&stem_to_src, &applied_state, &output_dir);
         }
         let res = nega_rs::pipeline::run_analyze(&images, &output_dir, &opts)?;
+        if let Some(rej) = res.base_override_rejected.as_ref() {
+            let n = nega_rs::durable::clear_global_base_override(&stem_to_src, &output_dir);
+            println!(
+                "Ignored the saved global film-base override (source {}, {:.0}% of the roll's pixels brighter than it) and removed it from {} annotation file(s)",
+                rej.get("source_stem").and_then(|v| v.as_str()).unwrap_or("?"),
+                100.0 * rej.get("brighter_frac").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                n
+            );
+        }
         println!(
             "Processing complete: {} succeeded, {} failed; wall time {:.1}s",
             res.frames_ok, res.frames_err, res.wall_time_s

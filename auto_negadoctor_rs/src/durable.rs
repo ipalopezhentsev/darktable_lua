@@ -284,6 +284,54 @@ fn close_applied_flips(session_dir: &Path) -> HashMap<String, i32> {
     out
 }
 
+/// Drop `global_base` (an impossible film-base override) from the session's
+/// annotation files and the durable sidecars they were seeded from, so it is
+/// neither read by the UI nor re-seeded on the next run. Returns the number of
+/// files changed.
+pub fn clear_global_base_override(
+    stem_to_src: &HashMap<String, String>,
+    session_dir: &Path,
+) -> usize {
+    let mut changed = 0usize;
+    let mut clear_file = |p: &Path| {
+        let Ok(text) = std::fs::read_to_string(p) else { return };
+        let Ok(mut data) = serde_json::from_str::<Value>(&text) else { return };
+        let Some(obj) = data.as_object_mut() else { return };
+        if obj.remove("global_base").is_some() {
+            if let Ok(txt) = serde_json::to_string_pretty(&data) {
+                if std::fs::write(p, txt).is_ok() {
+                    changed += 1;
+                }
+            }
+        }
+    };
+    if let Ok(rd) = std::fs::read_dir(session_dir) {
+        let mut files: Vec<std::path::PathBuf> = rd
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s.ends_with("_annotations.json"))
+                    .unwrap_or(false)
+            })
+            .collect();
+        files.sort();
+        for p in files {
+            clear_file(&p);
+        }
+    }
+    let mut stems: Vec<&String> = stem_to_src.keys().collect();
+    stems.sort();
+    for stem in stems {
+        let src = &stem_to_src[stem];
+        let p = durable_ann_path(src, stem);
+        if p.is_file() {
+            clear_file(&p);
+        }
+    }
+    changed
+}
+
 pub fn persist_durable_annotations(
     stem_to_src: &HashMap<String, String>,
     session_dir: &Path,
