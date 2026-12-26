@@ -3263,7 +3263,11 @@ impl NegadoctorApp {
 
             // ---------------- Print params ----------------
             ui.strong("Print parameters");
-            if let Some(p) = &shown {
+            // The auto column (and slider default) is the stored analysis
+            // value; `shown` already has the print overrides applied, so using
+            // it here printed the override twice ("override X (auto X)").
+            let auto_params = img.params.as_ref().or(shown.as_ref());
+            if let Some(p) = auto_params {
                 let mut rows: Vec<(&str, f64, (f64, f64))> = vec![
                     ("D_max", p.d_max, params::DMAX_RANGE),
                     ("offset", p.offset, params::OFFSET_RANGE),
