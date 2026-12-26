@@ -13,8 +13,8 @@ use crate::review_build;
 use crate::session::{self, Annotation, GlobalBase, ImageData, Session};
 use eframe::egui;
 use egui::{
-    Align2, Color32, ColorImage, FontId, Pos2, Rect, Sense, Stroke, StrokeKind,
-    TextureHandle, TextureOptions, Vec2, pos2, vec2,
+    Align2, Color32, ColorImage, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind,
+    TextureHandle, TextureOptions, UiBuilder, Vec2, pos2, vec2,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -270,99 +270,112 @@ fn full_width_slider(
     show_reset: bool,
     armed: bool,
 ) -> SliderOutcome {
-    let mut changed = false;
-    let mut reset = false;
-    let mut activate = false;
-    let top = ui.horizontal(|ui| {
-        let label_resp = ui.add(egui::Label::new(label).sense(Sense::click()));
-        if label_resp.clicked() {
-            activate = true;
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_space(8.0);
-            if show_reset && ui.small_button("↺").clicked() {
-                reset = true;
-            }
-            let resp = ui.add(
-                egui::DragValue::new(value)
-                    .speed(step)
-                    .range(range.clone())
-                    .max_decimals(4),
-            );
-            if resp.clicked() {
+    // egui derives auto widget IDs from the number of widgets created before
+    // them in the parent Ui. This panel's layout changes while you drag (the
+    // "Showing your corrections" / override lines appear, text wraps), which
+    // made an in-flight drag's ID move to the neighbouring control. Give this
+    // row (and its DragValue, whose position shifts when ↺ appears) explicit,
+    // content-independent IDs so a drag always stays on the row it started on.
+    let row_id = Id::unique(("negadoctor_param_row", label));
+    let value_id = Id::unique(("negadoctor_param_value", label));
+    ui.scope_builder(UiBuilder::new().scope_id(row_id), |ui| {
+        let mut changed = false;
+        let mut reset = false;
+        let mut activate = false;
+        let top = ui.horizontal(|ui| {
+            let label_resp = ui.add(egui::Label::new(label).sense(Sense::click()));
+            if label_resp.clicked() {
                 activate = true;
             }
-            if resp.changed() {
-                changed = true;
-            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(8.0);
+                if show_reset && ui.small_button("↺").clicked() {
+                    reset = true;
+                }
+                ui.scope_builder(UiBuilder::new().scope_id(value_id), |ui| {
+                    let resp = ui.add(
+                        egui::DragValue::new(value)
+                            .speed(step)
+                            .range(range.clone())
+                            .max_decimals(4),
+                    );
+                    if resp.clicked() {
+                        activate = true;
+                    }
+                    if resp.changed() {
+                        changed = true;
+                    }
+                });
+            });
         });
-    });
-    let avail = ui.available_width();
-    let old_value = *value;
-    let rail_h = ui
-        .text_style_height(&egui::TextStyle::Body)
-        .max(ui.spacing().interact_size.y);
-    let (rect, resp) = ui.allocate_exact_size(vec2(avail, rail_h), Sense::click_and_drag());
-    if resp.clicked() || resp.is_pointer_button_down_on() {
-        activate = true;
-    }
-    let handle_radius = rail_h / 2.5;
-    let x0 = rect.left() + handle_radius;
-    let x1 = rect.right() - handle_radius;
-    // Only an actual drag changes the value; a plain press/click just arms the
-    // row (egui's stock Slider jumps to the click position on press).
-    if resp.dragged() {
-        if let Some(pos) = resp.interact_pointer_pos() {
-            let t = ((pos.x - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0) as f64;
-            let lo = *range.start();
-            let hi = *range.end();
-            *value = (lo + t * (hi - lo)).clamp(lo.min(hi), lo.max(hi));
+        let avail = ui.available_width();
+        let old_value = *value;
+        let rail_h = ui
+            .text_style_height(&egui::TextStyle::Body)
+            .max(ui.spacing().interact_size.y);
+        let (rect, resp) = ui.allocate_exact_size(vec2(avail, rail_h), Sense::click_and_drag());
+        if resp.clicked() || resp.is_pointer_button_down_on() {
+            activate = true;
         }
-    }
-    // Paint the rail + fill + handle in the current egui widget style.
-    let painter = ui.painter();
-    let rail_radius = ui.spacing().slider_rail_height * 0.5;
-    let rail = Rect::from_min_max(
-        pos2(rect.left(), rect.center().y - rail_radius),
-        pos2(rect.right(), rect.center().y + rail_radius),
-    );
-    let corner = ui.visuals().widgets.inactive.corner_radius;
-    painter.rect_filled(rail, corner, ui.visuals().widgets.inactive.bg_fill);
-    let lo = *range.start();
-    let hi = *range.end();
-    let norm = if (hi - lo).abs() > 1e-12 {
-        ((*value - lo) / (hi - lo)).clamp(0.0, 1.0) as f32
-    } else {
-        0.0
-    };
-    let cx = x0 + norm * (x1 - x0);
-    if cx > rail.left() {
-        let fill = Rect::from_min_max(rail.min, pos2(cx, rail.max.y));
-        painter.rect_filled(fill, corner, ui.visuals().selection.bg_fill);
-    }
-    let vis = ui.style().interact(&resp);
-    let center = pos2(cx, rect.center().y);
-    let hr = handle_radius + vis.expansion;
-    painter.circle_filled(center, hr, vis.bg_fill);
-    painter.circle_stroke(center, hr, vis.fg_stroke);
-    if *value != old_value {
-        changed = true;
-    }
-    if armed && (top.response.hovered() || resp.hovered()) {
-        let (scroll, shift) = ui.input(|i| (i.smooth_scroll_delta.y, i.modifiers.shift));
-        if scroll.abs() > 0.0 {
-            // A Windows wheel notch arrives as ~40 smoothed scroll points.
-            let mult = if shift { 5.0 } else { 1.0 };
-            let delta = (scroll as f64 / 40.0) * step * mult;
-            let new = (*value + delta).clamp(*range.start(), *range.end());
-            if new != *value {
-                *value = new;
-                changed = true;
+        let handle_radius = rail_h / 2.5;
+        let x0 = rect.left() + handle_radius;
+        let x1 = rect.right() - handle_radius;
+        // Only an actual drag changes the value; a plain press/click just arms the
+        // row (egui's stock Slider jumps to the click position on press).
+        if resp.dragged() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                let t = ((pos.x - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0) as f64;
+                let lo = *range.start();
+                let hi = *range.end();
+                *value = (lo + t * (hi - lo)).clamp(lo.min(hi), lo.max(hi));
             }
-            ui.input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
         }
-    }
-    SliderOutcome { changed, reset, activate }
+        // Paint the rail + fill + handle in the current egui widget style.
+        let painter = ui.painter();
+        let rail_radius = ui.spacing().slider_rail_height * 0.5;
+        let rail = Rect::from_min_max(
+            pos2(rect.left(), rect.center().y - rail_radius),
+            pos2(rect.right(), rect.center().y + rail_radius),
+        );
+        let corner = ui.visuals().widgets.inactive.corner_radius;
+        painter.rect_filled(rail, corner, ui.visuals().widgets.inactive.bg_fill);
+        let lo = *range.start();
+        let hi = *range.end();
+        let norm = if (hi - lo).abs() > 1e-12 {
+            ((*value - lo) / (hi - lo)).clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        };
+        let cx = x0 + norm * (x1 - x0);
+        if cx > rail.left() {
+            let fill = Rect::from_min_max(rail.min, pos2(cx, rail.max.y));
+            painter.rect_filled(fill, corner, ui.visuals().selection.bg_fill);
+        }
+        let vis = ui.style().interact(&resp);
+        let center = pos2(cx, rect.center().y);
+        let hr = handle_radius + vis.expansion;
+        painter.circle_filled(center, hr, vis.bg_fill);
+        painter.circle_stroke(center, hr, vis.fg_stroke);
+        if *value != old_value {
+            changed = true;
+        }
+        if armed && (top.response.hovered() || resp.hovered()) {
+            let (scroll, shift) = ui.input(|i| (i.smooth_scroll_delta.y, i.modifiers.shift));
+            if scroll.abs() > 0.0 {
+                // A Windows wheel notch arrives as ~40 smoothed scroll points.
+                let mult = if shift { 5.0 } else { 1.0 };
+                let delta = (scroll as f64 / 40.0) * step * mult;
+                let new = (*value + delta).clamp(*range.start(), *range.end());
+                if new != *value {
+                    *value = new;
+                    changed = true;
+                }
+                ui.input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
+            }
+        }
+        SliderOutcome { changed, reset, activate }
+    })
+    .inner
 }
 
 const LEGEND_ENTRIES: &[(&str, (u8, u8, u8), &str)] = &[
@@ -3369,66 +3382,72 @@ impl NegadoctorApp {
                     let mut wb = ann.wb_overrides.get(key).copied().unwrap_or(auto_wb);
                     let invert = kind == "low" && effective_offset > 0.0;
                     let turn = if invert { std::f64::consts::PI } else { 0.0 };
-                    ui.label(format!("{} ({})", key, param_name));
-                    let (angle, radius) = params::wb_to_wheel(wb);
-                    let (auto_angle, auto_radius) = params::wb_to_wheel(auto_wb);
-                    let angle = angle + turn;
-                    let auto_angle = auto_angle + turn;
-                    let size = ui.available_width().max(64.0);
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click_and_drag());
-                    let painter = ui.painter_at(rect.expand(2.0));
-                    paint_wheel_disk(&painter, rect, kind);
-                    painter.circle_stroke(rect.center(), size * 0.5, Stroke::new(1.0, Color32::from_gray(140)));
-                    let c = rect.center();
-                    let half = size * 0.5 - 2.0;
-                    // auto pin (fits inside the marker ring when they coincide)
-                    let apos = pos2(
-                        c.x + auto_angle.cos() as f32 * auto_radius as f32 * half,
-                        c.y - auto_angle.sin() as f32 * auto_radius as f32 * half,
-                    );
-                    painter.circle_filled(apos, 3.0, Color32::from_rgb(255, 215, 0));
-                    painter.circle_stroke(apos, 3.0, Stroke::new(1.0, Color32::BLACK));
-                    // marker
-                    let mpos = pos2(c.x + angle.cos() as f32 * radius as f32 * half, c.y - angle.sin() as f32 * radius as f32 * half);
-                    painter.circle_stroke(mpos, 6.0, Stroke::new(2.0, Color32::WHITE));
-                    painter.circle_stroke(mpos, 7.5, Stroke::new(1.0, Color32::BLACK));
-                    let changed = if resp.dragged() || resp.clicked() {
-                        if let Some(pos) = resp.interact_pointer_pos() {
-                            let px = (pos.x - c.x) / half;
-                            let py = -(pos.y - c.y) / half;
-                            let r = ((px * px + py * py).sqrt() as f64).min(1.0);
-                            let a = (py as f64).atan2(px as f64) + turn;
-                            let new_wb = params::wheel_to_wb(a, r, kind);
-                            ann.wb_overrides.insert(key.to_string(), new_wb);
-                            true
-                        } else { false }
-                    } else { false };
-                    if changed { act.dirty = true; }
-                    ui.horizontal(|ui| {
-                        for ch in 0..3 {
-                            let mut v = wb[ch];
-                            let resp = ui.add(
-                                egui::DragValue::new(&mut v)
-                                    .speed(0.002)
-                                    .range(params::WB_RANGE.0..=params::WB_RANGE.1)
-                                    .prefix(["R ", "G ", "B "][ch]),
-                            );
-                            if resp.changed() {
-                                wb[ch] = params::clamp(v, params::WB_RANGE);
-                                ann.wb_overrides.insert(key.to_string(), wb);
-                                act.dirty = true;
-                            }
-                        }
-                    });
-                    if ann.wb_overrides.contains_key(key) {
+                    // Explicit scope ID: the override line below the other wheel
+                    // (or the "Showing your corrections" line above) changes the
+                    // panel's auto-ID counter while a wheel / DragValue is being
+                    // dragged; keep this wheel's widget IDs fixed.
+                    ui.scope_builder(UiBuilder::new().scope_id(Id::unique(("negadoctor_wb_wheel", key))), |ui| {
+                        ui.label(format!("{} ({})", key, param_name));
+                        let (angle, radius) = params::wb_to_wheel(wb);
+                        let (auto_angle, auto_radius) = params::wb_to_wheel(auto_wb);
+                        let angle = angle + turn;
+                        let auto_angle = auto_angle + turn;
+                        let size = ui.available_width().max(64.0);
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click_and_drag());
+                        let painter = ui.painter_at(rect.expand(2.0));
+                        paint_wheel_disk(&painter, rect, kind);
+                        painter.circle_stroke(rect.center(), size * 0.5, Stroke::new(1.0, Color32::from_gray(140)));
+                        let c = rect.center();
+                        let half = size * 0.5 - 2.0;
+                        // auto pin (fits inside the marker ring when they coincide)
+                        let apos = pos2(
+                            c.x + auto_angle.cos() as f32 * auto_radius as f32 * half,
+                            c.y - auto_angle.sin() as f32 * auto_radius as f32 * half,
+                        );
+                        painter.circle_filled(apos, 3.0, Color32::from_rgb(255, 215, 0));
+                        painter.circle_stroke(apos, 3.0, Stroke::new(1.0, Color32::BLACK));
+                        // marker
+                        let mpos = pos2(c.x + angle.cos() as f32 * radius as f32 * half, c.y - angle.sin() as f32 * radius as f32 * half);
+                        painter.circle_stroke(mpos, 6.0, Stroke::new(2.0, Color32::WHITE));
+                        painter.circle_stroke(mpos, 7.5, Stroke::new(1.0, Color32::BLACK));
+                        let changed = if resp.dragged() || resp.clicked() {
+                            if let Some(pos) = resp.interact_pointer_pos() {
+                                let px = (pos.x - c.x) / half;
+                                let py = -(pos.y - c.y) / half;
+                                let r = ((px * px + py * py).sqrt() as f64).min(1.0);
+                                let a = (py as f64).atan2(px as f64) + turn;
+                                let new_wb = params::wheel_to_wb(a, r, kind);
+                                ann.wb_overrides.insert(key.to_string(), new_wb);
+                                true
+                            } else { false }
+                        } else { false };
+                        if changed { act.dirty = true; }
                         ui.horizontal(|ui| {
-                            ui.small(format!("override ({:.3}, {:.3}, {:.3})", wb[0], wb[1], wb[2]));
-                            if ui.small_button("↺ auto").clicked() {
-                                ann.wb_overrides.remove(key);
-                                act.dirty = true;
+                            for ch in 0..3 {
+                                let mut v = wb[ch];
+                                let resp = ui.add(
+                                    egui::DragValue::new(&mut v)
+                                        .speed(0.002)
+                                        .range(params::WB_RANGE.0..=params::WB_RANGE.1)
+                                        .prefix(["R ", "G ", "B "][ch]),
+                                );
+                                if resp.changed() {
+                                    wb[ch] = params::clamp(v, params::WB_RANGE);
+                                    ann.wb_overrides.insert(key.to_string(), wb);
+                                    act.dirty = true;
+                                }
                             }
                         });
-                    }
+                        if ann.wb_overrides.contains_key(key) {
+                            ui.horizontal(|ui| {
+                                ui.small(format!("override ({:.3}, {:.3}, {:.3})", wb[0], wb[1], wb[2]));
+                                if ui.small_button("↺ auto").clicked() {
+                                    ann.wb_overrides.remove(key);
+                                    act.dirty = true;
+                                }
+                            });
+                        }
+                    });
                 }
                 ui.separator();
             }
