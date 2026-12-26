@@ -3263,11 +3263,30 @@ impl NegadoctorApp {
 
             // ---------------- Print params ----------------
             ui.strong("Print parameters");
-            // The auto column (and slider default) is the stored analysis
-            // value; `shown` already has the print overrides applied, so using
-            // it here printed the override twice ("override X (auto X)").
-            let auto_params = img.params.as_ref().or(shown.as_ref());
-            if let Some(p) = auto_params {
+            // The AUTO look is what the frame would show with the print + wb
+            // overrides cleared, but with the structural corrections (crop /
+            // film-base patch / global base -> NN repredict) still applied.
+            // `shown` already has the overrides applied, so using it (or the
+            // stored img.params when a crop/base correction repredicted the
+            // look) showed the override as its own "auto" value.
+            let active_base = self.session.global_base_override().map(|(_, gb)| gb);
+            let auto_ann = {
+                let mut a = ann.clone();
+                a.print_overrides.clear();
+                a.wb_overrides.clear();
+                a
+            };
+            let lin_full = if self.session.needs_lin_for(&img) {
+                self.cached_full_for_current()
+            } else {
+                None
+            };
+            let auto_params = session::corrected_params_for(
+                &img, &auto_ann, lin_full.as_deref(), active_base.as_ref(),
+            )
+            .or_else(|| img.params.clone())
+            .or_else(|| shown.clone());
+            if let Some(p) = &auto_params {
                 let mut rows: Vec<(&str, f64, (f64, f64))> = vec![
                     ("D_max", p.d_max, params::DMAX_RANGE),
                     ("offset", p.offset, params::OFFSET_RANGE),
@@ -3370,17 +3389,19 @@ impl NegadoctorApp {
                     .print_overrides
                     .get("offset")
                     .copied()
+                    .or_else(|| auto_params.as_ref().map(|p| p.offset))
                     .or_else(|| shown.as_ref().map(|p| p.offset))
                     .or_else(|| img.params.as_ref().map(|p| p.offset))
                     .unwrap_or(0.0);
                 for (key, kind, param_name) in [("shadows", "low", "wb_low"), ("highlights", "high", "wb_high")] {
-                    // The algorithm's original wb (stored with the frame) is the
-                    // fixed gold pin; the ring is the current override (or the
-                    // same auto value when not overridden).
-                    let auto_wb = img
-                        .params
+                    // The algorithm's auto wb (the same corrected-without-wb-
+                    // overrides params as the print rows' auto) is the fixed
+                    // gold pin; the ring is the current override (or the same
+                    // auto value when not overridden).
+                    let auto_wb = auto_params
                         .as_ref()
                         .map(|p| if key == "shadows" { p.wb_low } else { p.wb_high })
+                        .or_else(|| img.params.as_ref().map(|p| if key == "shadows" { p.wb_low } else { p.wb_high }))
                         .or_else(|| shown.as_ref().map(|p| if key == "shadows" { p.wb_low } else { p.wb_high }))
                         .unwrap_or([1.0, 1.0, 1.0]);
                     let mut wb = ann.wb_overrides.get(key).copied().unwrap_or(auto_wb);
@@ -3444,7 +3465,10 @@ impl NegadoctorApp {
                         });
                         if ann.wb_overrides.contains_key(key) {
                             ui.horizontal(|ui| {
-                                ui.small(format!("override ({:.3}, {:.3}, {:.3})", wb[0], wb[1], wb[2]));
+                                ui.small(format!(
+                                    "override ({:.3}, {:.3}, {:.3}) (auto {:.3}, {:.3}, {:.3})",
+                                    wb[0], wb[1], wb[2], auto_wb[0], auto_wb[1], auto_wb[2]
+                                ));
                                 if ui.small_button("↺ auto").clicked() {
                                     ann.wb_overrides.remove(key);
                                     act.dirty = true;
