@@ -37,11 +37,14 @@ import auto_negadoctor as an          # noqa: E402
 import film_base_nn as fbn            # noqa: E402
 import run_quality_tests as rqt       # noqa: E402
 
-DATASET_VERSION = 4          # 2: baseline = the base preset's own film base
+DATASET_VERSION = 5          # 2: baseline = the base preset's own film base
                              # 3: the base recorded from the screen (`shown`)
                              #    is the target as shown (same vignette)
                              # 4: B&W rolls get their cells too (scored in B&W
                              #    mode; `train_bw` trains on them)
+                             # 5: colour rolls drop non-film neutral reference
+                             #    frames (a lightfield shot) from the cells, as
+                             #    production's film base does
 CACHE_DIR = TESTS_DIR / "nn_cache" / "film_base"
 UPSTREAM = ("vignette", "film_base")   # stages whose values shape the data
 ARRAYS = ("X", "m", "cnt", "pair_cell", "pair_frame", "pair_cnt")
@@ -117,9 +120,22 @@ def build_roll(roll, preset, log=print):
                               for v in pre["winner_rgb"]]
                              if pre["winner_stem"] else None)}
     if pix:
+        ignored = []
+        if not out["bw"]:
+            skip = fbn.non_film_frame_mask(pix)
+            if skip.any():
+                ignored = [s for s, b in zip(stems, skip) if b]
+                log(f"[film-base-nn] roll {roll['id']}: ignoring non-film "
+                    f"frame(s) {ignored}")
+                pix = [p for p, b in zip(pix, skip) if not b]
+                stems = [s for s, b in zip(stems, skip) if not b]
+                factors = [f for f, b in zip(factors, skip) if not b]
+                out["stems"], out["factors"] = stems, factors
         cells = fbn.roll_cells(pix)
         out.update({k: cells[k] for k in ARRAYS})
         out["anchor"] = cells["anchor"]
+        if ignored:
+            out["ignored_stems"] = ignored
     log(f"[film-base-nn] roll {roll['id']}: {len(stems)} frames, "
         f"{len(out.get('cnt', []))} colour cells, approved base = "
         f"{gt['source'] + ' ' + gt['stem'] if gt else 'NONE'} ({how}) "

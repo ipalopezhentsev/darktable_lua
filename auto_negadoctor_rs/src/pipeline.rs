@@ -1392,10 +1392,40 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
     let mut winner_rgb: Option<[f64; 3]> = None;
     let mut winner_factor: Option<f64> = None;
     let mut winner_rect: Option<Vec<i64>> = None;
+    let mut ignored_frames: Vec<String> = Vec::new();
     if !t.film_base_nn_model.is_empty() {
         if fps.is_empty() {
             base_nn = Some(json!({"model": t.film_base_nn_model, "error": "no frame pixels"}));
         } else {
+            // A neutral reference frame on a COLOUR roll (a lightfield /
+            // light-box shot through the empty scanner: no orange film mask)
+            // cannot be the film base: drop it from the prediction and rebuild
+            // the cells over the film frames only (roll 2103-1).
+            if !bw_active {
+                let skip = film_base::non_film_frame_mask(&fps, false);
+                if skip.iter().any(|&b| b) {
+                    let old_fps = std::mem::take(&mut fps);
+                    let old_idx = std::mem::take(&mut fps_idx);
+                    let mut kept_fps = Vec::with_capacity(old_fps.len());
+                    let mut kept_idx = Vec::with_capacity(old_idx.len());
+                    for ((fp, fi), &b) in old_fps.into_iter().zip(old_idx).zip(skip.iter()) {
+                        if b {
+                            ignored_frames.push(frames[fi].stem.clone());
+                        } else {
+                            kept_fps.push(fp);
+                            kept_idx.push(fi);
+                        }
+                    }
+                    println!(
+                        "Film base: ignoring {} non-film frame(s) without the colour film's orange mask: {}",
+                        ignored_frames.len(),
+                        ignored_frames.join(", ")
+                    );
+                    fps = kept_fps;
+                    fps_idx = kept_idx;
+                    cells = None;
+                }
+            }
             match film_base::get_model(&t.film_base_nn_model, Some(output_dir)) {
                 Err(e) => {
                     base_nn = Some(json!({"model": t.film_base_nn_model, "error": e.to_string()}));
@@ -1427,7 +1457,7 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
                             winner_rgb = Some(pred.winner_rgb);
                             winner_factor = Some(pred.winner_factor);
                             winner_rect = rect.clone();
-                            base_nn = Some(json!({
+                            let mut rec = json!({
                                 "rgb_norm": pred.rgb_norm,
                                 "winner_stem": pred.winner_stem,
                                 "winner_factor": pred.winner_factor,
@@ -1437,7 +1467,11 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
                                 "model": pred.model,
                                 "rect": rect,
                                 "bw": bw_active,
-                            }));
+                            });
+                            if !ignored_frames.is_empty() {
+                                rec["ignored_frames"] = json!(ignored_frames);
+                            }
+                            base_nn = Some(rec);
                         }
                         Err(e) => {
                             base_nn = Some(json!({"model": t.film_base_nn_model, "error": e.to_string()}));

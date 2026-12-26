@@ -2449,7 +2449,19 @@ the base sits / how big it is is never asked.
   removed grey search was 0.059 D off) and the same `frame_pixels` feed the
   film-type detection (`film_type`). No model named, or a model error, FAILS
   the roll unless a base was set by hand (a user override always wins); `main()`
-  stops first when the preset names no model or it can't load.
+  stops first when the preset names no model or it can't load. **Non-film
+  reference frames are left out (2026-12-26, roll 2103-1):** a lightfield /
+  light-box shot through the empty scanner is NOT a film frame — it has no orange
+  film mask, so on a COLOUR roll it cannot be the film base (its one huge neutral
+  bright cell won the roll's base and painted every frame wrong). `film_base_nn.
+  frame_rg` = the frame's own median log10(R/G) of its bright pixels (+0.3…+0.6
+  on every colour film frame, ~0 on the neutral reference shot);
+  `non_film_frame_mask` skips frames below `BW_RG_MAX` on colour rolls only
+  (B&W rolls are neutral frame by frame: never skipped; all-skipped falls back
+  to all), `process_roll_prefix` rebuilds the cells over the film frames only
+  and records their stems in `film_base.nn.ignored_frames` (when any); the Rust
+  pipeline + `--film-base-predict` mirror it. `film_base_nn_dataset` (VERSION 5)
+  filters the same way.
 - **Ground truth**: the roll's approved base (`rqt._load_gt_film_base`, the
   retired `film_base` kind's target). The 4 night rolls of
   2026-11-30 the user opened (2410-1 + 2406-07-1 with an override; 2404-06-1 +

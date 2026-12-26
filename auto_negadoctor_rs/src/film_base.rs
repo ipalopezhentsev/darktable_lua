@@ -830,6 +830,41 @@ pub fn film_type(cells: &RollCells) -> (bool, f64) {
     (pooled < BW_RG_MAX && med < BW_RG_MAX, med)
 }
 
+/// Python `frame_rg`: a frame's OWN orange-mask statistic - the median
+/// log10(R/G) of its kept bright pixels. Every colour negative frame's
+/// brightest pixels carry the orange mask (~+0.3..+0.6); a blank neutral
+/// lightfield / light-box reference shot through the empty scanner is ~0.
+pub fn frame_rg(fp: &FramePixels) -> f64 {
+    if fp.l.is_empty() {
+        return f64::NAN;
+    }
+    let mut v: Vec<f64> = fp.l.iter().map(|p| p[0] as f64 - p[1] as f64).collect();
+    median(&mut v)
+}
+
+/// Python `non_film_frame_mask`: true for NON-film frames. On a COLOUR roll a
+/// neutral reference frame (frame_rg below BW_RG_MAX - a lightfield /
+/// light-box shot through the empty scanner, no orange film mask) cannot be
+/// the film base nor feed the film-base cells. A B&W roll is neutral frame by
+/// frame, so nothing is excluded there. All-true falls back to all-false.
+pub fn non_film_frame_mask(frames: &[FramePixels], bw: bool) -> Vec<bool> {
+    let n = frames.len();
+    if bw || n == 0 {
+        return vec![false; n];
+    }
+    let skip: Vec<bool> = frames
+        .iter()
+        .map(|fp| {
+            let rg = frame_rg(fp);
+            rg.is_finite() && rg < BW_RG_MAX
+        })
+        .collect();
+    if skip.iter().all(|&b| b) {
+        return vec![false; n];
+    }
+    skip
+}
+
 // ---------------------------------------------------------------------------
 // erf (fdlibm / musl) for exact GELU parity with scipy.special.erf
 // ---------------------------------------------------------------------------

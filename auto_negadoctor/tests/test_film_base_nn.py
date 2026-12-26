@@ -213,6 +213,60 @@ def test_model_io(tmp):
             check(f"a wrong {why} is refused", True)
 
 
+def test_lightfield_frame(tmp):
+    print("a neutral lightfield/light-box frame on a colour roll is not the film base:")
+    from test_bw import _make_roll, crop_fallback, ORANGE_TINT, BW_TINT, _write_tiff
+    base = np.array([1.2, 0.66, 0.38])
+    pix, _s, _f = synth_roll(base, n=3, seed=6)
+    white = fbn.frame_pixels(np.full((120, 160, 3), 0.9, dtype=np.float32), 1.0)
+    check("frame_rg: orange film frames are positive, a neutral reference shot ~0",
+          all(fbn.frame_rg(p) > fbn.BW_RG_MAX for p in pix)
+          and abs(fbn.frame_rg(white)) < 1e-3,
+          [round(fbn.frame_rg(p), 4) for p in pix] + [round(fbn.frame_rg(white), 4)])
+    mask = fbn.non_film_frame_mask(list(pix) + [white])
+    check("non_film_frame_mask skips only the neutral frame",
+          list(mask) == [False] * len(pix) + [True], list(mask))
+    check("...and a B&W roll skips nothing (neutral frame by frame)",
+          not fbn.non_film_frame_mask([white, white], bw=True).any())
+
+    m = random_model(seed=11)
+    d = Path(tmp) / "lf_fb_model"
+    m.save(d)
+    cfg = an.DEFAULT_TUNING._replace(FILM_BASE_NN_MODEL=str(d))
+    with tempfile.TemporaryDirectory() as rt, crop_fallback():
+        paths = _make_roll(rt, ORANGE_TINT, n=3, w=240, h=180)
+        lf = os.path.join(rt, "lightfield.tif")
+        _write_tiff(lf, np.full((180, 240, 3), 0.9, dtype=np.float32))
+        pre = an.process_roll_prefix(paths + [lf], {}, cfg=cfg)
+        bn = pre.get("base_nn") or {}
+        check("the prefix leaves the lightfield frame out of the film base",
+              bn.get("ignored_frames") == ["lightfield"]
+              and pre.get("winner_stem") != "lightfield"
+              and "rgb_norm" in bn, bn.get("ignored_frames"))
+        good = [f for f in pre["frames"]
+                if not f.get("error") and f["stem"] != "lightfield"]
+        lins = [an.load_frame(f["path"], f.get("vignette"))[1] for f in good]
+        want = m.predict_roll(
+            [fbn.frame_pixels(lin, f["exposure_factor"]) for lin, f in zip(lins, good)],
+            [f["stem"] for f in good],
+            [f["exposure_factor"] for f in good])
+        check("...and predicts exactly as on the roll without it",
+              np.allclose(pre["winner_rgb"], want["winner_rgb"], rtol=1e-12)
+              and pre["winner_stem"] == want["winner_stem"],
+              f"{pre.get('winner_stem')} vs {want['winner_stem']}")
+        check("the ignored reference frame is still in the roll's frames",
+              any(f["stem"] == "lightfield" for f in pre["frames"]))
+
+    with tempfile.TemporaryDirectory() as rt, crop_fallback():
+        paths = _make_roll(rt, BW_TINT, n=3, w=240, h=180)
+        lf = os.path.join(rt, "lightfield.tif")
+        _write_tiff(lf, np.full((180, 240, 3), 0.9, dtype=np.float32))
+        pre = an.process_roll_prefix(paths + [lf], {}, cfg=cfg)
+        check("B&W roll: a neutral frame is NOT treated as a non-film frame",
+              pre["bw"] and "ignored_frames" not in (pre.get("base_nn") or {}),
+              (pre.get("base_nn") or {}).get("ignored_frames"))
+
+
 def test_process_roll(tmp):
     print("process_roll with the film_base stage's FILM_BASE_NN_MODEL:")
     from test_bw import _make_roll, crop_fallback, ORANGE_TINT, BW_TINT
@@ -642,6 +696,7 @@ def main():
     test_schema_field()
     with tempfile.TemporaryDirectory() as tmp:
         test_model_io(tmp)
+        test_lightfield_frame(tmp)
         test_process_roll(tmp)
         test_discovery(tmp)
         test_end_to_end(tmp)

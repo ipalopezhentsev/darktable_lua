@@ -1464,7 +1464,23 @@ def process_roll_prefix(image_paths, exif_by_stem, progress=None,
 
     base_nn = None
     if nn_base_wanted:
-        base_nn = _nn_film_base(cfg, good, bw_active, cells)
+        base_good, base_cells, ignored = good, cells, []
+        if good and not bw_active:
+            # A neutral reference frame on a COLOUR roll (a lightfield /
+            # light-box shot through the empty scanner: no orange film mask)
+            # cannot be the film base: drop it from the film-base prediction
+            # and rebuild the cells over the film frames only (roll 2103-1).
+            with_pix = [f for f in good if f.get("_fbn") is not None]
+            skip = _fbn.non_film_frame_mask([f["_fbn"] for f in with_pix])
+            if skip.any():
+                ignored = [f["stem"] for f, s in zip(with_pix, skip) if s]
+                print(f"Film base: ignoring {len(ignored)} non-film frame(s) "
+                      f"without the colour film's orange mask: "
+                      f"{', '.join(ignored)}")
+                base_good = [f for f, s in zip(with_pix, skip) if not s]
+                base_cells = None
+        base_nn = _nn_film_base(cfg, base_good, bw_active, base_cells,
+                                ignored=ignored)
         if "rgb_norm" in base_nn:
             winner_stem = base_nn["winner_stem"]
             winner_rgb = list(base_nn["winner_rgb"])
@@ -1615,13 +1631,15 @@ def scanner_banding(frames, workers=None):
                         **({"note": pinfo["note"]} if pinfo.get("note") else {})}}
 
 
-def _nn_film_base(cfg, frames, bw, cells=None):
+def _nn_film_base(cfg, frames, bw, cells=None, ignored=None):
     """The NN film base (specs/10) for the prefix: the model's roll-wide base +
     provenance. Runs on colour AND black & white rolls (bw: see
     film_base_nn.predict_cells). `cells` = the roll_cells() of exactly these
-    frames' pixels when the film-type detection already built them. Returns a
-    dict with `error` (the roll then fails) or with rgb_norm / winner_stem /
-    winner_rgb / winner_factor / rect."""
+    frames' pixels when the film-type detection already built them. `ignored` =
+    stems of non-film frames left out (neutral lightfield reference shots on a
+    colour roll); recorded in the provenance when present. Returns a dict with
+    `error` (the roll then fails) or with rgb_norm / winner_stem / winner_rgb /
+    winner_factor / rect."""
     import film_base_nn as _fbn
     name = cfg.FILM_BASE_NN_MODEL
     use = [f for f in frames if f.get("_fbn") is not None]
@@ -1649,6 +1667,8 @@ def _nn_film_base(cfg, frames, bw, cells=None):
         rect = [int(round(cx * sx)), int(round(cy * sy)),
                 max(int(round(cw_ * sx)), 1), max(int(round(chh * sy)), 1)]
     out = dict(res, rect=rect, bw=bool(bw))
+    if ignored:
+        out["ignored_frames"] = list(ignored)
     out.pop("winner_index", None)
     return out
 

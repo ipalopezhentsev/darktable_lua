@@ -212,6 +212,36 @@ def film_type(cells):
     return bw, {"median_rg": round(med, 4), "threshold": BW_RG_MAX}
 
 
+def frame_rg(fp):
+    """A frame's OWN orange-mask statistic: the median log10(R/G) of its kept
+    bright pixels. Every colour negative frame's brightest pixels carry the
+    orange mask (~+0.3..+0.6); a blank neutral lightfield / light-box reference
+    frame shot through the empty scanner is ~0."""
+    L = fp.get("L")
+    if L is None or len(L) == 0:
+        return float("nan")
+    L = np.asarray(L, np.float64)
+    return float(np.median(L[:, 0] - L[:, 1]))
+
+
+def non_film_frame_mask(frames, bw=False):
+    """Boolean mask (one per frame) of NON-film frames: on a COLOUR roll a
+    neutral reference frame (frame_rg below BW_RG_MAX — a lightfield /
+    light-box shot through the empty scanner, no orange film mask) cannot be
+    the film base nor feed the film-base cells: its one huge bright neutral
+    cell otherwise wins the roll's base (roll 2103-1). A B&W roll is neutral
+    frame by frame, so nothing is excluded there. If every frame would be
+    excluded, keep them all (the roll stays analysable)."""
+    n = len(frames)
+    if bw or n == 0:
+        return np.zeros(n, dtype=bool)
+    skip = np.array([np.isfinite(rg) and rg < BW_RG_MAX
+                     for rg in (frame_rg(fp) for fp in frames)], dtype=bool)
+    if skip.all():
+        return np.zeros(n, dtype=bool)
+    return skip
+
+
 # ---------------------------------------------------------------------------
 # Pooling: score-weighted colour of the densest scored cluster
 # ---------------------------------------------------------------------------

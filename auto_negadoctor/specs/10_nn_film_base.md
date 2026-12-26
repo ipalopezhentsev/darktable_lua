@@ -217,6 +217,16 @@ The recorded analytical baseline on the same 8 rolls is
     the largest rectangle (`_largest_mask_rect`) of that frame's pixels within
     0.02 D of the predicted colour. Later GT sessions re-measure "the approved
     base" over this rect.
+  - **Non-film reference frames on a colour roll (2026-12-26, roll 2103-1):** a
+    blank lightfield / light-box shot through the empty scanner has no orange
+    film mask, so it is not a film frame and cannot be the film base.
+    `frame_rg` = a frame's own median log10(R/G) (+0.3…+0.6 on every colour
+    negative frame, ~0 on the neutral reference shot); `non_film_frame_mask`
+    skips frames below `BW_RG_MAX` on colour rolls only (never on B&W, never all
+    frames). The cells are rebuilt over the film frames only, and the skipped
+    stems are recorded in `film_base.nn.ignored_frames`. The Rust pipeline +
+    `--film-base-predict` mirror it; `film_base_nn_dataset` VERSION 5 filters the
+    same way.
 - **Fallbacks:**
   - B&W rolls skip the model (`skipped`).
   - A model error keeps the analytical base (`error`, plus a warning).

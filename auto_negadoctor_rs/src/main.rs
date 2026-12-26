@@ -382,8 +382,35 @@ fn film_base_compute(
     let model_name = model_name.ok_or_else(|| anyhow::anyhow!("no film-base model named in the session"))?;
     let bw = bw.unwrap_or(false);
     let model = fb::get_model(&model_name, Some(dir))?;
-    let cells = fb::roll_cells(&fps)?;
+    let mut cells = fb::roll_cells(&fps)?;
     let (ft_bw, ft_med) = fb::film_type(&cells);
+    let mut ignored_frames: Vec<String> = Vec::new();
+    if !bw {
+        let skip = fb::non_film_frame_mask(&fps, false);
+        if skip.iter().any(|&b| b) {
+            let old_fps = std::mem::take(&mut fps);
+            let old_stems = std::mem::take(&mut stems);
+            let old_factors = std::mem::take(&mut factors);
+            let old_dims = std::mem::take(&mut dims);
+            for ((((fp, stem), factor), dim), &b) in old_fps
+                .into_iter()
+                .zip(old_stems)
+                .zip(old_factors)
+                .zip(old_dims)
+                .zip(skip.iter())
+            {
+                if b {
+                    ignored_frames.push(stem);
+                } else {
+                    fps.push(fp);
+                    stems.push(stem);
+                    factors.push(factor);
+                    dims.push(dim);
+                }
+            }
+            cells = fb::roll_cells(&fps)?;
+        }
+    }
     let pred = model.predict_roll(&fps, &stems, &factors, bw, Some(&cells))?;
     let wi = pred.winner_index;
     let (ww, wh) = dims[wi];
@@ -403,7 +430,7 @@ fn film_base_compute(
     } else {
         None
     };
-    let rec = serde_json::json!({
+    let mut rec = serde_json::json!({
         "rgb_norm": pred.rgb_norm,
         "winner_stem": pred.winner_stem,
         "winner_factor": pred.winner_factor,
@@ -414,6 +441,9 @@ fn film_base_compute(
         "rect": rect,
         "bw": bw,
     });
+    if !ignored_frames.is_empty() {
+        rec["ignored_frames"] = serde_json::json!(ignored_frames);
+    }
     // Python film_base_nn.film_type records round(med, 4)
     let ft_med = format!("{:.4}", ft_med).parse::<f64>().unwrap_or(ft_med);
     let ft = serde_json::json!({
