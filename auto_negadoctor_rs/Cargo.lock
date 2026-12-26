@@ -108,6 +108,7 @@ dependencies = [
  "egui",
  "flate2",
  "image",
+ "raw-window-handle",
  "rayon",
  "serde",
  "serde_json",

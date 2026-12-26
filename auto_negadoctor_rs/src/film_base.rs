@@ -771,35 +771,63 @@ pub fn roll_cells(frames: &[FramePixels]) -> Result<RollCells> {
     })
 }
 
-/// Python `film_type`: (bw, median log10 R/G of the roll's bright cells).
-pub fn film_type(cells: &RollCells) -> (bool, f64) {
-    let nc = cells.x.len();
-    let mut order: Vec<usize> = (0..nc).collect();
-    order.sort_by(|&a, &b| {
-        let ra = cells.x[a][I_RG];
-        let rb = cells.x[b][I_RG];
-        ra.total_cmp(&rb).then_with(|| a.cmp(&b))
-    });
+fn weighted_median(vals: &[f64], weights: &[f64]) -> f64 {
+    let n = vals.len();
+    if n == 0 {
+        return f64::NAN;
+    }
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&a, &b| vals[a].total_cmp(&vals[b]).then_with(|| a.cmp(&b)));
+    let total: f64 = weights.iter().sum();
+    let half = total / 2.0;
     let mut c = 0.0f64;
-    let half = {
-        let total: f64 = cells.cnt.iter().map(|&v| v as f64).sum();
-        total / 2.0
-    };
-    let mut found = None;
     for &i in &order {
-        c += cells.cnt[i] as f64;
-        if found.is_none() && c >= half {
-            found = Some(cells.x[i][I_RG]);
+        c += weights[i];
+        if c >= half {
+            return vals[i];
         }
     }
-    let med = found.unwrap_or_else(|| {
-        if order.is_empty() {
-            f64::NAN
-        } else {
-            cells.x[order[order.len() - 1]][I_RG]
+    vals[order[n - 1]]
+}
+
+/// Python `film_type`: (bw, per-frame median log10 R/G of the roll's bright
+/// cells). B&W requires BOTH the pooled (mass-weighted) median and the
+/// unweighted median of each frame's own mass-weighted median to be below
+/// BW_RG_MAX: a few reference frames (a blank lightfield/light-box shot is one
+/// neutral, very bright cell with huge mass) cannot outvote the roll's colour
+/// film, while a B&W roll is neutral frame by frame.
+pub fn film_type(cells: &RollCells) -> (bool, f64) {
+    let nc = cells.x.len();
+    let rg: Vec<f64> = cells.x.iter().map(|x| x[I_RG]).collect();
+    let w: Vec<f64> = cells.cnt.iter().map(|&v| v as f64).collect();
+    let pooled = weighted_median(&rg, &w);
+    let mut med = pooled;
+    if !cells.pair_frame.is_empty() {
+        let mut frames: Vec<usize> = cells.pair_frame.clone();
+        frames.sort_unstable();
+        frames.dedup();
+        let mut fmeds: Vec<f64> = Vec::with_capacity(frames.len());
+        for fi in frames {
+            let mut vals: Vec<f64> = Vec::new();
+            let mut ws: Vec<f64> = Vec::new();
+            for k in 0..cells.pair_frame.len() {
+                if cells.pair_frame[k] == fi {
+                    let ci = cells.pair_cell[k];
+                    if ci < nc {
+                        vals.push(rg[ci]);
+                        ws.push(cells.pair_cnt[k] as f64);
+                    }
+                }
+            }
+            if !vals.is_empty() {
+                fmeds.push(weighted_median(&vals, &ws));
+            }
         }
-    });
-    (med < BW_RG_MAX, med)
+        if !fmeds.is_empty() {
+            med = median(&mut fmeds);
+        }
+    }
+    (pooled < BW_RG_MAX && med < BW_RG_MAX, med)
 }
 
 // ---------------------------------------------------------------------------

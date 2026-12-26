@@ -34,7 +34,7 @@
 ## Resolution independence (image-analysis code)
 
 The analysis scripts run on darktable exports whose pixel size is a free knob
-(e.g. `EXPORT_MAX_WIDTH` in the Lua side). Detection MUST behave the same
+(e.g. `EXPORT_MAX_SIDE` in the Lua side). Detection MUST behave the same
 regardless of that size — a constant tied to the absolute export resolution is
 a bug (it silently changes detection when the export width changes).
 

@@ -60,10 +60,11 @@ script_data.destroy_method = nil
 script_data.restart = nil
 script_data.show = nil
 
--- Analysis export size. auto_negadoctor.py is resolution-invariant (its
--- size-dependent constants are fractions of the frame), so this can be
+-- Analysis export size (the LONGEST side, landscape or portrait, so every
+-- frame gets about the same pixels). auto_negadoctor.py is resolution-invariant
+-- (its size-dependent constants are fractions of the frame), so this can be
 -- changed freely without retuning anything.
-local EXPORT_MAX_WIDTH = 2000
+local EXPORT_MAX_SIDE = 2000
 
 -- darktable export color profile codes (dt_colorspaces_color_profile_type_t)
 local DT_COLORSPACE_LIN_REC2020 = 4
@@ -561,8 +562,8 @@ end
 -- Everything about the export that is not in the XMP. Bump the trailing version
 -- whenever the export recipe changes (format, size, profile) so old exports are
 -- never reused for a different recipe.
-local EXPORT_SETTINGS_SIG = string.format("w=%d|tiff32|icc=%d|v1",
-  EXPORT_MAX_WIDTH, DT_COLORSPACE_LIN_REC2020)
+local EXPORT_SETTINGS_SIG = string.format("long=%d|tiff32|icc=%d|v2",
+  EXPORT_MAX_SIDE, DT_COLORSPACE_LIN_REC2020)
 
 -- source raw path -> export dir of its latest kept analysis export
 local EXPORT_INDEX = (os.getenv("TEMP") or os.getenv("TMP") or "/tmp")
@@ -1694,9 +1695,25 @@ local function export_and_detect(images, debug_ui_mode, annotate_apply, rust_ui)
 
     local export_ok, export_err = pcall(function()
       for i, image in ipairs(images) do
-        local scale = EXPORT_MAX_WIDTH / image.width
-        format.max_width = EXPORT_MAX_WIDTH
-        format.max_height = math.floor(image.height * scale)
+        -- cap the LONGEST side at EXPORT_MAX_SIDE (landscape and portrait get
+        -- the same pixel count). darktable takes scale = min(max_width/width,
+        -- max_height/height, 1) and floor(scale * side); the short side's box
+        -- is floored like the old width cap, so the export scale is the same
+        -- short-side ratio the analysis models (banding.export_scale).
+        local long_side = math.max(image.width, image.height)
+        if long_side > EXPORT_MAX_SIDE then
+          local scale = EXPORT_MAX_SIDE / long_side
+          if image.width >= image.height then
+            format.max_width = EXPORT_MAX_SIDE
+            format.max_height = math.max(1, math.floor(image.height * scale))
+          else
+            format.max_width = math.max(1, math.floor(image.width * scale))
+            format.max_height = EXPORT_MAX_SIDE
+          end
+        else
+          format.max_width = image.width
+          format.max_height = image.height
+        end
 
         local base_name = image.filename:match("(.+)%..+$") or image.filename
         local safe_name = df.sanitize_filename(base_name)

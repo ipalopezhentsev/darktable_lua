@@ -180,15 +180,36 @@ BW_RG_MAX = 0.15
 _I_RG = FEATURE_NAMES.index("rg")
 
 
+def _weighted_median(vals, weights):
+    o = np.argsort(vals, kind="stable")
+    c = np.cumsum(weights[o])
+    return float(vals[o][min(int(np.searchsorted(c, c[-1] / 2.0)), len(o) - 1)])
+
+
 def film_type(cells):
-    """-> (bw, info) from roll_cells(): bw = the bright cells' mass-weighted
-    median log10(R/G) is below BW_RG_MAX."""
+    """-> (bw, info) from roll_cells(): bw = BOTH the cells' mass-weighted
+    median log10(R/G) and the per-frame median of each frame's own
+    mass-weighted median are below BW_RG_MAX. The per-frame statistic keeps a
+    few reference frames (a blank lightfield/light-box shot is one neutral,
+    very bright cell with huge mass) from outvoting the roll's colour film;
+    every frame of a colour negative has the orange mask on its bright pixels,
+    while a B&W roll is neutral frame by frame."""
     rg = np.asarray(cells["X"][:, _I_RG], np.float64)
     w = np.asarray(cells["cnt"], np.float64)
-    o = np.argsort(rg, kind="stable")
-    c = np.cumsum(w[o])
-    med = float(rg[o][min(int(np.searchsorted(c, c[-1] / 2.0)), len(o) - 1)])
-    return med < BW_RG_MAX, {"median_rg": round(med, 4), "threshold": BW_RG_MAX}
+    pooled = _weighted_median(rg, w)
+    med = pooled
+    pf = cells.get("pair_frame")
+    if pf is not None and len(pf):
+        pc = np.asarray(cells["pair_cell"])
+        pw = np.asarray(cells["pair_cnt"], np.float64)
+        fmeds = []
+        for fi in np.unique(pf):
+            m = pf == fi
+            fmeds.append(_weighted_median(rg[pc[m]], pw[m]))
+        if fmeds:
+            med = float(np.median(fmeds))
+    bw = pooled < BW_RG_MAX and med < BW_RG_MAX
+    return bw, {"median_rg": round(med, 4), "threshold": BW_RG_MAX}
 
 
 # ---------------------------------------------------------------------------

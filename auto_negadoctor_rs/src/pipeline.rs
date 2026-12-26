@@ -1190,25 +1190,6 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
     } else {
         None
     };
-    // scanner source files: warm-decode them in the background while the
-    // earlier stages (vignette, exports) run; they are only needed later
-    let mut prefetch: Option<banding_analysis::RawPrefetch> = None;
-    if let Some(bp) = band_prog.as_ref() {
-        // existence checks on a network share are slow (metadata round trip):
-        // run them in parallel and once
-        let checks: Vec<(String, String, bool)> = stem_to_src
-            .par_iter()
-            .map(|(s, p)| (s.clone(), p.clone(), Path::new(p).is_file()))
-            .collect();
-        let mut existing = std::collections::HashMap::new();
-        for (s, p, ok) in checks {
-            if ok {
-                existing.insert(s, p);
-            }
-        }
-        prefetch = banding_analysis::start_prefetch(&existing, Some(bp.clone()));
-    }
-
     // ---- Stage 0: roll-wide vignette ----
     let t_stage = Instant::now();
     let on_vig = || prog.tick(w_vig);
@@ -1338,8 +1319,7 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
             fr.band_profile = None;
         }
         let bp = band_prog.as_ref().unwrap();
-        let band_res = banding_analysis::scanner_banding(&profiles, &stem_to_src, &scan_dirs, prefetch.as_ref(), Some(bp.as_ref()));
-        drop(prefetch.take());
+        let band_res = banding_analysis::scanner_banding(&profiles, &stem_to_src, &scan_dirs, Some(bp.as_ref()));
         if let Some(res) = band_res {
             for fr in frames.iter_mut() {
                 if fr.error.is_none() {
@@ -1358,7 +1338,6 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
         }
         bp.finish();
     }
-    drop(prefetch);
     mark!("scanner_banding", t_stage);
     let t_stage = Instant::now();
 

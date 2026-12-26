@@ -10,7 +10,7 @@ use rayon::prelude::*;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
@@ -558,6 +558,14 @@ impl RawImage {
             RawData::F32(v) => v[idx],
         }
     }
+
+    fn mem_bytes(&self) -> usize {
+        match &self.data {
+            RawData::U8(v) => v.len(),
+            RawData::U16(v) => v.len() * 2,
+            RawData::F32(v) => v.len() * 4,
+        }
+    }
 }
 
 fn raw_from_tiff(path: &Path) -> Result<RawImage, String> {
@@ -617,6 +625,235 @@ fn raw_from_tiff(path: &Path) -> Result<RawImage, String> {
     Ok(RawImage { w, h, channels, scale, data })
 }
 
+/// A scanner file is a full-resolution 16-bit RGB TIFF (58–200 MB compressed,
+/// 50–200 MB decoded — plus the read buffer).  Each frame's raw is needed by
+/// three passes (main-stripe measurement, faint-pattern preparation, offset
+/// rows); on a NAS those reads dominate the analysis time.  Cache the decoded
+/// raws up to a budget derived from the machine's free/total memory (leaving
+/// headroom for exports, PFrame buffers and the OS), so a small/moderate roll
+/// (e.g. 2208-1: 38 × 50 MB ≈ 1.9 GB) is read once, while a huge one
+/// (2103-1: 40 × 200 MB) only caches what safely fits and falls back to
+/// rereads — never the old unbounded ~8 GB prefetch that OOM-killed it.
+struct RawCacheEntry {
+    raw: Arc<RawImage>,
+    bytes: usize,
+    last_use: u64,
+}
+
+pub struct RawCache {
+    budget: usize,
+    inner: Mutex<RawCacheInner>,
+    hits: AtomicU64,
+    misses: AtomicU64,
+}
+
+struct RawCacheInner {
+    entries: HashMap<String, RawCacheEntry>,
+    bytes: usize,
+    tick: u64,
+}
+
+#[cfg(windows)]
+fn raw_cache_budget_bytes() -> usize {
+    use std::ffi::c_void;
+    #[repr(C)]
+    struct MemoryStatusEx {
+        dw_length: u32,
+        dw_memory_load: u32,
+        ull_total_phys: u64,
+        ull_avail_phys: u64,
+        ull_total_page_file: u64,
+        ull_avail_page_file: u64,
+        ull_total_virtual: u64,
+        ull_avail_virtual: u64,
+        ull_avail_extended_virtual: u64,
+    }
+    #[repr(C)]
+    struct ProcessMemoryCounters {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalMemoryStatusEx(buffer: *mut MemoryStatusEx) -> i32;
+        fn GetCurrentProcess() -> *mut c_void;
+        fn K32GetProcessMemoryInfo(
+            process: *mut c_void,
+            counters: *mut ProcessMemoryCounters,
+            cb: u32,
+        ) -> i32;
+    }
+    unsafe {
+        let mut ms: MemoryStatusEx = std::mem::zeroed();
+        ms.dw_length = std::mem::size_of::<MemoryStatusEx>() as u32;
+        if GlobalMemoryStatusEx(&mut ms) == 0 {
+            return 512 * 1024 * 1024;
+        }
+        let mut pmc: ProcessMemoryCounters = std::mem::zeroed();
+        pmc.cb = std::mem::size_of::<ProcessMemoryCounters>() as u32;
+        let mut ws: u64 = 0;
+        if K32GetProcessMemoryInfo(GetCurrentProcess(), &mut pmc, pmc.cb) != 0 {
+            ws = pmc.working_set_size as u64;
+        }
+        if ws == 0 {
+            ws = 1536 * 1024 * 1024; // be conservative if the query failed
+        }
+        // use at most 62% of physical RAM for our growth (cache + working
+        // buffers), minus what the process already holds and 600 MB for the
+        // per-frame PFrame/strip buffers; never eat into the last 2 GB of
+        // system commit.
+        let phys_cap = ms.ull_total_phys as f64 * 0.62 - ws as f64 - 600.0 * 1024.0 * 1024.0;
+        let commit_cap = ms.ull_avail_page_file as f64 - 2.0 * 1024.0 * 1024.0 * 1024.0;
+        phys_cap.min(commit_cap).max(0.0) as usize
+    }
+}
+
+#[cfg(not(windows))]
+fn raw_cache_budget_bytes() -> usize {
+    512 * 1024 * 1024
+}
+
+impl RawCache {
+    fn new() -> Self {
+        let mut budget = raw_cache_budget_bytes();
+        if let Ok(v) = std::env::var("NEGA_RAW_CACHE_MB") {
+            if let Ok(mb) = v.trim().parse::<usize>() {
+                budget = mb.saturating_mul(1024 * 1024);
+            }
+        }
+        if prof_on() {
+            println!(
+                "PROFILE|raw_cache_budget|{} MB",
+                budget as f64 / (1024.0 * 1024.0)
+            );
+        }
+        Self {
+            budget,
+            inner: Mutex::new(RawCacheInner { entries: HashMap::new(), bytes: 0, tick: 0 }),
+            hits: AtomicU64::new(0),
+            misses: AtomicU64::new(0),
+        }
+    }
+
+    fn contains(&self, stem: &str) -> bool {
+        self.inner
+            .lock()
+            .map(|g| g.entries.contains_key(stem))
+            .unwrap_or(false)
+    }
+
+    fn get(&self, stem: &str) -> Option<Arc<RawImage>> {
+        let mut g = self.inner.lock().ok()?;
+        g.tick += 1;
+        let tick = g.tick;
+        let hit = g.entries.get_mut(stem).map(|e| {
+            e.last_use = tick;
+            e.raw.clone()
+        });
+        if hit.is_some() {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.misses.fetch_add(1, Ordering::Relaxed);
+        }
+        hit
+    }
+
+    fn insert(&self, stem: &str, raw: Arc<RawImage>) {
+        let bytes = raw.mem_bytes();
+        if self.budget == 0 || bytes > self.budget {
+            return;
+        }
+        let Ok(mut g) = self.inner.lock() else { return };
+        g.tick += 1;
+        let tick = g.tick;
+        if let Some(old) = g.entries.remove(stem) {
+            g.bytes = g.bytes.saturating_sub(old.bytes);
+        }
+        while g.bytes + bytes > self.budget && !g.entries.is_empty() {
+            let victim = g
+                .entries
+                .iter()
+                .min_by_key(|(_, e)| e.last_use)
+                .map(|(k, _)| k.clone());
+            let Some(k) = victim else { break };
+            if let Some(e) = g.entries.remove(&k) {
+                g.bytes = g.bytes.saturating_sub(e.bytes);
+            }
+        }
+        if g.bytes + bytes <= self.budget {
+            g.entries.insert(
+                stem.to_string(),
+                RawCacheEntry { raw, bytes, last_use: tick },
+            );
+            g.bytes += bytes;
+        }
+    }
+
+    fn report(&self) {
+        if prof_on() {
+            let (entries, bytes) = self
+                .inner
+                .lock()
+                .map(|g| (g.entries.len(), g.bytes))
+                .unwrap_or((0, 0));
+            println!(
+                "PROFILE|raw_cache|hits {} misses {} entries {} MB {:.1}",
+                self.hits.load(Ordering::Relaxed),
+                self.misses.load(Ordering::Relaxed),
+                entries,
+                bytes as f64 / (1024.0 * 1024.0)
+            );
+        }
+    }
+}
+
+/// A scanner file is a full-resolution 16-bit RGB TIFF (58–200 MB compressed,
+/// 50–200 MB decoded — plus the read buffer). Keeping all of a roll's decoded
+/// scanner files resident (the old prefetch cache) took ~8 GB for 39 frames
+/// and OOM-killed the analysis on a 6.9 GB machine. Decode on demand and cap
+/// the number of concurrent decodes so at most a couple of ~400 MB reads are
+/// in flight at once.
+struct RawReadGuard;
+
+static RAW_READ_GATE: std::sync::OnceLock<(Mutex<usize>, Condvar)> = std::sync::OnceLock::new();
+
+fn raw_read_slots() -> usize {
+    std::env::var("NEGA_RAW_READERS")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(2)
+}
+
+fn acquire_raw_read_slot() -> RawReadGuard {
+    let (lock, cv) = RAW_READ_GATE.get_or_init(|| (Mutex::new(0), Condvar::new()));
+    let max = raw_read_slots();
+    let mut n = lock.lock().unwrap();
+    while *n >= max {
+        n = cv.wait(n).unwrap();
+    }
+    *n += 1;
+    RawReadGuard
+}
+
+impl Drop for RawReadGuard {
+    fn drop(&mut self) {
+        if let Some((lock, cv)) = RAW_READ_GATE.get() {
+            let mut n = lock.lock().unwrap();
+            *n = n.saturating_sub(1);
+            cv.notify_one();
+        }
+    }
+}
+
 fn read_raw(path: &Path) -> Result<RawImage, String> {
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
     if ext == "tif" || ext == "tiff" {
@@ -627,159 +864,6 @@ fn read_raw(path: &Path) -> Result<RawImage, String> {
     let (w, h) = (rgb.width() as usize, rgb.height() as usize);
     let data = RawData::U8(rgb.into_raw());
     Ok(RawImage { w, h, channels: 3, scale: 255.0, data })
-}
-
-enum PrefetchSlot {
-    Pending,
-    InProgress,
-    Ready(Result<Arc<RawImage>, String>),
-}
-
-struct PrefetchInner {
-    map: Mutex<HashMap<String, PrefetchSlot>>,
-    cv: Condvar,
-    stop: AtomicBool,
-    progress: Option<Arc<BandProgress>>,
-}
-
-impl PrefetchInner {
-    fn tick_one(&self) {
-        if let Some(p) = &self.progress {
-            p.tick(PROG_MAIN_READ);
-        }
-    }
-}
-
-/// Background reader for the scanner source files: starts decoding them
-/// while the earlier pipeline stages (which only need the exports) run, so
-/// the SMB read time overlaps CPU work.  `get` returns the decoded frame,
-/// claiming a not-yet-started file itself when the prefetch has not reached
-/// it yet.
-pub struct RawPrefetch {
-    inner: Arc<PrefetchInner>,
-    workers: Vec<std::thread::JoinHandle<()>>,
-}
-
-pub(crate) fn start_prefetch(
-    sources: &HashMap<String, String>,
-    progress: Option<Arc<BandProgress>>,
-) -> Option<RawPrefetch> {
-    if sources.is_empty() {
-        return None;
-    }
-    let mut map = HashMap::new();
-    let mut paths = HashMap::new();
-    // read the smallest source files first: progress ticks start early even
-    // when one frame is a much larger scan (raw0000 etc.)
-    let mut order: Vec<(u64, String)> = sources
-        .keys()
-        .map(|s| {
-            let size = std::fs::metadata(&sources[s]).map(|m| m.len()).unwrap_or(u64::MAX);
-            (size, s.clone())
-        })
-        .collect();
-    order.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    let order: Vec<String> = order.into_iter().map(|(_, s)| s).collect();
-    for stem in &order {
-        map.insert(stem.clone(), PrefetchSlot::Pending);
-        paths.insert(stem.clone(), PathBuf::from(&sources[stem]));
-    }
-    let inner = Arc::new(PrefetchInner {
-        map: Mutex::new(map),
-        cv: Condvar::new(),
-        stop: AtomicBool::new(false),
-        progress,
-    });
-    // SMB reads (the film-scanner originals live on a NAS here) scale much
-    // better with a few more concurrent reads than with 4; the earlier stages
-    // they overlap are mostly CPU work on the 4 cores.
-    let nthreads = 8usize.min(order.len());
-    let mut workers = Vec::with_capacity(nthreads);
-    for _ in 0..nthreads {
-        let inner = inner.clone();
-        let paths = paths.clone();
-        let order = order.clone();
-        workers.push(std::thread::spawn(move || {
-            loop {
-                if inner.stop.load(Ordering::Relaxed) {
-                    break;
-                }
-                let next = {
-                    let mut map = inner.map.lock().unwrap();
-                    let mut picked = None;
-                    for stem in &order {
-                        if matches!(map.get(stem), Some(PrefetchSlot::Pending)) {
-                            map.insert(stem.clone(), PrefetchSlot::InProgress);
-                            picked = Some(stem.clone());
-                            break;
-                        }
-                    }
-                    picked
-                };
-                let Some(stem) = next else { break; };
-                let path = &paths[&stem];
-                let res = read_raw(path).map(Arc::new);
-                {
-                    let mut map = inner.map.lock().unwrap();
-                    map.insert(stem, PrefetchSlot::Ready(res));
-                }
-                inner.cv.notify_all();
-                inner.tick_one();
-            }
-        }));
-    }
-    Some(RawPrefetch { inner, workers })
-}
-
-impl RawPrefetch {
-    fn has(&self, stem: &str) -> bool {
-        self.inner.map.lock().map(|m| m.contains_key(stem)).unwrap_or(false)
-    }
-
-    fn get(&self, stem: &str, path: &Path) -> Result<Arc<RawImage>, String> {
-        let mut map = self.inner.map.lock().unwrap();
-        if !map.contains_key(stem) {
-            drop(map);
-            let res = read_raw(path).map(Arc::new);
-            self.inner.tick_one();
-            return res;
-        }
-        loop {
-            match map.get(stem) {
-                Some(PrefetchSlot::Ready(res)) => return res.clone(),
-                Some(PrefetchSlot::Pending) => {
-                    map.insert(stem.to_string(), PrefetchSlot::InProgress);
-                    drop(map);
-                    let res = read_raw(path).map(Arc::new);
-                    let mut map = self.inner.map.lock().unwrap();
-                    map.insert(stem.to_string(), PrefetchSlot::Ready(res.clone()));
-                    self.inner.cv.notify_all();
-                    drop(map);
-                    self.inner.tick_one();
-                    return res;
-                }
-                Some(PrefetchSlot::InProgress) => {
-                    map = self.inner.cv.wait(map).unwrap();
-                }
-                None => {
-                    drop(map);
-                    let res = read_raw(path).map(Arc::new);
-                    self.inner.tick_one();
-                    return res;
-                }
-            }
-        }
-    }
-}
-
-impl Drop for RawPrefetch {
-    fn drop(&mut self) {
-        self.inner.stop.store(true, Ordering::Relaxed);
-        self.inner.cv.notify_all();
-        for h in self.workers.drain(..) {
-            let _ = h.join();
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1528,15 +1612,13 @@ struct MainAnalysis {
     skipped: HashMap<String, String>,
     /// stems (profiles order) -> flag: needed frame
     healed: Vec<String>,
-    /// decoded scanner files kept for the pattern pass / offset columns
-    raws: HashMap<String, Arc<RawImage>>,
 }
 
 fn analyse_main(
     profiles: &[(String, Option<FrameProfile>)],
     sources: &HashMap<String, String>,
     log: bool,
-    prefetch: Option<&RawPrefetch>,
+    cache: &RawCache,
     prog: &BandProgress,
 ) -> MainAnalysis {
     let mut info_bands: Vec<BandInfo> = Vec::new();
@@ -1557,7 +1639,6 @@ fn analyse_main(
             corrected: 0,
             skipped,
             healed: Vec::new(),
-            raws: HashMap::new(),
         };
     }
     let stems: Vec<String> = profiles.iter()
@@ -1576,7 +1657,6 @@ fn analyse_main(
         stem: String,
         src: Option<SourceStrips>,
         err: Option<String>,
-        raw: Option<Arc<RawImage>>,
         decode_s: f64,
         strips_s: f64,
     }
@@ -1585,22 +1665,29 @@ fn analyse_main(
         let out = (|| -> ReadOut {
             let t0 = Instant::now();
             let path = Path::new(&sources[stem]);
-            let raw = match prefetch {
-                Some(pf) => pf.get(stem, path),
-                None => read_raw(path).map(Arc::new),
-            };
-            let raw = match raw {
-                Ok(r) => r,
-                Err(e) => {
-                    return ReadOut {
-                        stem: stem.clone(),
-                        src: None,
-                        err: Some(format!("scanner file unreadable: {}", e)),
-                        raw: None,
-                        decode_s: t0.elapsed().as_secs_f64(),
-                        strips_s: 0.0,
-                    };
-                }
+            let (raw, _slot) = if let Some(r) = cache.get(stem) {
+                (r, None)
+            } else {
+                // hold the slot for the whole decode + strip extraction so
+                // only a couple of uncached scanner images are resident at once
+                let slot = acquire_raw_read_slot();
+                let raw = match read_raw(path) {
+                    Ok(r) => {
+                        let a = Arc::new(r);
+                        cache.insert(stem, a.clone());
+                        a
+                    }
+                    Err(e) => {
+                        return ReadOut {
+                            stem: stem.clone(),
+                            src: None,
+                            err: Some(format!("scanner file unreadable: {}", e)),
+                            decode_s: t0.elapsed().as_secs_f64(),
+                            strips_s: 0.0,
+                        };
+                    }
+                };
+                (raw, Some(slot))
             };
             let decode_s = t0.elapsed().as_secs_f64();
             let t1 = Instant::now();
@@ -1609,25 +1696,20 @@ fn analyse_main(
                     let strips_s = t1.elapsed().as_secs_f64();
                     let prof = profiles.iter().find(|(s, _)| s == stem).unwrap().1.as_ref().unwrap();
                     match source_mismatch(prof, &src) {
-                        Some(why) => ReadOut { stem: stem.clone(), src: None, err: Some(why), raw: None, decode_s, strips_s },
-                        None => ReadOut { stem: stem.clone(), src: Some(src), err: None, raw: Some(raw), decode_s, strips_s },
+                        Some(why) => ReadOut { stem: stem.clone(), src: None, err: Some(why), decode_s, strips_s },
+                        None => ReadOut { stem: stem.clone(), src: Some(src), err: None, decode_s, strips_s },
                     }
                 }
                 Err(e) => ReadOut {
                     stem: stem.clone(),
                     src: None,
                     err: Some(format!("scanner file unreadable: {}", e)),
-                    raw: None,
                     decode_s,
                     strips_s: t1.elapsed().as_secs_f64(),
                 },
             }
         })();
-        // with a prefetch the per-file tick is emitted when that file becomes
-        // ready (possibly already during the earlier pipeline stages)
-        if prefetch.is_none() {
-            prog.tick(PROG_MAIN_READ);
-        }
+        prog.tick(PROG_MAIN_READ);
         out
     }).collect();
     if prof_on() {
@@ -1640,13 +1722,6 @@ fn analyse_main(
             t_read.elapsed().as_secs_f64(), dec, dec_max, st, st_max
         );
     }
-    let mut raws: HashMap<String, Arc<RawImage>> = HashMap::new();
-    for ro in &read_out {
-        if let Some(raw) = &ro.raw {
-            raws.insert(ro.stem.clone(), raw.clone());
-        }
-    }
-
     // per-stem insertion order should follow profiles order: keep a Vec of
     // (stem, bands) and map
     let mut per_order: Vec<(String, Vec<Band>)> = Vec::new();
@@ -1790,7 +1865,6 @@ fn analyse_main(
         corrected,
         skipped,
         healed: healed_unique,
-        raws,
     }
 }
 
@@ -3699,7 +3773,7 @@ fn analyse_pattern(
     per_stem: &HashMap<String, Vec<Band>>,
     sources: &HashMap<String, String>,
     order: &[String],
-    raws: &HashMap<String, Arc<RawImage>>,
+    cache: &RawCache,
     prog: &BandProgress,
 ) -> PatternAnalysis {
     let mut info_skipped: HashMap<String, String> = HashMap::new();
@@ -3732,35 +3806,52 @@ fn analyse_pattern(
     };
     let mut ref_ns: Vec<f64> = stems.iter().map(|s| per_stem[s][0].n as f64).collect();
     let ref_n = median_f64(&mut ref_ns);
-    // load + prepare in parallel over order
+    // load + prepare in parallel over order. Process the frames already in the
+    // raw cache FIRST (when the cache couldn't hold the whole roll): the first
+    // misses then evict only already-done entries, so the partial cache still
+    // saves its full capacity of rereads.
     let t_load = Instant::now();
-    let mut loaded: Vec<(Option<PFrame>, Option<String>, f64)> = order.par_iter().map(|stem| {
+    let mut proc_idx: Vec<usize> = (0..order.len()).collect();
+    proc_idx.sort_by_key(|&i| !cache.contains(&order[i]));
+    let mut loaded_by_idx: Vec<Option<(Option<PFrame>, Option<String>, f64)>> =
+        (0..order.len()).map(|_| None).collect();
+    let results: Vec<(usize, (Option<PFrame>, Option<String>, f64))> = proc_idx.par_iter().map(|&i| {
+        let stem = &order[i];
         let band = &per_stem[stem][0];
         let out = (|| -> (Option<PFrame>, Option<String>, f64) {
-            let local;
-            let raw: &RawImage = match raws.get(stem) {
-                Some(r) => r,
-                None => {
-                    match read_raw(Path::new(&sources[stem])) {
-                        Ok(r) => {
-                            local = r;
-                            &local
-                        }
-                        Err(e) => return (None, Some(format!("{}: {}", stem, e)), 0.0),
+            // hold the slot through prepare_frame: bounds the per-thread
+            // temporary buffers (a couple of frames at a time)
+            let _slot = acquire_raw_read_slot();
+            let raw = if let Some(r) = cache.get(stem) {
+                r
+            } else {
+                match read_raw(Path::new(&sources[stem])) {
+                    Ok(r) => {
+                        let a = Arc::new(r);
+                        cache.insert(stem, a.clone());
+                        a
                     }
+                    Err(e) => return (None, Some(format!("{}: {}", stem, e)), 0.0),
                 }
             };
             let unit = unit_for(band.n, ref_n);
             let t0 = Instant::now();
-            let res = match prepare_frame(stem, raw, band, unit) {
+            let res = match prepare_frame(stem, &raw, band, unit) {
                 Ok(f) => (Some(f), None),
                 Err(e) => (None, Some(format!("{}: {}", stem, e))),
             };
             (res.0, res.1, t0.elapsed().as_secs_f64())
         })();
         prog.tick(PROG_PAT_PREP);
-        out
+        (i, out)
     }).collect();
+    for (i, out) in results {
+        loaded_by_idx[i] = Some(out);
+    }
+    let mut loaded: Vec<(Option<PFrame>, Option<String>, f64)> = loaded_by_idx
+        .into_iter()
+        .map(|o| o.unwrap_or((None, None, 0.0)))
+        .collect();
     if prof_on() {
         let sum: f64 = loaded.iter().map(|x| x.2).sum();
         let mx = loaded.iter().map(|x| x.2).fold(0.0f64, f64::max);
@@ -3830,22 +3921,21 @@ fn analyse_pattern(
     // offset rows: re-read source for frames with offsets
     let t_reread = Instant::now();
     let mut rows_out: HashMap<String, Vec<OffsetCol>> = HashMap::new();
-    let todo: Vec<usize> = (0..frames.len()).filter(|&i| offs.get(&frames[i].stem).map(|v| !v.is_empty()).unwrap_or(false)).collect();
+    let mut todo: Vec<usize> = (0..frames.len()).filter(|&i| offs.get(&frames[i].stem).map(|v| !v.is_empty()).unwrap_or(false)).collect();
+    // cached frames first: with a partial cache this hits its capacity again
+    todo.sort_by_key(|&i| !cache.contains(&frames[i].stem));
     let reread: Vec<(String, Result<Vec<OffsetCol>, String>)> = todo.par_iter().map(|&i| {
         let f = &frames[i];
         let os = &offs[&f.stem];
-        let local;
-        let raw: &RawImage = match raws.get(&f.stem) {
+        let _slot = acquire_raw_read_slot();
+        let raw = match cache.get(&f.stem) {
             Some(r) => r,
             None => match read_raw(Path::new(&sources[&f.stem])) {
-                Ok(r) => {
-                    local = r;
-                    &local
-                }
+                Ok(r) => Arc::new(r),
                 Err(e) => return (f.stem.clone(), Err(format!("offset rows: {}", e))),
             },
         };
-        match offset_rows(raw, &f.band, os, OFF_ROWS) {
+        match offset_rows(&raw, &f.band, os, OFF_ROWS) {
             Ok(v) => (f.stem.clone(), Ok(v)),
             Err(e) => (f.stem.clone(), Err(format!("offset rows: {}", e))),
         }
@@ -3960,7 +4050,6 @@ pub fn scanner_banding(
     profiles: &[(String, Option<FrameProfile>)],
     stem_to_src: &HashMap<String, String>,
     dirs: &[PathBuf],
-    prefetch: Option<&RawPrefetch>,
     progress: Option<&BandProgress>,
 ) -> Option<ScannerBandingResult> {
     let dummy = BandProgress::new(None, 0);
@@ -3970,37 +4059,22 @@ pub fn scanner_banding(
     }
     let mut sources: HashMap<String, String> = HashMap::new();
     let mut missing: HashMap<String, String> = HashMap::new();
-    if let Some(pf) = prefetch {
-        for (stem, _p) in profiles {
-            match stem_to_src.get(stem) {
-                Some(p) if pf.has(stem) => {
-                    sources.insert(stem.clone(), p.clone());
-                }
-                Some(p) => {
-                    missing.insert(stem.clone(), format!("scanner file not found: {}", p));
-                }
-                None => {
-                    missing.insert(stem.clone(), "no scanner file (source_paths.txt)".to_string());
-                }
+    for (stem, _p) in profiles {
+        match stem_to_src.get(stem) {
+            Some(p) if Path::new(p).is_file() => {
+                sources.insert(stem.clone(), p.clone());
             }
-        }
-    } else {
-        for (stem, _p) in profiles {
-            match stem_to_src.get(stem) {
-                Some(p) if Path::new(p).is_file() => {
-                    sources.insert(stem.clone(), p.clone());
-                }
-                Some(p) => {
-                    missing.insert(stem.clone(), format!("scanner file not found: {}", p));
-                }
-                None => {
-                    missing.insert(stem.clone(), "no scanner file (source_paths.txt)".to_string());
-                }
+            Some(p) => {
+                missing.insert(stem.clone(), format!("scanner file not found: {}", p));
+            }
+            None => {
+                missing.insert(stem.clone(), "no scanner file (source_paths.txt)".to_string());
             }
         }
     }
+    let cache = RawCache::new();
     let t = Instant::now();
-    let mut main = analyse_main(profiles, &sources, false, prefetch, prog);
+    let mut main = analyse_main(profiles, &sources, false, &cache, prog);
     bmark!("banding_main", t);
     let mut pat_info = PatternAnalysis {
         out: HashMap::new(),
@@ -4014,7 +4088,7 @@ pub fn scanner_banding(
         let mut order: Vec<String> = profiles.iter().map(|(s, _)| s.clone()).collect();
         order.sort();
         let t = Instant::now();
-        pat_info = analyse_pattern(&main.per_stem, &sources, &order, &main.raws, prog);
+        pat_info = analyse_pattern(&main.per_stem, &sources, &order, &cache, prog);
         bmark!("banding_pattern", t);
         for (stem, p) in &pat_info.out {
             if let Some(bl) = main.per_stem.get_mut(stem) {
@@ -4121,6 +4195,7 @@ pub fn scanner_banding(
     summary.insert("skipped".into(), Value::Object(skipped_json));
     summary.insert("pattern".into(), Value::Object(pat_json));
     let _ = &main.consensus_json;
+    cache.report();
     Some(ScannerBandingResult {
         per_stem: main.per_stem,
         summary: Value::Object(summary),

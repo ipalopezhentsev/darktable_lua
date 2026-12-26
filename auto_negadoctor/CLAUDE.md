@@ -65,7 +65,8 @@
    loaded annotations are OVERRIDES applied on top of the fresh clean-negative
    auto analysis, so a re-edit = "continue from the current look."
 2. Lua exports the selected frames as **32-bit float TIFF** at
-   `EXPORT_MAX_WIDTH` (currently 2000px) to
+   `EXPORT_MAX_SIDE` (the LONGEST side, currently 2000px — landscape and
+   portrait get the same pixel count) to
    `%TEMP%/darktable_autonegadoctor_<timestamp>/`. The analysis is
    resolution-invariant: every size-dependent constant in `auto_negadoctor.py`
    is a fraction of the frame dimension (a `*_FRAC`, applied as
@@ -314,8 +315,12 @@ pixel, a B&W one is grey (or one faint scan tint). The mass-weighted median
 log10(R/G) of the roll's bright colour cells (`roll_cells` over every frame's
 `frame_pixels`, the NN film base's own input) is +0.27…+0.35 on all 8 colour GT
 rolls and 0.000 on the B&W roll 2306-07-1 (bluish July scan ~+0.01); threshold
-`BW_RG_MAX` 0.15. The brightest 1% alone is NOT safe (2512-2601-1's is neutral
-light leak). When the detection can't run (too few pixels) the roll counts as
+`BW_RG_MAX` 0.15. Since 2026-12-26 B&W also requires the unweighted median of
+each frame's own mass-weighted median to be below the threshold (the reported
+`median_rg`): a blank neutral lightfield/light-box reference frame in the
+selection (one huge neutral bright cell) used to outvote a colour roll and
+hide the wheels on a colour picture (roll 2103-1). The brightest 1% alone is
+NOT safe (2512-2601-1's is neutral light leak). When the detection can't run (too few pixels) the roll counts as
 colour. (Before 2026-12-02 B&W was "no orange base on any frame" — the analytical
 orange search, removed 2026-12-04; until then it was the fallback here.) Colour
 rolls: byte-identical params vs before on 4 GT rolls (NN preset) + 1 (analytical
@@ -1114,9 +1119,10 @@ that are not camera scans (`camera_scan`) are looked at.
   (`banding.apply_lin`: darktable's lanczos3 export resampling at its real
   scale, `export_scale`). So the NN crop + inversion never see the band, and
   neither does any later `load_frame(path, vignette, banding)`.
-  `export_scale` (2026-12-16) models the Lua's request — max_width W,
-  max_height floor(H·W/W_image), scale = min(W/w, max_height/h, 1) for W in
-  the export width … +2 — and takes the scale that gives the export's size.
+  `export_scale` (2026-12-16; longest-side request 2026-12-25) models the
+  Lua's request — the longest side capped at W, the short side's box
+  floor(short·W/long), scale = min(max_width/w, max_height/h, 1) for W in the
+  export's long side … +2 — and takes the scale that gives the export's size.
   Before, it took the median of two candidate scales that BOTH floored to that
   size, which put single-column corrections ~0.4 px off on some frame sizes
   (in the preview and the analysis, the main stripe's too; darktable was
@@ -1368,6 +1374,19 @@ directly (no Python); see `auto_negadoctor_rs/README.md`.
   matching UI flows in tests.
   `discard`/`0`/`no` = no apply, `delete` = apply+delete, anything else =
   apply (`tests/smoke_bridge.py` uses `apply`).
+- **Scanner-file raw cache (2026-12-26):** each scanner frame's full-res raw
+  is needed by three banding passes (main stripe, faint-pattern prep, offset
+  rows). Rereading them from a network share made roll 2208-1 take 12 min
+  (three full passes), but caching every decoded raw unconditionally (the old
+  prefetch) OOM-killed roll 2103-1's 40 × 200 MB raws. `banding_analysis.rs`
+  now keeps a memory-aware LRU `RawCache`: budget = min(62 % of physical RAM
+  minus the process's working set minus 600 MB, available commit minus 2 GB);
+  `NEGA_RAW_CACHE_MB` overrides it (0 = off). A roll that fits (2208-1:
+  38 × 50 MB ≈ 1.9 GB) is decoded once (cache hits 75, misses 38 → 185 s vs
+  491 s); a bigger one caches only what safely fits and rereads the rest, and
+  cached frames are processed first in the pattern/offset passes so a partial
+  cache still saves its full capacity. Concurrent uncached decodes stay capped
+  by `NEGA_RAW_READERS` (default 2) so transient buffers stay bounded.
 - **Parity (Phase 1):** rendering matches Python's `render_negadoctor_srgb8`
   exactly (linear Rec2020 TIFF + ICC, vignette, banding field, working→sRGB
   colorout, B&W stock/neutral). On GT fixtures and a synthetic roll,
@@ -3292,7 +3311,7 @@ matter decides (a prior against 180° is fine). Full record:
       (`fixtures/rolls/README.md`). (Per-roll layout since 2026-06-14, replacing
       the single `images_tif/` slot.)
 - [x] Resolution independence (2026-06-13): export width is a free knob (Lua
-      `EXPORT_MAX_WIDTH`, set to 2000); every size-dependent detection constant
+      `EXPORT_MAX_SIDE`, the longest side, set to 2000); every size-dependent detection constant
       is a fraction of the frame dimension (`*_FRAC`, applied as
       `int(round(w * FRAC))`) — no reference resolution (REF_WIDTH/_px were
       dismantled per user); annotation crop/patch rects are stored normalized.

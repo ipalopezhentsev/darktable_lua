@@ -568,30 +568,44 @@ def _gain_full(band):
     return g
 
 
+def lua_export_scale(wd, hd, max_side):
+    """darktable's export scale for an image of wd x hd when auto_negadoctor.lua
+    asks for the LONGEST side to be max_side: the long side's box = max_side,
+    the short side's box = floor(short * max_side / long) (darktable's
+    scale = min(max_width / width, max_height / height, 1), imageio.c)."""
+    long_side = max(wd, hd)
+    if long_side <= max_side:
+        return 1.0
+    sc = max_side / long_side
+    if wd >= hd:
+        max_w = max_side
+        max_h = max(1, math.floor(hd * sc))
+    else:
+        max_w = max(1, math.floor(wd * sc))
+        max_h = max_side
+    return min(max_w / wd, max_h / hd, 1.0)
+
+
 def export_scale(n, m, ne, me, width_long=True):
     """The scale darktable exported a source of n x m pixels (long x short side)
     at, given the export's ne x me (`width_long`: the export's width is its
     long side). darktable (imageio.c) takes scale = min(max_width / width,
     max_height / height) (at most 1: no upscaling) and the size = floor(scale
-    * size). auto_negadoctor.lua asks for max_width = W and max_height =
-    floor(height * W / width) — so a 2000 px target can come out 1999 px, and
-    ne / n is then NOT the scale (the band would sit up to a pixel off).
-    The candidates: that request for W = the export's width + 0..2 (the image's
-    sides as the export shows them, else the other way round — a base
-    orientation that turns it), the one darktable's own double arithmetic
-    turns into exactly ne x me (Python floats are the same IEEE doubles). Two
-    plain targets can both do that (2208-1-like sizes: 854 / 1498 floors to
-    853 too), so the request decides; without a candidate, a plain target (ne
-    or ne + 1 on one of the sides), else ne / n."""
+    * size). auto_negadoctor.lua caps the LONGEST side at W and floors the
+    short side's box, so the scale is floor(short * W / long) / short; the
+    export's long side can still floor to W - 1. Candidates: W = the export's
+    long side + 0..2 (the one darktable's own double arithmetic turns into
+    exactly ne x me — Python floats are the same IEEE doubles); without a
+    candidate, a plain target (ne or ne + 1 on one of the sides), else ne / n."""
     pw, ph, ew, eh = (n, m, ne, me) if width_long else (m, n, me, ne)
 
     def fits(s):
         return s > 0 and math.floor(s * pw) == ew and math.floor(s * ph) == eh
-    for wd, hd in ((pw, ph), (ph, pw)):
-        cands = {s for W in (ew, ew + 1, ew + 2)
-                 for s in (min(W / pw, math.floor(hd * (W / wd)) / ph, 1.0),) if fits(s)}
-        if cands:
-            return float(np.median(sorted(cands)))
+    long_exp = max(ew, eh)
+    cands = {s for W in (long_exp, long_exp + 1, long_exp + 2)
+             for s in (lua_export_scale(n, m, W),) if fits(s)}
+    if cands:
+        return float(np.median(sorted(cands)))
     cands = []
     for size, out in ((n, ne), (m, me)):
         for target in (out, out + 1):

@@ -200,6 +200,18 @@ def run():
         ftc = (roll_c or {}).get("film_type") or {}
         check(ftc.get("bw") is False and ftc.get("median_rg", 0) > ftc.get("threshold", 1),
               f"... by the bright pixels' colour ({ftc})")
+        # a blank neutral lightfield/light-box shot in the selection (one huge
+        # neutral bright cell) must not outvote the colour roll's frames
+        import film_base_nn as fbn
+        white_path = os.path.join(tmp, "LF_0000.tif")
+        _write_tiff(white_path, np.full((180, 240, 3), 0.9, dtype=np.float32))
+        fps = []
+        for p in list(orange_paths) + [white_path]:
+            _e, lin = an.load_frame(p, None)
+            fps.append(fbn.frame_pixels(lin, 1.0))
+        bw_o, info_o = fbn.film_type(fbn.roll_cells(fps))
+        check(bw_o is False and info_o["median_rg"] > info_o["threshold"],
+              f"an extra neutral lightfield frame keeps a colour roll colour ({info_o})")
 
         # --- per-frame scan tint (auto-WB jitter): every frame prints grey ---
         jit = [[0.012, 0.002, -0.014], [-0.006, 0.001, 0.005], [0.0, -0.004, 0.004]]

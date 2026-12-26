@@ -677,7 +677,7 @@ fn banding_analyse(out_path: &Path, images: &[String]) -> anyhow::Result<()> {
             stem_to_src.insert(k, v);
         }
     }
-    let res = banding_analysis::scanner_banding(&profiles, &stem_to_src, &dirs, None, None);
+    let res = banding_analysis::scanner_banding(&profiles, &stem_to_src, &dirs, None);
     let mut per_map = serde_json::Map::new();
     let mut summary = serde_json::Value::Null;
     if let Some(r) = res {

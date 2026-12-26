@@ -12,6 +12,7 @@ pub mod review_build;
 pub mod nn_direct;
 pub mod orientation;
 pub mod film_base;
+pub mod front;
 pub mod npz;
 pub mod params;
 pub mod session;

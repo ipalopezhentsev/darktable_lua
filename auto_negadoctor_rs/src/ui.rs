@@ -3,6 +3,7 @@
 
 use crate::banding;
 use crate::display_icc::{self, DisplayTransform};
+use crate::front::FrontKeeper;
 use crate::imageio::{self, LoadedFrame};
 use crate::orientation;
 use crate::params::{self, Params, RenderCoeffs};
@@ -550,6 +551,8 @@ pub struct NegadoctorApp {
     review_cache: HashMap<String, (Vec<ImageData>, serde_json::Value)>,
     review_build_tx: Sender<ReviewBuildMsg>,
     review_build_rx: Receiver<ReviewBuildMsg>,
+    // keep the window in front of / owned by darktable (port of Python keep_in_front)
+    front: FrontKeeper,
 }
 
 /// Register system symbol fonts as fallbacks after egui's default fonts.
@@ -813,6 +816,7 @@ impl NegadoctorApp {
         let preset_names = pipeline::list_preset_names();
         let display_cm = display_icc::build_display_transform();
         let color_manage = display_cm.is_some();
+        let front = FrontKeeper::new(cc);
         let gt_edits_at_open: HashMap<String, String> = if session.gt_source.is_some() {
             session.annotations.iter().map(|(s, a)| (s.clone(), annotation_edit_state(a))).collect()
         } else {
@@ -932,6 +936,7 @@ impl NegadoctorApp {
             review_cache: HashMap::new(),
             review_build_tx,
             review_build_rx,
+            front,
         };
         if app.review_mode && !app.session.images.is_empty() {
             app.apply_review_source(None);
@@ -4519,6 +4524,7 @@ impl NegadoctorApp {
 impl eframe::App for NegadoctorApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.front.tick(&ctx);
         // Window close interception (apply mode asks first)
         if ctx.input(|i| i.viewport().close_requested()) && !self.finalized {
             if self.apply_mode && !self.close_dialog && !self.session.images.is_empty() {

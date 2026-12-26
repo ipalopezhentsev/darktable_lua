@@ -101,13 +101,13 @@ def _resample_matrix(n, ne, s):
     return wgt / wgt.sum(axis=1, keepdims=True)
 
 
-def dt_export(rgb, max_width):
-    """An export the way auto_negadoctor.lua asks darktable for one: max_width =
-    the target, max_height = floor(h * max_width / w); darktable's scale = the
-    smaller ratio, size = floor(scale * size) (imageio.c), lanczos3."""
+def dt_export(rgb, max_side):
+    """An export the way auto_negadoctor.lua asks darktable for one: the LONGEST
+    side capped at max_side (the other side's box rounded up); darktable's
+    scale = min(max_width / w, max_height / h, 1), size = floor(scale * size)
+    (imageio.c), lanczos3."""
     h, w = rgb.shape[:2]
-    max_height = math.floor(h * (max_width / w))
-    s = min(max_width / w, max_height / h)
+    s = banding.lua_export_scale(w, h, max_side)
     ew, eh = math.floor(s * w), math.floor(s * h)
     mx, my = _resample_matrix(w, ew, s), _resample_matrix(h, eh, s)
     out = np.einsum("ij,jkc->ikc", my, rgb.astype(np.float64))
@@ -148,7 +148,7 @@ def make_roll(tmp, long_side=1800, seed=7, with_band=True):
         rgb = np.stack([img * 0.9, img, img * 0.8], -1)        # neutral stripe
         src = tmp / f"{stem}.tif"
         cv2.imwrite(str(src), np.round(rgb[..., ::-1] * 65535).astype(np.uint16))
-        exp = dt_export(rgb, int(round(img.shape[1] * EXPORT_SCALE)))
+        exp = dt_export(rgb, int(round(max(img.shape[:2]) * EXPORT_SCALE)))
         frames[stem] = {"src": src, "scene": np.ascontiguousarray(sc),
                         "pos": truth_pos if (with_band and amp > 0) else None,
                         "amp": amp, "axis": axis, "export": exp,
@@ -357,7 +357,7 @@ def test_scanner_banding(tmp, frames):
         sc = frames[f["stem"]]
         # the export of the scene alone, made exactly as make_roll made the frame's
         exp_scene = dt_export(np.stack([sc["scene"] * 0.9, sc["scene"], sc["scene"] * 0.8], -1),
-                              int(round(sc["scene"].shape[1] * EXPORT_SCALE)))
+                              int(round(max(sc["scene"].shape[:2]) * EXPORT_SCALE)))
         lum = f["_loaded"][1].mean(axis=2) / exp_scene.mean(axis=2)
         if sc["axis"] == "y":
             lum = lum.T
@@ -471,23 +471,22 @@ def test_preview():
               f"{exp.shape[1]} px)",
               np.abs(r).max() < 0.003, f"before {np.abs(exp[..., 1].mean(0) / 0.3 - 1).max():.4f}"
               f" after {np.abs(r).max():.4f}")
-    check("export_scale: darktable's 1999-px export of a 3516-px scan at 2000 "
-          "(scale = 1357 / 2386, not 1999 / 3516)",
-          abs(banding.export_scale(3516, 2386, 1999, 1357) - 1357 / 2386) < 1e-12
-          and exp.shape[:2] == (1357, 1999))
-    # the Lua's request: max_width W, max_height floor(height * W / width); the
-    # export's width either side. Two plain targets can both floor to the
-    # export's size (854 / 1498 * 1498 -> 853.99..., as 577 / 1013 does), and
-    # their median put single-column corrections ~0.4 px off (2026-12-16)
+    s_exp = banding.lua_export_scale(n, h, 2000)
+    ew, eh = math.floor(s_exp * n), math.floor(s_exp * h)
+    check(f"export_scale: the 3516-px scan's export at max side 2000 ({ew} x {eh})",
+          abs(banding.export_scale(n, h, ew, eh) - s_exp) < 1e-12
+          and exp.shape[:2] == (eh, ew), (exp.shape, ew, eh))
+    # the Lua's request: the LONGEST side capped at W (short side's box rounded
+    # up); the export's width either side. Two plain targets can both floor to
+    # the export's size (854 / 1498 * 1498 -> 853.99..., as 577 / 1013 does),
+    # and their median put single-column corrections ~0.4 px off (2026-12-16)
     bad = []
     for width_long in (True, False):
         for n_ in range(1480, 1521):
             for m_ in (1000, 1013, 1350):
-                pw, ph = (n_, m_) if width_long else (m_, n_)
-                W = int(round(pw * 0.57))
-                s_ = min(W / pw, math.floor(ph * (W / pw)) / ph)
-                ew, eh = math.floor(s_ * pw), math.floor(s_ * ph)
-                ne_, me_ = (ew, eh) if width_long else (eh, ew)
+                W = int(round(n_ * 0.57))
+                s_ = banding.lua_export_scale(n_, m_, W)
+                ne_, me_ = math.floor(s_ * n_), math.floor(s_ * m_)   # long, short
                 got = banding.export_scale(n_, m_, ne_, me_, width_long=width_long)
                 if abs(got - s_) > 1e-12:
                     bad.append((width_long, n_, m_, got, s_))

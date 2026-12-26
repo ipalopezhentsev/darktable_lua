@@ -688,9 +688,10 @@ instance is retired.
   853.999). The guess was then ~0.4 px off, which a single-column correction
   shows at once; the main stripe's preview (and the analysis' corrected
   decode) carried the same small error. darktable itself was never affected.
-  It now models the Lua's request: max_width W, max_height floor(H·W/W_image),
-  scale = min(W/w, max_height/h, 1), for W = the export width … +2, and takes
-  the scale that gives the export's size. The synthetic "TRUE pattern"
+  It models the Lua's request: the longest side capped at W (2026-12-25; it
+  used to be max_width W), the short side's box floor(short·W/long),
+  scale = min(max_width/w, max_height/h, 1), for W = the export's long side … +2,
+  and takes the scale that gives the export's size. The synthetic "TRUE pattern"
   leftover went from 8% to 0.7% of the pattern; `test_banding` checks every
   size from 1480 to 1520 px, landscape and portrait.
 - **What is left of `banding.py`**: the main stripe's detection and

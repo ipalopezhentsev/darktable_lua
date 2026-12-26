@@ -170,7 +170,7 @@ def make_roll(tmp, long_side=1500, seed=5, with_pattern=True, nframes=12, offset
         base = np.ascontiguousarray(base)
         src = tmp / f"{stem}.tif"
         cv2.imwrite(str(src), np.round(np.clip(img, 0, 1)[..., ::-1] * 65535).astype(np.uint16))
-        width = int(round(img.shape[1] * EXPORT_SCALE))
+        width = int(round(max(img.shape[:2]) * EXPORT_SCALE))
         frames[stem] = {"src": src, "export": dt_export(img, width), "kind": kind,
                         "e": e, "amp": amp_f, "base": base, "width": width, "offs": offs,
                         "pos": pos if kind != 2 else n - 1 - pos}

@@ -231,20 +231,28 @@ fn fits(s: f64, pw: usize, ph: usize, ew: usize, eh: usize) -> bool {
 
 pub fn export_scale(n: usize, m: usize, ne: usize, me: usize, width_long: bool) -> f64 {
     let (pw, ph, ew, eh) = if width_long { (n, m, ne, me) } else { (m, n, me, ne) };
-    for (wd, hd) in [(pw, ph), (ph, pw)] {
-        let mut cands = Vec::new();
-        for w in [ew, ew + 1, ew + 2] {
-            let s1 = w as f64 / pw as f64;
-            let s2 = ((hd as f64 * (w as f64 / wd as f64)).floor()) / ph as f64;
-            let s = s1.min(s2).min(1.0);
-            if fits(s, pw, ph, ew, eh) { cands.push(s); }
-        }
-        if !cands.is_empty() {
-            let mut c = cands;
-            c.sort_by(|a, b| a.partial_cmp(b).unwrap());
-            let mid = c.len() / 2;
-            return if c.len() % 2 == 1 { c[mid] } else { 0.5 * (c[mid - 1] + c[mid]) };
-        }
+    // auto_negadoctor.lua caps the LONGEST side at W and floors the short
+    // side's box, so darktable's scale is floor(short * W / long) / short; the
+    // export's long side can still floor to W - 1.
+    let long_src = n.max(m);
+    let short_src = n.min(m);
+    let long_exp = ew.max(eh);
+    let mut cands = Vec::new();
+    for w in [long_exp, long_exp + 1, long_exp + 2] {
+        let s = if long_src <= w {
+            1.0
+        } else {
+            let sc = w as f64 / long_src as f64;
+            let short_box = (short_src as f64 * sc).floor().max(1.0);
+            (short_box / short_src as f64).min(1.0)
+        };
+        if fits(s, pw, ph, ew, eh) { cands.push(s); }
+    }
+    if !cands.is_empty() {
+        let mut c = cands;
+        c.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let mid = c.len() / 2;
+        return if c.len() % 2 == 1 { c[mid] } else { 0.5 * (c[mid - 1] + c[mid]) };
     }
     let mut cands = Vec::new();
     for (size, out) in [(n, ne), (m, me)] {
