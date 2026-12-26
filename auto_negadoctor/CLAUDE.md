@@ -1761,7 +1761,11 @@ above the summary (`gt_session_text`: saved / from / reviewed, the preset —
 "(deleted since)" when gone — and the 4 models its frames were analysed with,
 film type, film base, edit counts, which newer session overrides it); the tab
 re-lists itself when `fixtures/rolls/` changes (`gt_signature`, dir mtimes,
-polled every 2 s while shown). The debug UI's window title names the roll
+polled every 2 s while shown). It lists roll folders WITHOUT local TIFFs too
+(`rqt.discover_rolls(require_images=False)`; frames column `no TIFFs`,
+`Open in debug UI` disabled, summary says to repopulate them) — with the
+gitignored TIFFs gone the tab would otherwise be empty.
+The debug UI's window title names the roll
 (`<roll> · <session>` for a GT folder, `add_gt_roll.gt_session_roll`). `debug_report.txt` under fixtures is git-ignored.
 
 **Re-saving GT as a new session** (2026-12-07, e.g. rebasing a converted roll

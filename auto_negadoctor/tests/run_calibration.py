@@ -691,7 +691,7 @@ class NegaAdapter(runner.CalibrationAdapter):
         import io
         import check_gt_rolls
         out = []
-        for r in rqt.discover_rolls():
+        for r in rqt.discover_rolls(require_images=False):
             sessions = []
             for d in sorted({f.parent for f in r["fixtures"]}):
                 rev = rqt.gt_session_reviewed(d)
@@ -703,9 +703,11 @@ class NegaAdapter(runner.CalibrationAdapter):
             with contextlib.redirect_stdout(buf):
                 check_gt_rolls.check_roll(r)
             kinds = [k for k in check_gt_rolls.GT_ORDER if k in r["gt"]]
+            no_tifs = not r["images"]
             out.append({"id": r["id"], "dir": str(r["dir"]),
                         "gt": ", ".join(kinds) or "— (vignette only)",
-                        "frames": len(r["images"]), "sessions": sessions,
+                        "frames": "no TIFFs" if no_tifs else len(r["images"]),
+                        "no_tiffs": no_tifs, "sessions": sessions,
                         "summary": buf.getvalue().strip()})
         return out
 

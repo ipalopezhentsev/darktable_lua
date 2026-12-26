@@ -60,7 +60,11 @@ export width works — 1000px, 2000px, etc.
 
 Until a roll has local TIFFs, `run_quality_tests.py` simply skips it (it only
 runs rolls that have images). With no rolls populated at all, the suite SKIPs
-with a message pointing here, and `calibrate_scene_tuning.py` SKIPs.
+with a message pointing here, and `calibrate_scene_tuning.py` SKIPs. The
+calibration manager's **Ground truth** tab still lists such a roll (frames
+column `no TIFFs`, `Open in debug UI` disabled) and its summary says the TIFFs
+are missing, so a cleaned-up checkout points at what to repopulate instead of
+showing an empty tab.
 
 ## Adding a new annotated roll
 

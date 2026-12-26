@@ -2030,7 +2030,8 @@ class CalibManagerUI(QtWidgets.QMainWindow):
         self.gt_session_cb.setCurrentIndex(
             idx if idx >= 0 else self.gt_session_cb.count() - 1)
         self.gt_session_cb.blockSignals(False)
-        self.gt_open_btn.setEnabled(bool(r["sessions"]))
+        self.gt_open_btn.setEnabled(bool(r["sessions"])
+                                     and not r.get("no_tiffs"))
         self._show_gt_detail()
 
     def _show_gt_detail(self):

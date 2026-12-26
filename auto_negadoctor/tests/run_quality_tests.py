@@ -36,11 +36,14 @@ ROLLS_DIR = TESTS_DIR / "fixtures" / "rolls"  # one folder per ground-truth roll
 BASELINE_DIR = TESTS_DIR / "baseline_session"
 
 
-def discover_rolls(rolls_dir=None, gt=None):
+def discover_rolls(rolls_dir=None, gt=None, require_images=True):
     """Every roll folder under fixtures/rolls/ that has local TIFF exports. The
     roll id is the folder name; the heavy linear-Rec2020 TIFFs are gitignored and
     regenerated from the source raws (see fixtures/rolls/README.md), so a roll
-    with committed annotations but no local TIFFs is skipped here. Returns a list
+    with committed annotations but no local TIFFs is skipped here — unless
+    `require_images=False` (the calibration manager's Ground truth tab still
+    lists those, with images=[] and its summary saying the TIFFs are missing, so
+    the tab never goes blank instead of pointing at the problem). Returns a list
     of dicts:
         {id, dir, images: [path], exif: {stem: ...}, fixtures: [Path],
          gt: {"film_base", "crop", "look", "orientation"} — what it is ground
@@ -55,11 +58,13 @@ def discover_rolls(rolls_dir=None, gt=None):
     want = None if gt is None else ({gt} if isinstance(gt, str) else set(gt))
     for d in sorted(p for p in root.iterdir() if p.is_dir()):
         tifs = sorted(d.glob("*.tif"))
-        if not tifs:
+        fixtures = sorted(d.rglob("*_annotations.json"))
+        if require_images and not tifs:
+            continue
+        if not tifs and not fixtures:      # not a roll folder at all
             continue
         exif_path = d / "exif_params.txt"
         exif = an.parse_exif_params(str(exif_path)) if exif_path.is_file() else {}
-        fixtures = sorted(d.rglob("*_annotations.json"))
         kinds = roll_gt_kinds(fixtures)
         if want is not None and not (want & kinds):
             continue

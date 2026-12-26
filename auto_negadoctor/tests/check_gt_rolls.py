@@ -110,24 +110,27 @@ def check_roll(roll):
     orient = rqt._load_gt_orientation(fixtures) if "orientation" in kinds else {}
 
     print(f"\nROLL {roll['id']}")
-    print(f"  frames with TIFF : {len(stems)}")
-    print(f"  EXIF             : {len(stems & exif)}/{len(stems)}")
+    print(f"  frames with TIFF : {len(stems)}"
+          + ("" if stems else " (NO local TIFFs — repopulate them: "
+             "fixtures/rolls/README.md)"))
+    if stems:
+        print(f"  EXIF             : {len(stems & exif)}/{len(stems)}")
     print(f"  sessions         : {', '.join(sessions) or '(none)'}")
     print(f"  ground truth for : {', '.join(order) or 'nothing (vignette check only)'}")
     print(f"  used by          : vignette"
           + "".join(f", {USED_BY[k]}" for k in order if USED_BY[k]))
-    if "crop" in kinds:
+    if stems and "crop" in kinds:
         n_ok = len(stems & {s for s, v in crop_detail.items() if v["source"] == "approved"})
         print(f"  crop ground truth: {len(stems & set(crops))}/{len(stems)} frames"
               + (f" ({n_ok} approved as shown)" if n_ok else ""))
-    if "look" in kinds:
+    if stems and "look" in kinds:
         n_ok = len(stems & {s for s, g in looks.items() if g.get("approved")})
         n_rec = len(stems & {s for s, g in looks.items() if g.get("shown")})
         print(f"  look ground truth: {len(stems & set(looks))}/{len(stems)} frames"
               + (f" ({n_ok} approved as shown)" if n_ok else "")
               + (f"; {n_rec} with the record of what the screen showed"
                  if n_rec else ""))
-    if "orientation" in kinds:
+    if stems and "orientation" in kinds:
         n_turn = sum(1 for s in stems if (orient.get(s) or {}).get("turn"))
         n_mark = sum(1 for s in stems if (orient.get(s) or {}).get("marked"))
         print(f"  orientation      : {len(stems & set(orient))}/{len(stems)} frames, "
@@ -139,8 +142,9 @@ def check_roll(roll):
         print("  film base        : NONE")
 
     if not stems:
-        problems.append("no TIFFs in the roll folder — every calibration skips it")
-    if stems - exif:
+        problems.append("no TIFFs in the roll folder — every calibration skips it "
+                        "(repopulate them: see fixtures/rolls/README.md)")
+    if stems and (stems - exif):
         problems.append(f"no EXIF line for: {_short(stems - exif)} "
                         "(copy exif_params.txt from the darktable temp folder)")
     if base is None:
@@ -148,16 +152,16 @@ def check_roll(roll):
                         "edits (and its *_debug_nega.json files), a saved session "
                         "that reviewed the film base, or a 'Set global film base' "
                         "override")
-    if "crop" in kinds and stems - set(crops):
+    if stems and "crop" in kinds and stems - set(crops):
         problems.append(f"no crop ground truth (not scored by crop / crop_nn): "
                         f"{_short(stems - set(crops))}")
-    if "look" in kinds and stems - set(looks):
+    if stems and "look" in kinds and stems - set(looks):
         problems.append(f"no look ground truth (not scored by the inversion "
                         f"kinds): {_short(stems - set(looks))}")
-    if "orientation" in kinds and stems - set(orient):
+    if stems and "orientation" in kinds and stems - set(orient):
         problems.append(f"no orientation ground truth: {_short(stems - set(orient))}")
     orphan = (set(crops) | set(looks)) - stems
-    if orphan and ({"crop", "look"} & kinds):
+    if stems and orphan and ({"crop", "look"} & kinds):
         problems.append(f"annotated but no TIFF (skipped): {_short(orphan)}")
     if no_debug:
         problems.append(f"annotations without their *_debug_nega.json beside them: "
@@ -187,11 +191,11 @@ def check_roll(roll):
 
 def main(argv):
     want = set(argv)
-    rolls = rqt.discover_rolls()
+    rolls = rqt.discover_rolls(require_images=False)
     if want:
         rolls = [r for r in rolls if r["id"] in want]
         for m in sorted(want - {r["id"] for r in rolls}):
-            print(f"roll {m!r}: not found (or no local TIFFs) under {rqt.ROLLS_DIR}")
+            print(f"roll {m!r}: not found under {rqt.ROLLS_DIR}")
     n_bad = sum(bool(check_roll(r)) for r in rolls)
     print(f"\n{len(rolls)} roll(s) checked, {n_bad} with notes (!)")
     return 0

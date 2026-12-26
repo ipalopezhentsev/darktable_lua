@@ -262,6 +262,11 @@ def test_manager_gt_tab(tmp):
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])  # noqa: F841
     o_dir = rqt.ROLLS_DIR
     rqt.ROLLS_DIR = Path(tmp) / "rolls"          # test_save's rolls: 2603-1, 2605-1
+    # a roll whose TIFFs are missing (gitignored, e.g. deleted) — still listed
+    no_tifs_dir = Path(tmp) / "rolls" / "2608-1"
+    shutil.copytree(Path(tmp) / "rolls" / "2603-1", no_tifs_dir)
+    for tif in no_tifs_dir.glob("*.tif"):
+        tif.unlink()
     launched = []
 
     class FakeProc:
@@ -328,6 +333,23 @@ def test_manager_gt_tab(tmp):
         ui._poll_gt_editors()
         check("closing it refreshes the tab (roll still selected)",
               not ui._gt_editors and ui.gt_tree.selected_iid() == roll_dir)
+        print("  a roll without local TIFFs is still listed, and says why:")
+        nt = str(no_tifs_dir)
+        check("listed with 'no TIFFs' in the frames column",
+              ui.gt_tree.exists(nt)
+              and ui.gt_tree._items[nt].text(2) == "no TIFFs",
+              ui.gt_tree._items.get(nt).text(2) if ui.gt_tree.exists(nt) else "")
+        ui.gt_tree.select(nt)
+        ui._show_gt_roll()
+        text = ui.gt_detail.toPlainText()
+        check("its summary says the TIFFs are missing (repopulate)",
+              "NO local TIFFs" in text and "fixtures/rolls/README.md" in text,
+              text[:300])
+        check("Open in debug UI is disabled until the TIFFs are back",
+              not ui.gt_open_btn.isEnabled())
+        ui.gt_tree.select(roll_dir)
+        ui._show_gt_roll()
+        check("a roll with TIFFs can still be opened", ui.gt_open_btn.isEnabled())
     finally:
         calib_ui.subprocess.Popen = o_popen
         rqt.ROLLS_DIR = o_dir
