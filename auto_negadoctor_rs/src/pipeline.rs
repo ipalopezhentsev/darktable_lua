@@ -1495,7 +1495,7 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
     let mut base_override_rec: Option<Value> = None;
     let mut rejected_override: Option<Value> = None;
     if let Some(ov) = override_val {
-        let ok = (|| -> Option<(String, [f64; 3], f64)> {
+        let ok = (|| -> Option<(String, [f64; 3], f64, Option<Vec<i64>>)> {
             let rgb = ov.get("winner_rgb")?.as_array()?;
             if rgb.len() != 3 {
                 return None;
@@ -1506,9 +1506,16 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
                 return None;
             }
             let src = ov.get("source_stem").and_then(|s| s.as_str()).map(|s| s.to_string());
-            Some((src.unwrap_or_default(), [v[0], v[1], v[2]], fac))
+            // The source frame's effective film-base rect (the GLOBAL marker),
+            // like Python's `_valid_base_override` / `winner_rect = override.get("rect")`.
+            let rect = ov.get("rect").and_then(|r| r.as_array()).filter(|a| a.len() == 4).map(|a| {
+                a.iter()
+                    .map(|x| x.as_i64().or_else(|| x.as_f64().map(|v| v.round() as i64)).unwrap_or(0))
+                    .collect::<Vec<i64>>()
+            });
+            Some((src.unwrap_or_default(), [v[0], v[1], v[2]], fac, rect))
         })();
-        if let Some((src, rgb, fac)) = ok {
+        if let Some((src, rgb, fac, ov_rect)) = ok {
             let br = base_override_brighter_frac(&frames, rgb, fac);
             if let Some(b) = br.filter(|b| *b > BASE_OVERRIDE_MAX_BRIGHTER_FRAC) {
                 let src_val = ov.get("source_stem").cloned().unwrap_or(Value::Null);
@@ -1524,6 +1531,8 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
                     "brighter_frac": round_n(b, 4),
                 }));
             } else {
+                let auto_winner_stem = winner_stem.clone();
+                let auto_winner_rect = winner_rect.clone();
                 auto_base = Some(json!({
                     "stem": winner_stem,
                     "winner_rgb": winner_rgb,
@@ -1531,14 +1540,22 @@ pub fn run_analyze(image_paths: &[PathBuf], output_dir: &Path, opts: &AnalyzeOpt
                     "rect": winner_rect,
                 }));
                 let src_stem = if !src.is_empty() {
-                    Some(src)
+                    Some(src.clone())
                 } else {
-                    winner_stem.clone().or_else(|| Some("(override)".into()))
+                    auto_winner_stem.clone().or_else(|| Some("(override)".into()))
+                };
+                // A saved override carries no rect; when it came from the
+                // frame the NN also picked as winner, its detected rect is
+                // still the base's rect (so the GLOBAL / film-base box shows).
+                let fallback_rect = if src.is_empty() || auto_winner_stem.as_deref() == Some(src.as_str()) {
+                    auto_winner_rect
+                } else {
+                    None
                 };
                 winner_stem = src_stem;
                 winner_rgb = Some(rgb);
                 winner_factor = Some(fac);
-                winner_rect = None;
+                winner_rect = ov_rect.or(fallback_rect);
                 base_override_rec = Some(json!({
                     "source_stem": ov.get("source_stem"),
                     "winner_rgb": rgb,

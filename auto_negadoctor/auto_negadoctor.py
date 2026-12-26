@@ -1878,10 +1878,15 @@ def process_roll(image_paths, exif_by_stem, progress=None,
         auto_base = {"stem": winner_stem,
                      "winner_rgb": list(winner_rgb) if winner_rgb else None,
                      "winner_factor": winner_factor, "rect": winner_rect}
+        auto_winner_stem, auto_winner_rect = winner_stem, winner_rect
         src = override.get("source_stem")
         winner_rgb, winner_factor = override["winner_rgb"], override["winner_factor"]
         winner_stem = src or winner_stem or "(override)"
         winner_rect = override.get("rect")
+        # A saved override carries no rect; when it came from the frame the NN
+        # also picked as winner, its detected rect is still the base's rect.
+        if winner_rect is None and (not src or src == auto_winner_stem):
+            winner_rect = auto_winner_rect
         print(f"Global film base OVERRIDDEN by the user: source={src} "
               f"rgb={['%.4f' % v for v in winner_rgb]} factor={winner_factor:.5g} "
               f"(auto winner was {auto_base['stem']})")

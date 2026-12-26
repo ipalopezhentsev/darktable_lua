@@ -1278,8 +1278,17 @@ class NegadoctorDebugUI(DebugUIBase):
                 return list(local["rect"])
             # the NN film base searches no per-frame candidates: on the frame
             # the roll's base came from, show where (its rect)
-            if fb.get("is_global_winner") and fb.get("global_rect_on_winner"):
-                return list(fb["global_rect_on_winner"])
+            if fb.get("is_global_winner"):
+                if fb.get("global_rect_on_winner"):
+                    return list(fb["global_rect_on_winner"])
+                # a saved override had no rect: use the NN winner's rect on
+                # this frame when it IS the NN winner (or the auto_base rect)
+                auto = fb.get("auto_base") or {}
+                if auto.get("stem") == img_dict.get("stem") and auto.get("rect"):
+                    return list(auto["rect"])
+                nn = fb.get("nn") or {}
+                if nn.get("winner_stem") == img_dict.get("stem") and nn.get("rect"):
+                    return list(nn["rect"])
             return None
         p = (img_dict.get("patches") or {}).get(patch)
         if p and "rect" in p:
@@ -3143,7 +3152,7 @@ class NegadoctorDebugUI(DebugUIBase):
             W, H = img["width"], img["height"]
             fac = float(ovr["winner_factor"])
             corr = self.annotations[img["stem"]]["patch_corrections"].get("film_base")
-            win = (img.get("film_base") or {}).get("global_rect_on_winner")
+            win = self._detected_rect(img, "film_base")
             rect = (_norm_xywh(corr, W, H) if corr
                     else _norm_xywh(win, W, H) if win else None)
             return {"source": "override", "stem": img["stem"], "rect": rect,
@@ -3153,7 +3162,7 @@ class NegadoctorDebugUI(DebugUIBase):
             fac = (img.get("exif") or {}).get("exposure_factor")
             if not fb.get("is_global_winner") or not fac or not fb.get("applied_dmin"):
                 continue
-            win = fb.get("global_rect_on_winner")
+            win = self._detected_rect(img, "film_base")
             return {"source": "approved_auto", "stem": img["stem"],
                     "rect": (_norm_xywh(win, img["width"], img["height"])
                              if win else None),

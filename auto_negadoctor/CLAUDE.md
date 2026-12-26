@@ -1014,6 +1014,14 @@ defaults to it); "(as exported)" re-runs the export's own preset
 sidecars before the UI starts). Not available in a calibration review session
 (preview only). Smoke-tested (`global_base_override` = preview,
 `global_base_reanalyze` = full re-analysis + persistence + clear/cache revert).
+**The override keeps the film-base rect (2026-12-26, roll 2103-1):** both
+pipelines now take `winner_rect` from the override's `rect` (Python already did)
+and, when a saved override carries no rect but its source frame IS the NN
+winner, fall back to the auto winner's rect; the UIs' `detected_rect` also
+falls back to `film_base.auto_base.rect` / `film_base.nn.rect` on the NN winner
+frame for old saved sessions. Before, the Rust pipeline set `winner_rect = None`
+on any override, so the film-base frame (★ global base) showed no box at all
+("detected: none", pressing 1 drew nothing).
 
 **Frames the analysis FAILS (2026-12-11, roll 2208-1).** A failed frame
 (`fr["error"]`, e.g. "NN crop: degenerate NN crop … (no roll median to use)") has

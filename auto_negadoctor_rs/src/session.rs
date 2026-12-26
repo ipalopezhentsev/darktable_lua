@@ -186,6 +186,27 @@ impl ImageData {
         if f > 0.0 { Some(f) } else { None }
     }
 
+    /// The NN base's rect on THIS frame when this frame is the NN winner
+    /// (`film_base.nn.rect`), or the recorded auto winner's rect
+    /// (`film_base.auto_base.rect`). Fallback for saved sessions whose
+    /// `global_rect_on_winner` is missing (a saved user override had no rect).
+    pub fn nn_winner_rect_here(&self) -> Option<[f64; 4]> {
+        let fb = &self.film_base;
+        if let Some(auto) = fb.get("auto_base") {
+            let stem = auto.get("stem").or_else(|| auto.get("winner_stem")).and_then(|v| v.as_str());
+            if stem == Some(self.stem.as_str()) {
+                if let Some(r) = auto.get("rect").and_then(|r| num_array::<4>(r)) {
+                    return Some(r);
+                }
+            }
+        }
+        let nn = fb.get("nn")?;
+        if nn.get("winner_stem").and_then(|v| v.as_str()) == Some(self.stem.as_str()) {
+            return nn.get("rect").and_then(|r| num_array::<4>(r));
+        }
+        None
+    }
+
     pub fn detected_rect(&self, patch: &str) -> Option<[f64; 4]> {
         if patch == "film_base" {
             let fb = &self.film_base;
@@ -199,6 +220,7 @@ impl ImageData {
                 if let Some(r) = fb.get("global_rect_on_winner").and_then(|r| num_array::<4>(r)) {
                     return Some(r);
                 }
+                return self.nn_winner_rect_here();
             }
             return None;
         }
@@ -655,7 +677,7 @@ impl Session {
                 let h = img.height as f64;
                 let fac = gb.winner_factor;
                 let corr = self.annotations.get(&img.stem).and_then(|a| a.patch_corrections.get("film_base")).copied();
-                let win = img.film_base.get("global_rect_on_winner").and_then(|r| num_array::<4>(r));
+                let win = img.detected_rect("film_base");
                 let rect = corr.map(|r| norm_xywh(r, w, h))
                     .or_else(|| win.map(|r| norm_xywh(r, w, h)));
                 let rgb_norm: Vec<f64> = gb.winner_rgb.iter().map(|v| v / fac).collect();
@@ -675,7 +697,7 @@ impl Session {
             let applied = img.film_base.get("applied_dmin").and_then(|r| num_array::<3>(r));
             if !is_win { continue; }
             let (Some(fac), Some(applied)) = (fac, applied) else { continue; };
-            let win = img.film_base.get("global_rect_on_winner").and_then(|r| num_array::<4>(r));
+            let win = img.detected_rect("film_base");
             let rect = win.map(|r| norm_xywh(r, img.width as f64, img.height as f64));
             let rgb_norm: Vec<f64> = applied.iter().map(|v| v / fac).collect();
             return Some(json!({
